@@ -45,6 +45,24 @@ def test_default_policy_allows_public_and_honours_opt_in(monkeypatch):
     assert public_only("h", 443, ipaddress.ip_address("198.18.0.1"))
 
 
+def test_fake_ip_dns_opt_in_admits_only_the_benchmark_range(monkeypatch):
+    """DDG_FAKE_IP_DNS opens 198.18/15 for VPN fake-IP resolution while real
+    private targets stay refused — a strictly narrower hole than the shared
+    private opt-in."""
+    monkeypatch.delenv(egress.ALLOW_PRIVATE_ENV, raising=False)
+    monkeypatch.delenv(egress.FAKE_IP_DNS_ENV, raising=False)
+    fake_ip = ipaddress.ip_address("198.18.1.2")
+    assert not public_only("h", 443, fake_ip)
+    monkeypatch.setenv(egress.FAKE_IP_DNS_ENV, "1")
+    assert public_only("h", 443, fake_ip)
+    assert public_only("h", 443, ipaddress.ip_address("198.19.255.255"))
+    for addr in (
+        "127.0.0.1", "10.0.0.1", "169.254.169.254",
+        "192.168.1.1", "fd00::1",
+    ):
+        assert not public_only("h", 443, ipaddress.ip_address(addr)), addr
+
+
 @pytest.mark.parametrize("url", [
     "file:///etc/passwd", "javascript:alert(1)", "ftp://example.com/x",
     "chrome://settings", "data:text/html,hi",

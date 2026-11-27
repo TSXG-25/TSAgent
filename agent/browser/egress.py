@@ -23,10 +23,15 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 ALLOW_PRIVATE_ENV = "DDG_ALLOW_PRIVATE_URLS"
+FAKE_IP_DNS_ENV = "DDG_FAKE_IP_DNS"
 BLOCKED_HEADER = "X-TSAgent-Egress-Blocked"
 BLOCKED_META = "x-tsagent-egress-blocked"
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+# IANA benchmarking range VPN clients (Clash/Surge fake-IP mode) substitute
+# for real domains; the TUN layer maps it back at connect time.
+_FAKE_IP_RANGE = ipaddress.ip_network("198.18.0.0/15")
 
 
 class EgressBlocked(Exception):
@@ -39,11 +44,23 @@ def allow_private() -> bool:
     }
 
 
+def fake_ip_dns() -> bool:
+    return os.environ.get(FAKE_IP_DNS_ENV, "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def public_only(host: str, port: int, address: Address) -> bool:
     """Default policy — same boundary as web_fetch: publicly routable
-    addresses only, unless the shared opt-in is set (fake-IP DNS or a
-    trusted local deployment)."""
-    return address.is_global or allow_private()
+    addresses only.  Two explicit opt-ins relax it: ``DDG_ALLOW_PRIVATE_URLS``
+    for trusted local deployments, or the narrower ``DDG_FAKE_IP_DNS`` which
+    admits only the 198.18/15 fake-IP range while private, loopback and
+    link-local targets stay refused."""
+    return (
+        address.is_global
+        or allow_private()
+        or (fake_ip_dns() and address in _FAKE_IP_RANGE)
+    )
 
 
 _HOP_HEADERS = frozenset({"proxy-connection", "connection", "keep-alive"})
@@ -81,7 +98,8 @@ class EgressProxy:
                     f"BROWSER_URL_BLOCKED: refusing to load {host}:{port}: "
                     f"resolves to non-public "
                     f"address {address} (SSRF protection; set "
-                    f"{ALLOW_PRIVATE_ENV}=1 for trusted local deployments)"
+                    f"{ALLOW_PRIVATE_ENV}=1 for trusted local deployments, or "
+                    f"{FAKE_IP_DNS_ENV}=1 to admit only VPN fake-IP DNS)"
                 )
         return str(addresses[0])
 

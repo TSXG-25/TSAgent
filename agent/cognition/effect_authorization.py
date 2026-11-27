@@ -106,6 +106,16 @@ _PLAN_REQUIREMENTS = {
         frozenset({"shell", "process.execute"}),
         frozenset({"execute"}),
     ),
+    RequestedOutcome.REMOTE_INTERACTION: (
+        frozenset({
+            "browser.navigate", "browser.snapshot", "browser.extract",
+            "browser.screenshot", "browser.click", "browser.type",
+        }),
+        frozenset({
+            "read", "navigate", "open", "click", "type",
+            "scroll", "submit", "execute",
+        }),
+    ),
 }
 
 

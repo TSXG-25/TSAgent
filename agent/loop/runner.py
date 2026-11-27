@@ -307,6 +307,7 @@ class AgentLoop:
             _denied_outcomes |= {
                 RequestedOutcome.CODE_EXECUTION,
                 RequestedOutcome.COMMAND_EXECUTION,
+                RequestedOutcome.REMOTE_INTERACTION,
             }
         if _policy.get("allow_mutation") is False:
             from agent.cognition.execution_need import RequestedOutcome

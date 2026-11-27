@@ -88,3 +88,24 @@ def test_prohibited_execution_overrides_the_file_mutation_grant() -> None:
 
     assert authorization.command_execution_allowed is False
     assert authorization.validate_tool_action("shell", {}) is not None
+
+
+def test_remote_interaction_requires_a_browser_plan_step() -> None:
+    """Declared REMOTE_INTERACTION must be backed by a real browser step —
+    a chat-only or file-only plan is an honest EXECUTION_REQUIRED miss."""
+    authorization = EffectAuthorization.from_state(
+        _state(requested_outcomes=["REMOTE_INTERACTION"]),
+        "点击页面上的按钮",
+    )
+    click_step = type("Step", (), {"tool": "browser.click"})()
+    write_step = type("Step", (), {"tool": "filesystem.write"})()
+
+    assert authorization.validate_plan_set([
+        type("Plan", (), {"executor": "tool", "steps": [click_step]})(),
+    ]) is None
+    assert authorization.validate_plan_set([
+        type("Plan", (), {"executor": "tool", "steps": [write_step]})(),
+    ]) is not None
+    assert authorization.validate_plan_set([
+        type("Plan", (), {"executor": "llm", "steps": []})(),
+    ]) is not None

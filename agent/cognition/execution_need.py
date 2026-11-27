@@ -10,6 +10,7 @@ class RequestedOutcome(str, Enum):
     FILE_MUTATION = "FILE_MUTATION"
     CODE_EXECUTION = "CODE_EXECUTION"
     COMMAND_EXECUTION = "COMMAND_EXECUTION"
+    REMOTE_INTERACTION = "REMOTE_INTERACTION"
 
 
 class EffectScope(str, Enum):

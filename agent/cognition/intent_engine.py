@@ -113,13 +113,20 @@ Domain 说明：
 6. 如果用户输入省略了目标，但上下文中有当前文件或上一轮目标，使用上下文信息补全
 7. 如果用户使用"这里"、"它"、"这个"等代词，根据上下文推断所指对象
 
-8. requested_outcomes 按用户要的实际交付选择：USER_VISIBLE_OUTPUT、FILE_READ、FILE_MUTATION、CODE_EXECUTION、COMMAND_EXECUTION。
+8. requested_outcomes 按用户要的实际交付选择：USER_VISIBLE_OUTPUT、FILE_READ、FILE_MUTATION、CODE_EXECUTION、COMMAND_EXECUTION、REMOTE_INTERACTION。
    请求开发可用程序/计算器/应用，需要 FILE_MUTATION；是否要求告知位置不影响这个判定。
    解释概念、展示代码示例、讨论偏好不要求修改文件。命令执行、代码运行只在用户要求时选择。
    COMMAND_EXECUTION 仅指命令行/终端/脚本执行；浏览器打开网页、点击、输入、抓取内容
    以及网页搜索都属于网络读取类操作，不是 COMMAND_EXECUTION——这类任务的交付结果
    通常只要 USER_VISIBLE_OUTPUT（用户要求存文件时再加 FILE_MUTATION），但"需要
    读取来源才能完成"属于规则 10 的 grounding 判定，不影响执行标记。
+   注意区分"在浏览器里做什么"与"要浏览器去做什么"：凡是以祈使句要求浏览器
+   实际执行动作的请求（打开/导航到页面——含"打开 X 给我看"这类以打开为
+   目的的说法、点击页面元素、在输入框或表单中输入/填入/键入文字、提交、
+   滚动到指定位置等改变页面或窗口状态的动作），requested_outcomes 必须
+   包含 REMOTE_INTERACTION——它需要实际驱动浏览器，不是纯回答，否则任务
+   不会被真正执行。读取页面内容并回答属于规则 10 的 grounding 路径，
+   不算动作，不需要 REMOTE_INTERACTION。
    artifact_required：需要交付新建或修改后的非空文件时为 true；仅删除文件/纯回答时为 false。
    artifact_required=true 时，delivery_requirements 至少有一项，且每项包含 id、kind="file"、正整数 quantity、
    target（没有显式路径时为空字符串）和 acceptance_criteria 数组。artifact_required=false 时数组为空。
@@ -288,6 +295,69 @@ def _build_intent_llm():
     return _FallbackLLM()
 
 
+# Deterministic repair for a demonstrated intent-classifier gap: imperative
+# browser-driving requests ("点击页面上的按钮", "打开 <url> 然后点击…") were
+# bucketed as web-read → USER_VISIBLE_OUTPUT, so runs finished as chat with
+# task_count=0.  The classifier stays the primary declarer; this repair only
+# fires on unambiguous imperative browser-action phrasing in clauses that
+# aren't negated or interrogative.
+_BROWSER_ACTION_DEMAND = re.compile(
+    # Click/press on a page element: 点击按钮, 单击链接, 点开菜单
+    r"(?:点击|单击|双击|点按|按下|点开)[^\n。；;]{0,24}"
+    # Open/navigate a page target: 打开这个网页, 访问 <url>, 导航到页面
+    r"|(?:打开|访问|进入|导航(?:到|至)?)[^\n。；;]{0,24}"
+    r"(?:网页|页面|链接|网址|网站|标签页|url)"
+    r"|(?:打开|访问|进入|导航(?:到|至)?)\s*https?://"
+    # Type/fill into a page control: 在输入框输入…, 填入我的邮箱地址
+    r"|(?:在|向|往|给)[^\n。；;]{0,24}"
+    r"(?:输入框|文本框|表单|搜索框|页面|网页)[^\n。；;]{0,24}"
+    r"(?:输入|填入|填写|键入|打字|写)"
+    r"|(?:输入|填入|填写|键入)[^\n。；;]{0,24}"
+    r"(?:输入框|文本框|表单|搜索框|页面|网页)"
+    r"|(?:填入|填写|键入|输入)[^\n。；;]{0,16}"
+    r"(?:邮箱|地址|用户名|密码|口令|电话|手机|姓名|账号|验证码|关键词|关键字)"
+    # Submit/scroll the page: 提交表单, 滚动页面到底部
+    r"|(?:提交|发送)[^\n。；;]{0,12}(?:表单|评论|留言)"
+    r"|(?:滚动|下拉)[^\n。；;]{0,12}(?:页面|网页|到底|到顶)"
+    # Explicit tool mentions / English imperatives on page targets
+    r"|browser[_\s.-]?(?:click|type|navigate|scroll|submit)"
+    r"|(?:click|press|tap)\s+(?:on\s+)?(?:the\s+)?[^\n]{0,24}?"
+    r"(?:button|link|element|menu|tab)"
+    r"|(?:open|navigate\s+to|visit|go\s+to)\s+https?://"
+    r"|(?:type|enter|fill\s+in)\s+[^\n]{0,24}"
+    r"(?:input|field|form|search\s*box)"
+    r"|submit\s+the\s+form|scroll\s+(?:the\s+)?(?:page|down|up)",
+    re.IGNORECASE,
+)
+_BROWSER_QUESTION = re.compile(
+    r"如何|怎么|什么|为什么|为何|[？?]|吗\s*$"
+    r"|how\s+(?:to|do|can)|what\s+(?:is|are|does)|why\s",
+    re.IGNORECASE,
+)
+_BROWSER_NEGATION = re.compile(
+    r"不(?:要|用|需|能|可|必)|别|禁|勿|"
+    r"never|don'?t|do\s+not|can'?t|cannot|won'?t|shouldn'?t|mustn'?t",
+    re.IGNORECASE,
+)
+_BROWSER_CLAUSE_BREAKS = "，。；;,.、：:\n"
+
+
+def _browser_action_demanded(text: str) -> bool:
+    """True only on unambiguous imperative browser-driving demands — a
+    how-to question ("如何点击按钮") or a negated clause ("不要点击按钮")
+    must not manufacture an execution requirement."""
+    if _BROWSER_QUESTION.search(text):
+        return False
+    for match in _BROWSER_ACTION_DEMAND.finditer(text):
+        prefix = text[max(0, match.start() - 32):match.start()]
+        clause = prefix[max(
+            prefix.rfind(breaker) for breaker in _BROWSER_CLAUSE_BREAKS
+        ) + 1:]
+        if not _BROWSER_NEGATION.search(clause):
+            return True
+    return False
+
+
 class IntentEngine:
     """意图理解引擎。
 
@@ -321,6 +391,14 @@ class IntentEngine:
         result.current_file = context.current_file or ""
         if result.artifact_required and RequestedOutcome.FILE_MUTATION not in result.requested_outcomes:
             result.requested_outcomes = (*result.requested_outcomes, RequestedOutcome.FILE_MUTATION)
+        if (
+            RequestedOutcome.REMOTE_INTERACTION not in result.requested_outcomes
+            and _browser_action_demanded(context.query)
+        ):
+            result.requested_outcomes = (
+                *result.requested_outcomes,
+                RequestedOutcome.REMOTE_INTERACTION,
+            )
         result.requires_execution = bool(
             result.failure_code
             or result.artifact_required

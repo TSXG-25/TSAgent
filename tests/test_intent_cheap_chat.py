@@ -83,3 +83,60 @@ def test_set_and_reset_llm():
     assert engine._llm is sentinel
     engine.reset_llm()
     assert engine._llm is not sentinel
+
+
+def _ctx(query):
+    from agent.cognition.cognitive_context import CognitiveContext
+    return CognitiveContext(query=query)
+
+
+def _chat_only_result():
+    """What qwen actually returned for '点击页面上的按钮': a chat answer."""
+    from agent.cognition.execution_need import RequestedOutcome
+    from agent.cognition.intent_schema import IntentResult
+    return IntentResult(
+        domain="web",
+        requires_execution=False,
+        requested_outcomes=(RequestedOutcome.USER_VISIBLE_OUTPUT,),
+    )
+
+
+@pytest.mark.parametrize("text", [
+    "点击页面上的按钮",
+    "打开 http://localhost:8890 然后点击 Click me 按钮",
+    "调用 browser_click 工具点击提交按钮",
+    "在输入框中填入我的邮箱地址",
+    "填入我的邮箱地址",
+    "打开这个网页给我看",
+    "滚动页面到底部",
+    "click the submit button",
+])
+def test_browser_action_demand_repairs_missing_outcome(text):
+    """Classifier gap: an imperative browser action judged chat-only must
+    still enter execution — the user's plain '点击按钮' run was completing
+    with task_count=0."""
+    from agent.cognition.execution_need import RequestedOutcome
+
+    merged = IntentEngine._merge_llm_analysis(
+        _chat_only_result(), _ctx(text),
+    )
+    assert RequestedOutcome.REMOTE_INTERACTION in merged.requested_outcomes
+    assert merged.requires_execution is True
+
+
+@pytest.mark.parametrize("text", [
+    "如何在网页上点击按钮？",
+    "不要点击那个按钮",
+    "什么是点击事件",
+    "please do not click the link",
+    "帮我看看这个网页写了什么",
+    "搜索最新的行星探测新闻",
+])
+def test_browser_action_repair_skips_questions_and_negations(text):
+    from agent.cognition.execution_need import RequestedOutcome
+
+    merged = IntentEngine._merge_llm_analysis(
+        _chat_only_result(), _ctx(text),
+    )
+    assert RequestedOutcome.REMOTE_INTERACTION not in merged.requested_outcomes
+    assert merged.requires_execution is False

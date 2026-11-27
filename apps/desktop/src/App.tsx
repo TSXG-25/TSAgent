@@ -198,7 +198,7 @@ function App() {
 
   const visibleServiceError = serviceError ?? controllerState.error;
 
-  if (controllerState.isLoading && !activeRun) {
+  if (controllerState.isInitializing && !activeRun) {
     return (
       <div className="app-loading">
         <div>{visibleServiceError ? `${visibleServiceError.code}: ${visibleServiceError.message}` : t("app.connecting", { runtime: runtimeLabel })}</div>

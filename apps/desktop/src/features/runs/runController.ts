@@ -15,7 +15,7 @@ import { foldAssistantNotes, foldLiveDelta, mergeRunEvents, projectRuntimeWorkfl
 export interface RunControllerState {
   runs: RunView[];
   activeRunId: string;
-  isLoading: boolean;
+  isInitializing: boolean;
   error: ServiceErrorDTO | null;
   operationState: "idle" | "starting" | "resuming" | "cancelling" | "pausing";
 }
@@ -83,7 +83,6 @@ export class RunController {
   // scope, so a reload invalidates only that session's in-flight batch:
   // a late response for session A can never commit onto session B.
   private readonly scopeSeq = new Map<string, number>();
-  private readonly loadingScopes = new Set<string>();
   private loadedOnce = false;
 
   constructor(
@@ -100,7 +99,8 @@ export class RunController {
     return {
       runs: [...this.runs.values()],
       activeRunId: this.activeRunId,
-      isLoading: this.loadingScopes.size > 0 || !this.loadedOnce,
+      // Catalog refreshes must not unmount an already initialized shell.
+      isInitializing: !this.loadedOnce,
       error: this.currentError,
       operationState: this.operationState,
     };
@@ -118,8 +118,6 @@ export class RunController {
   async loadScope(sessionId: string): Promise<void> {
     const seq = (this.scopeSeq.get(sessionId) ?? 0) + 1;
     this.scopeSeq.set(sessionId, seq);
-    this.loadingScopes.add(sessionId);
-    this.emit();
     try {
       await this.client.ready();
       const snapshots = await this.client.listRuns({ sessionId });
@@ -141,7 +139,6 @@ export class RunController {
       if (seq === this.scopeSeq.get(sessionId)) this.setError(error, `scope:${sessionId}`);
     } finally {
       if (seq === this.scopeSeq.get(sessionId)) {
-        this.loadingScopes.delete(sessionId);
         this.loadedOnce = true;
         this.emit();
       }
@@ -156,8 +153,6 @@ export class RunController {
     const key = `tenant:${originPlanet ?? "*"}`;
     const seq = (this.scopeSeq.get(key) ?? 0) + 1;
     this.scopeSeq.set(key, seq);
-    this.loadingScopes.add(key);
-    this.emit();
     try {
       await this.client.ready();
       const snapshots = await this.client.listRuns({
@@ -189,7 +184,6 @@ export class RunController {
       if (seq === this.scopeSeq.get(key)) this.setError(error, key);
     } finally {
       if (seq === this.scopeSeq.get(key)) {
-        this.loadingScopes.delete(key);
         this.loadedOnce = true;
         this.emit();
       }

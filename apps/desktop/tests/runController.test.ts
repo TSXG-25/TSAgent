@@ -208,7 +208,7 @@ test("4B03 startRun returns a hydrated active Run without waiting for terminal c
 
   assert.equal(run.status, "active");
   assert.equal(controller.getState().activeRunId, "run-1");
-  assert.equal(controller.getState().isLoading, false);
+  assert.equal(controller.getState().isInitializing, false);
   controller.stopAllPolling();
 });
 

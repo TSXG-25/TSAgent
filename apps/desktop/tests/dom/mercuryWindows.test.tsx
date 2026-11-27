@@ -195,6 +195,34 @@ describe("expanded pane lifecycle", () => {
   });
 });
 
+describe("controller handover", () => {
+  test("agent-held window shows take-over and locked nav; claim restores control", async () => {
+    const service = new MockAgentServiceClient();
+    vi.spyOn(service, "listWindows").mockResolvedValue([
+      win({ viewId: "v-a", title: "Alpha", controller: "agent", runId: "run-1" }),
+    ] as never);
+    const claim = vi.spyOn(service, "claimWindow").mockResolvedValue(
+      win({ viewId: "v-a", title: "Alpha", controller: "user" }) as never,
+    );
+    mount(ctxFor(service, "s-1"));
+    await waitFor(() => expect(screen.getByText("Alpha")).toBeTruthy());
+    // agent holds it: the affordance is take-over, nav controls locked
+    const takeover = document.querySelector('button[title*="ake over"], button[title*="接管"]') as HTMLButtonElement;
+    expect(takeover).toBeTruthy();
+    const back = document.querySelector('button[title="back"]') as HTMLButtonElement;
+    const fwd = document.querySelector('button[title="forward"]') as HTMLButtonElement;
+    const reload = document.querySelector('button[title="reload"]') as HTMLButtonElement;
+    const addr = document.querySelector(".nav-addr input") as HTMLInputElement;
+    for (const el of [back, fwd, reload, addr]) expect(el.disabled).toBe(true);
+    takeover.click();
+    await waitFor(() => expect(claim).toHaveBeenCalled());
+    await waitFor(() => expect(reload.disabled).toBe(false));
+    expect(addr.disabled).toBe(false);
+    // human now drives: the affordance flips to hand-back
+    expect(document.querySelector('button[title*="and back"], button[title*="交还"]')).toBeTruthy();
+  });
+});
+
 describe("BrowserPane input composition", () => {
   test("composition suppresses intermediate keys and commits once", async () => {
     const sent: { kind: string; value: unknown }[] = [];

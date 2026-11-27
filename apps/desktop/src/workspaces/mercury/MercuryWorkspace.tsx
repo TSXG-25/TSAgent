@@ -29,51 +29,57 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
   const [approvals, setApprovals] = useState<ApprovalSummary[]>([]);
   const [, bump] = useReducer((n: number) => n + 1, 0);
 
-  // Right rail reads the run's real event stream — tool calls carry
-  // their bound view_id, so each action shows the window it drove.
-  const runId = currentRun?.runId;
-  const runActive = currentRun?.status === "active" || currentRun?.status === "pending";
-  useEffect(() => {
-    setRunEvents([]);
-    setApprovals([]);
-    if (!runId) return;
-    let dead = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let after = 0;
-    const tick = async () => {
-      try {
-        const batch = await service.readEvents({
-          sessionId: ctx.sessionId, runId, afterSequence: after, limit: 200,
-        });
-        if (dead) return;
-        if (batch.length) {
-          after = Math.max(...batch.map((e) => e.sequenceNumber));
-          setRunEvents((prev) => [...prev, ...batch].slice(-80));
-        }
-        const pending = await service.listApprovals({
-          sessionId: ctx.sessionId, runId, status: "PENDING",
-        });
-        if (!dead) setApprovals(pending);
-      } catch { /* next tick retries */ }
-      if (!dead) timer = setTimeout(tick, runActive ? 1200 : 5000);
-    };
-    void tick();
-    return () => { dead = true; if (timer) clearTimeout(timer); };
-  }, [service, ctx.sessionId, runId, runActive]);
-
   const board = useMemo(() => new MercuryWindowBoard(service), [service]);
+
   // One lifecycle per (board, session): listener must be re-attached on
   // every bind because board.stop() clears it — a stale session's
-  // windows otherwise linger with no repaint ever arriving.
+  // windows otherwise linger with no repaint ever arriving. Declared
+  // before the polling tick so bind precedes its first refresh.
   useEffect(() => {
     board.listener = () => bump();
     board.bind(ctx.sessionId);
-    void board.refresh();
     // The expanded window belongs to the previous session — a stale id
     // would filter the new session's panes down to zero.
     setExpandedId(null);
     return () => board.stop();
   }, [board, ctx.sessionId]);
+
+  // Right rail reads the run's real event stream — tool calls carry
+  // their bound view_id, so each action shows the window it drove.
+  // The same cadence refreshes window summaries: controller changes
+  // (agent acquire / settle / release) reach the UI without a second
+  // subscription; board.seq drops responses that land after a re-bind.
+  const runId = currentRun?.runId;
+  const runActive = currentRun?.status === "active" || currentRun?.status === "pending";
+  useEffect(() => {
+    setRunEvents([]);
+    setApprovals([]);
+    let dead = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let after = 0;
+    const tick = async () => {
+      try {
+        if (runId) {
+          const batch = await service.readEvents({
+            sessionId: ctx.sessionId, runId, afterSequence: after, limit: 200,
+          });
+          if (dead) return;
+          if (batch.length) {
+            after = Math.max(...batch.map((e) => e.sequenceNumber));
+            setRunEvents((prev) => [...prev, ...batch].slice(-80));
+          }
+          const pending = await service.listApprovals({
+            sessionId: ctx.sessionId, runId, status: "PENDING",
+          });
+          if (!dead) setApprovals(pending);
+        }
+        await board.refresh();
+      } catch { /* next tick retries */ }
+      if (!dead) timer = setTimeout(tick, runActive ? 1200 : 5000);
+    };
+    void tick();
+    return () => { dead = true; if (timer) clearTimeout(timer); };
+  }, [service, ctx.sessionId, runId, runActive, board]);
 
   const decideApproval = useCallback(
     async (approvalId: string, decision: "approve" | "deny") => {

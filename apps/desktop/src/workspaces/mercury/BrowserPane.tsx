@@ -85,8 +85,11 @@ export default function BrowserPane({
     };
   };
 
+  const userDriving = summary.controller === "user";
+
   const submitAddr = (e: FormEvent) => {
     e.preventDefault();
+    if (!userDriving) return;
     const url = addr.trim();
     if (!url) return;
     void board.navigate(summary.viewId, "navigate", url);
@@ -106,11 +109,11 @@ export default function BrowserPane({
           {summary.title || summary.viewId.slice(0, 8)}
         </span>
         <span className="nav-win-ctl">
-          <button type="button" disabled={!summary.canBack} title="back"
+          <button type="button" disabled={!userDriving || !summary.canBack} title="back"
             onClick={(e) => { e.stopPropagation(); void board.navigate(summary.viewId, "back"); }}>‹</button>
-          <button type="button" disabled={!summary.canForward} title="forward"
+          <button type="button" disabled={!userDriving || !summary.canForward} title="forward"
             onClick={(e) => { e.stopPropagation(); void board.navigate(summary.viewId, "forward"); }}>›</button>
-          <button type="button" title="reload"
+          <button type="button" title="reload" disabled={!userDriving}
             onClick={(e) => { e.stopPropagation(); void board.navigate(summary.viewId, "reload"); }}>⟳</button>
           <button type="button" className={board.selected.has(summary.viewId) ? "nav-taken" : ""}
             title={t("mer.bind-window")}
@@ -131,7 +134,7 @@ export default function BrowserPane({
       </header>
       <form className="nav-addr" onSubmit={submitAddr} onClick={(e) => e.stopPropagation()}>
         <input value={addr} onChange={(e) => setAddr(e.target.value)}
-          placeholder="https://…" spellCheck={false} />
+          placeholder="https://…" spellCheck={false} disabled={!userDriving} />
       </form>
       <div className="nav-view-body canvas" onClick={(e) => e.stopPropagation()}>
         {summary.error && <div className="nav-win-error">{t("mer.window-error")}</div>}

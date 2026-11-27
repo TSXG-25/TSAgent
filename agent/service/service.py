@@ -3506,6 +3506,14 @@ class AgentService:
         window = self._session_window(
             request.tenant_id, request.session_id, request.view_id
         )
+        if window.controller != "user":
+            # Address-bar ops are human ops: an agent-held (or
+            # mid-handover) window refuses them until claimed.
+            raise AgentServiceError(
+                ServiceErrorCode.INVALID_REQUEST,
+                f"window controlled by {window.controller}; "
+                "claim it before navigating",
+            )
         try:
             if request.action == "navigate":
                 await window.navigate(request.url)

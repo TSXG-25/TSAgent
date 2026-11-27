@@ -495,3 +495,49 @@ async def test_settling_blocks_human_and_agent_input(service) -> None:
         await claim
         assert window.controller == "user"
         await in_flight
+
+
+async def test_navigate_window_requires_user_control(service) -> None:
+    """Address-bar ops are human ops: agent/settling windows refuse all
+    four actions without touching url/doc_generation; after claim the
+    same actions work."""
+    from agent.service.errors import AgentServiceError
+
+    with _Site() as site:
+        try:
+            opened = await service.open_window(
+                _window_request("open", url=site.url)
+            )
+        except Exception as error:  # pragma: no cover
+            _skip_no_chromium(error)
+            return
+        window = service.window_for_session("t-1", "s-1", opened.view_id)
+        url0 = window.page.url
+        gen0 = window.doc_generation
+
+        for held in ("agent", "settling"):
+            window.controller = held
+            for action in ("navigate", "back", "forward", "reload"):
+                with pytest.raises(AgentServiceError):
+                    await service.navigate_window(
+                        _window_request(
+                            "nav",
+                            view_id=opened.view_id,
+                            action=action,
+                            url=f"{site.url}/denied",
+                        )
+                    )
+            assert window.page.url == url0
+            assert window.doc_generation == gen0
+
+        window.controller = "user"
+        moved = await service.navigate_window(
+            _window_request(
+                "nav",
+                view_id=opened.view_id,
+                action="navigate",
+                url=f"{site.url}/second",
+            )
+        )
+        assert moved.url.endswith("/second")
+        assert window.doc_generation == gen0 + 1

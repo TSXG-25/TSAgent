@@ -120,6 +120,7 @@ export default function BrowserPane({
             onClick={(e) => { e.stopPropagation(); board.toggleSelected(summary.viewId); }}>⌗</button>
           <button type="button" className={summary.controller === "user" ? "nav-taken" : ""}
             title={summary.controller === "user" ? t("mer.hand-back") : t("mer.take-over")}
+            disabled={summary.controller === "user" && !summary.runId}
             onClick={(e) => {
               e.stopPropagation();
               void (summary.controller === "user"

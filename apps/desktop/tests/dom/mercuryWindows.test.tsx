@@ -221,6 +221,22 @@ describe("controller handover", () => {
     // human now drives: the affordance flips to hand-back
     expect(document.querySelector('button[title*="and back"], button[title*="交还"]')).toBeTruthy();
   });
+
+  test("user-held window with no agent owner disables hand-back", async () => {
+    // A workbench window was never borrowed by a run — there is nobody to
+    // hand control to, so the affordance must be inert rather than a no-op.
+    const service = new MockAgentServiceClient();
+    vi.spyOn(service, "listWindows").mockResolvedValue([
+      win({ viewId: "v-b", title: "Mine", controller: "user", runId: "" }),
+    ] as never);
+    mount(ctxFor(service, "s-1"));
+    await waitFor(() => expect(screen.getByText("Mine")).toBeTruthy());
+    const handback = document.querySelector(
+      'button[title*="and back"], button[title*="交还"]',
+    ) as HTMLButtonElement;
+    expect(handback).toBeTruthy();
+    expect(handback.disabled).toBe(true);
+  });
 });
 
 describe("BrowserPane input composition", () => {

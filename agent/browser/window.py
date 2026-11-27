@@ -69,9 +69,8 @@ def check_scheme(url: str) -> None:
 class BrowserWindow:
     """One page the workbench or a Run may operate on.
 
-    ``doc_generation`` counts committed main-frame documents and ``_history``
-    tracks them for the window's back/forward contract — both are part of
-    the window identity the display channel and approval binding rely on.
+    ``doc_generation`` counts committed main-frame documents — part of the
+    window identity the display channel and approval binding rely on.
     """
 
     def __init__(
@@ -102,8 +101,7 @@ class BrowserWindow:
         self._idle.set()
         self._closed = False
         self._loading = False
-        self._history: list[str] = []
-        self._history_index = -1
+        self._cdp: Any = None
         page.on("framenavigated", self._on_frame_navigated)
         page.on("load", self._on_settled)
         page.on("domcontentloaded", self._on_settled)
@@ -129,19 +127,26 @@ class BrowserWindow:
             return
         self.doc_generation += 1
         self._loading = True
-        url = frame.url
-        history, index = self._history, self._history_index
-        if index > 0 and url == history[index - 1]:
-            self._history_index = index - 1
-        elif index + 1 < len(history) and url == history[index + 1]:
-            self._history_index = index + 1
-        else:
-            del history[index + 1:]
-            history.append(url)
-            self._history_index += 1
 
     def _on_settled(self, *args: Any) -> None:
         self._loading = False
+
+    async def _nav_history(self) -> tuple[int, int]:
+        """(currentIndex, entryCount) from Chromium's own session history —
+        the only honest source for can_back/can_forward.  A synthetic URL log
+        diverges from the real history stack on redirect hops, same-URL
+        revisits via in-page links and history-API navigation."""
+        if self._cdp is None:
+            self._cdp = await self.page.context.new_cdp_session(self.page)
+        try:
+            nav = await self._cdp.send("Page.getNavigationHistory")
+        except Exception:
+            self._cdp = None
+            return -1, 0
+        return (
+            int(nav.get("currentIndex", -1)),
+            len(nav.get("entries") or ()),
+        )
 
     async def summary(self) -> dict[str, Any]:
         """The public window card — only fields the UI needs."""
@@ -150,14 +155,15 @@ class BrowserWindow:
         except Exception:
             title = ""
         url = self.page.url
+        nav_index, nav_count = await self._nav_history()
         return {
             "view_id": self.view_id,
             "title": title,
             "url": url,
             "loading": self._loading,
             "error": url.startswith("chrome-error://"),
-            "can_back": self._history_index > 0,
-            "can_forward": self._history_index + 1 < len(self._history),
+            "can_back": nav_index > 0,
+            "can_forward": 0 <= nav_index < nav_count - 1,
             "controller": self.controller,
             "run_id": self.run_id,
             "owner": self.owner,

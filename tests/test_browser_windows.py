@@ -116,6 +116,26 @@ async def test_window_identity_tracks_navigation(manager, site):
     assert summary["url"] == site.url and summary["can_forward"]
 
 
+async def test_can_forward_follows_real_session_history(manager, site):
+    """A same-URL revisit via *new* navigation has no forward entry — real
+    session history is [A,B,A], index 2.  The synthetic URL log misread the
+    landing URL as a back (it matched history[index-1]) and reported a
+    phantom forward target that go_forward could never reach."""
+    w = await manager.open_window(
+        scope_key="t:s1", owner="workbench", url=site.url)
+    await w.navigate(f"{site.url}other")
+    await w.navigate(site.url)
+    summary = await w.summary()
+    assert summary["url"] == site.url
+    assert summary["can_back"] and not summary["can_forward"]
+    await w.back()
+    summary = await w.summary()
+    assert summary["url"].endswith("/other") and summary["can_forward"]
+    await w.forward()
+    summary = await w.summary()
+    assert summary["url"] == site.url and not summary["can_forward"]
+
+
 async def test_window_limit_is_enforced(manager):
     for _ in range(4):
         await manager.open_window(scope_key="t:s1", owner="workbench")

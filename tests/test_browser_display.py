@@ -136,6 +136,34 @@ def test_input_through_display_reads_back_same_value(site):
     asyncio.run(go())
 
 
+def test_display_drag_selects_text_with_left_button_held():
+    async def go():
+        async with _chromium_session(9) as session:
+            page = session.page
+            await page.set_content('''<span id="text" style="font:20px monospace">DRAG-SELECTION</span>
+                <script>
+                window.mouseEvents = [];
+                for (const type of ['mousedown', 'mousemove', 'mouseup'])
+                    document.addEventListener(type, e => mouseEvents.push([e.type, e.buttons]));
+                </script>''')
+            display, _ = await _displayed(page)
+            try:
+                box = await page.locator("#text").bounding_box()
+                left, right = box["x"] + 1, box["x"] + box["width"] - 1
+                y = box["y"] + box["height"] / 2
+                await display.mouse_down(left, y)
+                await display.mouse_move(right, y)
+                await display.mouse_up(right, y)
+                assert await page.evaluate("getSelection().toString()") == "DRAG-SELECTION"
+                assert await page.evaluate("mouseEvents") == [
+                    ["mousedown", 1], ["mousemove", 1], ["mouseup", 0],
+                ]
+            finally:
+                await display.stop()
+
+    asyncio.run(go())
+
+
 def test_agent_change_appears_in_a_later_frame(site):
     async def go():
         async with _chromium_session(9) as session:

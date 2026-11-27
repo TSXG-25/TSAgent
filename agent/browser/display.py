@@ -172,12 +172,6 @@ class DisplaySession:
                 },
             )
 
-    async def mouse_move(self, x: float, y: float) -> None:
-        await self._cdp.send(
-            "Input.dispatchMouseEvent",
-            {"type": "mouseMoved", "x": x, "y": y},
-        )
-
     async def scroll(self, x: float, y: float, delta_x: float, delta_y: float) -> None:
         await self._cdp.send(
             "Input.dispatchMouseEvent",
@@ -200,20 +194,21 @@ class DisplaySession:
         await self._cdp.send(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": "left",
-             "clickCount": 1},
+             "buttons": 1, "clickCount": 1},
         )
 
     async def mouse_move(self, x: float, y: float) -> None:
+        """Move during the viewer's left-button drag (down → move → up)."""
         await self._cdp.send(
             "Input.dispatchMouseEvent",
-            {"type": "mouseMoved", "x": x, "y": y},
+            {"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1},
         )
 
     async def mouse_up(self, x: float, y: float) -> None:
         await self._cdp.send(
             "Input.dispatchMouseEvent",
             {"type": "mouseReleased", "x": x, "y": y, "button": "left",
-             "clickCount": 1},
+             "buttons": 0, "clickCount": 1},
         )
 
     async def key_press(self, name: str, *, modifiers=()) -> None:

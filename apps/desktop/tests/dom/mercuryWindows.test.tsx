@@ -382,4 +382,59 @@ describe("BrowserPane pointer forwarding", () => {
       { t: "scroll", x: 50, y: 50 },
     ]);
   });
+
+  test("letterboxed canvas maps only the drawn region; gutter clicks drop", async () => {
+    const sent: { t: string; x?: number; y?: number }[] = [];
+    const channel = {
+      down: (x: number, y: number) => sent.push({ t: "down", x, y }),
+      move: (x: number, y: number) => sent.push({ t: "move", x, y }),
+      up: (x: number, y: number) => sent.push({ t: "up", x, y }),
+      scroll: (x: number, y: number) => sent.push({ t: "scroll", x, y }),
+      text: () => {}, key: () => {}, click: () => {}, stamp: () => {},
+      viewport: () => {}, close: () => {},
+      onFrame: null, onClose: null,
+    };
+    const board = {
+      channelFor: async () => channel,
+      selected: new Set<string>(),
+      navigate: vi.fn(),
+      toggleSelect: vi.fn(),
+      refresh: vi.fn(),
+    };
+    const { default: BrowserPane } = await import(
+      "../../src/workspaces/mercury/BrowserPane"
+    );
+    const { fireEvent } = await import("@testing-library/react");
+    render(
+      <BrowserPane
+        board={board as never}
+        summary={win()}
+        active={true}
+        onSelect={() => {}}
+        onExpand={() => {}}
+        expanded={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".ime-host")).toBeTruthy());
+    // Pane box 400x100, remote bitmap 200x100 → object-fit:contain draws it
+    // at scale 1 centered: drawn region x∈[100,300), pillarbox gutters
+    // x∈[0,100) and x∈[300,400).
+    const canvas = document.querySelector("canvas")!;
+    canvas.width = 200;
+    canvas.height = 100;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: 400, height: 100,
+      right: 400, bottom: 100, x: 0, y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    channel.onFrame?.(null, { deviceWidth: 200, deviceHeight: 100 });
+    const host = document.querySelector(".ime-host")!;
+    // Gutter click — outside the page entirely; nothing may be forwarded.
+    fireEvent.mouseDown(host, { clientX: 50, clientY: 50 });
+    expect(sent).toEqual([]);
+    // Center of the drawn region → center of the remote viewport.
+    fireEvent.mouseDown(host, { clientX: 200, clientY: 50 });
+    expect(sent).toEqual([{ t: "down", x: 100, y: 50 }]);
+  });
 });

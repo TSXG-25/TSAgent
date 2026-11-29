@@ -73,16 +73,47 @@ export default function BrowserPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [summary.viewId, board]);
 
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const box = canvas.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0 && channelRef.current) {
+          channelRef.current.viewport(Math.round(box.width), Math.round(box.height));
+        }
+      }, 120);
+    });
+    observer.observe(canvas);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, []);
+
   const point = (e: React.MouseEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const dw = Number(metaRef.current.deviceWidth) || canvas.width;
     const dh = Number(metaRef.current.deviceHeight) || canvas.height;
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * dw,
-      y: ((e.clientY - rect.top) / rect.height) * dh,
-    };
+    // object-fit:contain letterboxes the bitmap inside the canvas box —
+    // the page only exists inside the drawn region, so map against it and
+    // drop clicks that land in the gutter.
+    const iw = canvas.width || dw;
+    const ih = canvas.height || dh;
+    if (!rect.width || !rect.height || !iw || !ih) return null;
+    const scale = Math.min(rect.width / iw, rect.height / ih);
+    const drawnW = iw * scale;
+    const drawnH = ih * scale;
+    const ox = (rect.width - drawnW) / 2;
+    const oy = (rect.height - drawnH) / 2;
+    const x = ((e.clientX - rect.left - ox) / drawnW) * dw;
+    const y = ((e.clientY - rect.top - oy) / drawnH) * dh;
+    if (x < 0 || y < 0 || x >= dw || y >= dh) return null;
+    return { x, y };
   };
 
   const userDriving = summary.controller === "user";

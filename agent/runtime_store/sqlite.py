@@ -1361,7 +1361,7 @@ class SqliteRuntimeStore:
                     "requested run_id is already occupied",
                 )
 
-            self._assert_session_run_available_tx(
+            self._converge_session_orphans_tx(
                 connection,
                 tenant_id,
                 session_id,
@@ -5234,7 +5234,7 @@ class SqliteRuntimeStore:
         with self._write_transaction() as connection:
             row = self._fetch_head_tx(connection, tenant_id, run_id, session_id=session_id)
             if worker_lease:
-                self._assert_session_run_available_tx(
+                self._converge_session_orphans_tx(
                     connection,
                     tenant_id,
                     session_id,
@@ -5360,7 +5360,7 @@ class SqliteRuntimeStore:
         with self._write_transaction() as connection:
             row = self._fetch_head_tx(connection, tenant_id, run_id, session_id=session_id)
             if worker_lease:
-                self._assert_session_run_available_tx(
+                self._converge_session_orphans_tx(
                     connection,
                     tenant_id,
                     session_id,
@@ -5731,7 +5731,7 @@ class SqliteRuntimeStore:
                 converged += 1
             return converged
 
-    def _assert_session_run_available_tx(
+    def _converge_session_orphans_tx(
         self,
         connection: sqlite3.Connection,
         tenant_id: str,

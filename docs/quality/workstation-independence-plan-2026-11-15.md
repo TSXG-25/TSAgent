@@ -8,7 +8,7 @@
 
 每个工作台能独立选择目录、管理会话、发起并行任务、查看结果和控制自己的任务；Omni 提供全局总览，不再是其他工作台唯一的配置入口。
 
-本计划取代 `workstation-repair-plan-2026-11-14.md` 中共享当前会话的产品口径。旧工单的已交付状态保留，不等于新的独立工作台合同已实现。
+本计划取代旧修复计划 `workstation-repair-plan-2026-11-14.md`（已删除）中共享当前会话的产品口径。旧工单的交付状态已并入 `frontend-delivery-2026.md` 末节，不等于新的独立工作台合同已实现。
 
 已确认：
 
@@ -191,7 +191,7 @@
 **实施记录（本轮）**：
 
 - 跨台链路回归：`test_cross_workstation_offline_chain`——mars/neptune 各自认领会话+绑定不同目录（`session_workspace_path` 各归各）→并行接纳→`list_run_heads_tenant` 汇总与归属筛选→mars→neptune 委派子 Run（派生子会话）在 neptune 筛选下可发现、按真实 session 可打开→源台绑定与归属不被改写。durable 事实断言，非 UI 表象。
-- 旧计划 `workstation-repair-plan-2026-11-14.md` 头部加取代声明（共享会话口径与 Mars 未接入表述过时），交付历史表原样保留。
+- 旧计划 `workstation-repair-plan-2026-11-14.md` 头部加取代声明（共享会话口径与 Mars 未接入表述过时），交付历史表原样保留。（2026-12-08：交付历史已并入 `frontend-delivery-2026.md` 末节，旧计划删除。）
 - wire fixture（`origin_planet`）、Python DTO、TS client、mock 四侧同步，双端 fixture 校验通过。
 - 未覆盖（外部验收单列）：九台浏览器/Tauri 实测（并行任务、目录绑定、跨会话跳转、Neptune 媒体）、code-server 嵌入实测、真实 ffmpeg/Ollama 生成。假 Provider 端到端"上游写文件→下游读文件"已由 `test_subprocess_graph_upstream_writes_downstream_reads` 闭环（`8ebe15b3`）。
 

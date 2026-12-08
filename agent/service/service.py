@@ -166,7 +166,6 @@ class AgentService:
             ),
             StoreErrorCode.IDEMPOTENCY_CONFLICT: ServiceErrorCode.REQUEST_ID_CONFLICT,
             StoreErrorCode.FENCE_CONFLICT: ServiceErrorCode.RUN_ALREADY_ACTIVE,
-            StoreErrorCode.SESSION_RUN_ACTIVE: ServiceErrorCode.RUN_ALREADY_ACTIVE,
             StoreErrorCode.STORE_BUSY: getattr(
                 ServiceErrorCode, "STORE_BUSY", ServiceErrorCode.INVALID_REQUEST
             ),
@@ -184,20 +183,11 @@ class AgentService:
         return AgentServiceError(
             code,
             (
-                "another Run is already active in this session"
-                if error.code is StoreErrorCode.SESSION_RUN_ACTIVE
-                else str(error)
+                str(error)
                 if error.code is StoreErrorCode.INVALID_ARGUMENT
                 else "durable Runtime operation failed"
             ),
-            details={
-                "store_code": error.code.value,
-                **(
-                    error.details
-                    if error.code is StoreErrorCode.SESSION_RUN_ACTIVE
-                    else {}
-                ),
-            },
+            details={"store_code": error.code.value},
         )
 
     @staticmethod
@@ -1201,7 +1191,7 @@ class AgentService:
                 )
             target_planet = target_planet or profile.planet_affinity
         # The Task tree lives in the parent session; the delegated Run gets a
-        # derived session — one active run per session plus context isolation.
+        # derived session so its history and working context stay isolated.
         # The derived child session has no workspace binding — inherit the
         # parent's resolved root so file refs and file ops stay in scope.
         parent_workspace = getattr(run_context, "workspace", None)

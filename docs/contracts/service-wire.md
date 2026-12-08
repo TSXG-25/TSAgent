@@ -45,8 +45,8 @@ Every params object carries `tenant_id`/`user_id`/`session_id`/`request_id`.
   replays the stored response without re-executing. Generate one per
   user action (`requestIdForRun(n)` or `crypto.randomUUID()`).
 - The page-load identity session is `session-desktop-<uuid>`, generated
-  once per load. "新建任务" calls `create_session` and should then
-  `setSession` so sends land in it.
+  once per load. "新建任务" calls `create_session`; every later call
+  passes that `session_id` explicitly in its request.
 
 ## Runs
 
@@ -61,8 +61,9 @@ pause_run / resume_run / cancel_run { run_id }      → lifecycle transitions
 
 - `start_run` alone doesn't execute — the runtime picks up CREATED heads
   and transitions them through the loop (CREATED → RUNNING →
-  COMPLETED/FAILED_TERMINAL/BLOCKED/SUSPENDED). `RUN_ALREADY_ACTIVE` means
-  the session already has a live run — one active run per session.
+  COMPLETED/FAILED_TERMINAL/BLOCKED/SUSPENDED). A session admits parallel
+  Runs. `RUN_ALREADY_ACTIVE` means this Run is already held by a live
+  worker (per-run lease and fence), e.g. resuming a Run that is running.
 - `output` carries the final reply (`run.output.text`) and is what the
   chat thread should render; `conversation` is the interim message list.
 - `assistant_delta` events stream live tokens — fold them into the last

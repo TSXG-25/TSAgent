@@ -509,3 +509,15 @@
 /* session rows — quieter states */
 
 .omni-sess3 { border-width: 0.5px; }
+
+/* pending overview — approvals across sessions + saturn final failures */
+
+.omni-pending { margin: 12px 14px 0; padding: 10px 14px; background: rgba(17,24,38,.72); border: 0.5px solid color-mix(in srgb, var(--st-warn,#f0b429) 40%, transparent); border-radius: 10px; }
+.omni-pending-title { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); font-weight: 600; }
+.omni-pending-title em { font-style: normal; margin-left: 6px; color: var(--st-warn,#f0b429); }
+.omni-pending-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 0.5px solid rgba(160,190,255,.08); }
+.omni-pending-item.schedule_failure .omni-pending-icon { color: var(--st-danger,#ff5a4f); }
+.omni-pending-item.approval .omni-pending-icon { color: var(--st-warn,#f0b429); }
+.omni-pending-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.omni-pending-info strong { font-size: 12px; color: var(--text-main); }
+.omni-pending-info small { font-size: 11px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

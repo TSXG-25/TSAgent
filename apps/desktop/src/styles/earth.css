@@ -1,1 +1,57 @@
+/* Earth — persona workbench: draft editor | trial chat | versions+provenance. */
 
+.earth-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 300px 1fr 300px;
+  gap: 14px;
+  padding: 14px 18px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.earth-edit, .earth-trial, .earth-versions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.earth-field { display: flex; flex-direction: column; gap: 4px; }
+.earth-field > span { font-size: 11px; color: var(--text-faint); letter-spacing: 0.04em; }
+.earth-field input, .earth-field select, .earth-field textarea {
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  padding: 6px 8px;
+  resize: vertical;
+}
+
+.earth-hint { font-weight: 400; font-style: normal; color: var(--text-faint); font-size: 10px; }
+.earth-dirty { color: var(--accent, #e8b64c); font-style: normal; font-size: 11px; }
+.earth-loading { padding: 24px; color: var(--text-faint); }
+.earth-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.earth-trial { border-left: 1px solid var(--line); border-right: 1px solid var(--line); padding: 0 14px; }
+.earth-trial-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.earth-msg { padding: 8px 10px; border-radius: 6px; max-width: 85%; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.earth-msg.user { align-self: flex-end; background: var(--surface-2, rgba(255,255,255,0.06)); }
+.earth-msg.assistant { align-self: flex-start; background: var(--surface-1); border: 1px solid var(--line); }
+.earth-trial-input { display: flex; gap: 8px; }
+.earth-trial-input input { flex: 1; background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px; color: var(--text); font: inherit; padding: 7px 9px; }
+
+.earth-suggestion { border: 1px solid var(--accent, #e8b64c); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.earth-diff { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+.earth-diff-field { color: var(--text-faint); min-width: 52px; }
+.earth-diff-before { text-decoration: line-through; opacity: 0.7; }
+.earth-diff-after { font-weight: 600; }
+.earth-quote { margin: 0; padding: 6px 8px; border-left: 2px solid var(--line); color: var(--text-faint); font-size: 12px; }
+
+.earth-version { border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; }
+.earth-version-head { display: flex; gap: 8px; align-items: center; }
+.earth-version small { color: var(--text-faint); }
+.verd.current { color: var(--accent, #e8b64c); font-style: normal; font-size: 10px; }
+.verd.src-suggestion { color: var(--accent, #e8b64c); }

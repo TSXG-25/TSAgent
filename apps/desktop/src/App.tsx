@@ -13,6 +13,7 @@ import { SCENES, PLANET_GLYPH, type SceneDef } from "./app/scenes";
 import { motionTier } from "./app/motionTier";
 import { draftKey, useDraft, clearDraftIfUnchanged } from "./app/draftStore";
 import { loadPlanetSessions, savePlanetSessions } from "./app/workstationScopes";
+import { selectWorkspaceRun } from "./app/workspaceSelection";
 import { t, tk, useLang } from "./app/i18n";
 /** §3 route-jump — planet glyph sweep on every workspace entry (starmap,
  *  switcher or keyboard). 620ms, skipped on first mount and reduced-motion. */
@@ -114,6 +115,7 @@ function App() {
   const setRequestDraft = (value: string) => setRequestDraftState({ ...requestDraftState, text: value });
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isTaskTrayOpen, setIsTaskTrayOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInstant, setChatInstant] = useState(false);
   const [serviceError, setServiceError] = useState<ServiceErrorDTO | null>(null);
@@ -215,17 +217,21 @@ function App() {
     controller.selectRun(runId);
   }
 
-  function openRun(runId: string, runSessionId?: string) {
-    // The store is a union across scopes — refresh writes the target into
-    // its owning session's slice (beyond the catalog page is fine), then
-    // select + navigate. No session switching needed anymore.
+  const openRun: RunCtx["openRun"] = (runId, runSessionId, destination) => {
     void controller.refreshRun(runId, runSessionId)
       .then((view) => {
-        if (view) controller.selectRun(runId);
-        navigate("/w/sun");
+        if (!view) return;
+        controller.selectRun(runId);
+        const planet = resolveScene(destination?.planet)?.id ?? "sun";
+        if (destination) {
+          setPlanetSessions((m) => ({ ...m, [planet]: view.sessionId }));
+          selectWorkspaceRun(service.identity.tenantId, view.sessionId, planet, runId);
+          setIsTaskTrayOpen(Boolean(destination.showApprovals));
+        }
+        navigate(`/w/${planet}`);
       })
       .catch((error) => setServiceError(toServiceError(error)));
-  }
+  };
 
   async function refreshActiveRun() {
     try {
@@ -312,9 +318,8 @@ function App() {
     isCancelling,
     isResuming,
   };
-  // The floating dock opened from a workstation uses that workstation's
-  // scope when it already has one — not always Sun's session.
-  const chatCtx: RunCtx = scene && scene.id !== "sun" && planetSessions[scene.id]
+  // The floating dock and approval tray follow the current workstation.
+  const sceneCtx: RunCtx = scene && scene.id !== "sun" && planetSessions[scene.id]
     ? { ...ctx, sessionId: planetSessions[scene.id], selectSession: (id: string) => selectSessionFor(scene.id, id) }
     : ctx;
 
@@ -341,7 +346,7 @@ function App() {
           </button>
         )}
         <span className="topbar-spacer" />
-        <TaskTray ctx={ctx} />
+        <TaskTray ctx={sceneCtx} open={isTaskTrayOpen} onOpenChange={setIsTaskTrayOpen} />
         <button className="topbar-button" onClick={() => setIsCreateOpen(true)} title={t("app.new-task-title")} type="button"><Icon name="plus" size={15} /></button>
         <button className="topbar-button" onClick={() => setIsSettingsOpen(true)} title={t("app.settings")} type="button"><Icon name="settings" size={15} /></button>
         {scene && <Link className="topbar-button" to="/" title={t("app.starmap")} type="button"><Icon name="layers" size={15} /></Link>}
@@ -376,7 +381,7 @@ function App() {
       </main>
 
       {isSettingsOpen && <GlobalSettings service={service} sessionId={sessionId} runs={ctx.runs} onClose={() => setIsSettingsOpen(false)} />}
-      {isChatOpen && <GlobalChat ctx={chatCtx} instant={chatInstant} onClose={() => setIsChatOpen(false)} />}
+      {isChatOpen && <GlobalChat ctx={sceneCtx} instant={chatInstant} onClose={() => setIsChatOpen(false)} />}
       <SceneJump path={location.pathname} />
       {exitVeil && <div className="ws-exit" />}
       <TelemetryBar latency={latency} running={runningCount} />

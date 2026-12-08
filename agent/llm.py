@@ -8,6 +8,9 @@ import json
 import os
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Final, Mapping, Protocol, Sequence
@@ -617,6 +620,15 @@ def _retryable_provider_error(error: object) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class LLMConfiguration:
+    """Model choices for one Run, using the application's provider connections."""
+
+    provider_mode: str
+    deepseek_model: str
+    ollama_model: str
+
+
 class LLMRouter:
     def __init__(self, *, provider_mode: str | None = None):
         raw_mode = (
@@ -647,21 +659,28 @@ class LLMRouter:
         # or endpoint selected by the same router.
         self._structured_output_capabilities: dict[tuple[str, str, str], bool] = {}
 
+    def _for_run(self) -> "LLMRouter":
+        if self is application_llm:
+            return _RUN_ROUTER.get() or self
+        return self
+
     @property
     def supports_structured_output(self) -> bool:
         """Return structured-output support for the active provider endpoint."""
-        provider, name = self._get_active_provider()
+        router = self._for_run()
+        provider, name = router._get_active_provider()
         key = self._structured_output_key(provider, name)
-        if key not in self._structured_output_capabilities:
+        if key not in router._structured_output_capabilities:
             # The local adapter intentionally uses the raw JSON path. Other
             # providers are probed by the caller and cached only on failure.
-            self._structured_output_capabilities[key] = name != "ollama"
-        return self._structured_output_capabilities[key]
+            router._structured_output_capabilities[key] = name != "ollama"
+        return router._structured_output_capabilities[key]
 
     def disable_structured_output(self):
         """Disable structured output for the currently active endpoint."""
-        provider, name = self._get_active_provider()
-        self._structured_output_capabilities[
+        router = self._for_run()
+        provider, name = router._get_active_provider()
+        router._structured_output_capabilities[
             self._structured_output_key(provider, name)
         ] = False
 
@@ -696,6 +715,10 @@ class LLMRouter:
     @property
     def ollama_model(self) -> str:
         return self._ollama_model
+
+    @property
+    def configuration(self) -> LLMConfiguration:
+        return LLMConfiguration(self._provider_mode, self._deepseek_model, self._ollama_model)
 
     def configure(
         self,
@@ -744,6 +767,9 @@ class LLMRouter:
         return self._ollama
 
     def _get_active_provider(self) -> tuple[_Provider, str]:
+        router = self._for_run()
+        if router is not self:
+            return router._get_active_provider()
         if (
             self._provider_mode == "auto"
             and not self._deepseek_available
@@ -834,6 +860,9 @@ class LLMRouter:
                 await asyncio.sleep(min(0.5 * (attempt + 1), 2.0))
 
     def invoke(self, messages: list[BaseMessage], **kwargs):
+        router = self._for_run()
+        if router is not self:
+            return router.invoke(messages, **kwargs)
         messages = _inject_time_to_system(messages)
         provider, name = self._get_active_provider()
         try:
@@ -882,6 +911,9 @@ class LLMRouter:
         call: Callable[[Any, str], Awaitable[Any]],
     ):
         """Run one provider call with the shared fallback/timeout policy."""
+        router = self._for_run()
+        if router is not self:
+            return await router._aexecute(call)
         provider, name = self._get_active_provider()
         try:
             result = await self._acall_with_retries(call, provider, name)
@@ -954,6 +986,9 @@ class LLMRouter:
 
     @property
     def status(self) -> dict:
+        router = self._for_run()
+        if router is not self:
+            return router.status
         return {
             "provider_mode": self._provider_mode,
             "deepseek": {
@@ -973,4 +1008,19 @@ class LLMRouter:
         return provider.bind_tools(tools)
 
 
-llm = LLMRouter()
+_RUN_ROUTER: ContextVar[LLMRouter | None] = ContextVar("tsagent_run_llm_router", default=None)
+application_llm = llm = LLMRouter()
+
+
+@contextmanager
+def llm_configuration_scope(configuration: LLMConfiguration) -> Iterator[LLMRouter]:
+    router = LLMRouter(provider_mode=configuration.provider_mode)
+    router.configure(
+        deepseek_model=configuration.deepseek_model,
+        ollama_model=configuration.ollama_model,
+    )
+    token = _RUN_ROUTER.set(router)
+    try:
+        yield router
+    finally:
+        _RUN_ROUTER.reset(token)

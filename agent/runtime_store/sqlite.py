@@ -34,10 +34,15 @@ from .contracts import (
     SessionParticipantRecord,
     EvaluationRecord,
     GraphExecutionNodeRecord,
+    ModelEntryRecord,
     MotifRecord,
+    PersonaDraftRecord,
+    PersonaSuggestionRecord,
+    PersonaVersionRecord,
     WorkflowGraphRecord,
     WorkspaceRecord,
     HandoffRecord,
+    ScheduledFireRecord,
     ScheduledTaskRecord,
     ServiceStartReservation,
     SessionHead,
@@ -82,6 +87,18 @@ def _now_plus(seconds: int) -> str:
     return (
         datetime.now(timezone.utc) + timedelta(seconds=int(seconds))
     ).isoformat().replace("+00:00", "Z")
+
+
+def _next_fire_for_row(row: sqlite3.Row, now_iso: str) -> str:
+    """Next fire after claim — trigger rule is authoritative; rows
+    without one keep the legacy interval semantics."""
+    from ..service.schedule_rules import compute_next_fire, normalize_trigger
+
+    trigger = normalize_trigger(
+        json.loads(row["trigger_json"]) if row["trigger_json"] else None,
+        int(row["interval_seconds"]),
+    )
+    return compute_next_fire(trigger, datetime.fromisoformat(now_iso.replace("Z", "+00:00")))
 
 
 def _worker_lease_expiry() -> str:
@@ -704,7 +721,94 @@ class SqliteRuntimeStore:
                     fire_count INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     store_generation TEXT NOT NULL,
+                    trigger_json TEXT NOT NULL DEFAULT '',
+                    retry_max INTEGER NOT NULL DEFAULT 0,
+                    retry_interval_seconds INTEGER NOT NULL DEFAULT 60,
                     PRIMARY KEY (tenant_id, schedule_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS scheduled_fires (
+                    tenant_id TEXT NOT NULL,
+                    fire_id TEXT NOT NULL,
+                    schedule_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'scheduled',
+                    run_id TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'RUNNING',
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    error TEXT NOT NULL DEFAULT '',
+                    fired_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL DEFAULT '',
+                    retry_due_at TEXT NOT NULL DEFAULT '',
+                    notified INTEGER NOT NULL DEFAULT 0,
+                    acknowledged INTEGER NOT NULL DEFAULT 0,
+                    runs_json TEXT NOT NULL DEFAULT '[]',
+                    store_generation TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, fire_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS persona_versions (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    version_id TEXT NOT NULL,
+                    core_json TEXT NOT NULL,
+                    expression_json TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    suggestion_id TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    published_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    store_generation TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, version_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS persona_drafts (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    core_json TEXT NOT NULL,
+                    expression_json TEXT NOT NULL,
+                    base_version_id TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    store_generation TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS persona_suggestions (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    suggestion_id TEXT NOT NULL,
+                    expression_json TEXT NOT NULL,
+                    changed_fields_json TEXT NOT NULL,
+                    quote TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    run_id TEXT NOT NULL DEFAULT '',
+                    fact_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT NOT NULL DEFAULT '',
+                    store_generation TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, suggestion_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS venus_styles (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    style_text TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS model_entries (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    entry_id TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    store_generation TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, entry_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS run_handoffs (
@@ -860,6 +964,35 @@ class SqliteRuntimeStore:
             if schedule_columns and "auto_eval" not in schedule_columns:
                 connection.execute(
                     "ALTER TABLE scheduled_tasks ADD COLUMN auto_eval INTEGER NOT NULL DEFAULT 0"
+                )
+            if schedule_columns and "trigger_json" not in schedule_columns:
+                connection.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''"
+                )
+            if schedule_columns and "retry_max" not in schedule_columns:
+                connection.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN retry_max INTEGER NOT NULL DEFAULT 0"
+                )
+            if schedule_columns and "retry_interval_seconds" not in schedule_columns:
+                connection.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN retry_interval_seconds INTEGER NOT NULL DEFAULT 60"
+                )
+            fire_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(scheduled_fires)")
+            }
+            if fire_columns and "runs_json" not in fire_columns:
+                connection.execute(
+                    "ALTER TABLE scheduled_fires ADD COLUMN runs_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            model_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(model_entries)")
+            }
+            if "user_id" not in model_columns:
+                # The old table recorded no owner. Keep the rows unassigned.
+                connection.execute(
+                    "ALTER TABLE model_entries ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
                 )
             ws_columns = {
                 str(row["name"])
@@ -1143,6 +1276,7 @@ class SqliteRuntimeStore:
         external_reference: str,
         task_id: str = "",
         expected_store_generation: str | None = None,
+        schedule_fire: ScheduledFireRecord | None = None,
     ) -> ServiceStartReservation:
         """Atomically reserve a public ``start_run`` request.
 
@@ -1196,6 +1330,10 @@ class SqliteRuntimeStore:
                         session_id=session_id,
                     )
                 )
+                if schedule_fire is not None:
+                    self._link_schedule_fire_tx(
+                        connection, schedule_fire, head.run_id, required=False
+                    )
                 return ServiceStartReservation(
                     head=head,
                     intent=self._prepared_contract(
@@ -1209,6 +1347,10 @@ class SqliteRuntimeStore:
                 requested_run_id or f"run-{uuid.uuid4().hex}",
                 "run_id",
             )
+            if schedule_fire is not None:
+                self._link_schedule_fire_tx(
+                    connection, schedule_fire, run_id, required=True
+                )
             occupied = connection.execute(
                 "SELECT 1 FROM run_heads WHERE tenant_id = ? AND run_id = ?",
                 (tenant_id, run_id),
@@ -2002,6 +2144,9 @@ class SqliteRuntimeStore:
         auto_eval: bool = False,
         target_planet: str = "",
         next_fire_at: str = "",
+        trigger_json: str = "",
+        retry_max: int = 0,
+        retry_interval_seconds: int = 60,
     ) -> "ScheduledTaskRecord":
         tenant_id = _require_text(tenant_id, "tenant_id")
         schedule_id = _require_text(schedule_id, "schedule_id")
@@ -2019,7 +2164,8 @@ class SqliteRuntimeStore:
                 SELECT tenant_id, schedule_id, session_id, request_text,
                        user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
                        last_fired_at, last_run_id, fire_count, created_at,
-                       store_generation
+                       store_generation, trigger_json, retry_max,
+                       retry_interval_seconds
                 FROM scheduled_tasks
                 WHERE tenant_id = ? AND schedule_id = ?
                 """,
@@ -2033,13 +2179,15 @@ class SqliteRuntimeStore:
                     (tenant_id, schedule_id, session_id, request_text,
                      user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
                      last_fired_at, last_run_id, fire_count, created_at,
-                     store_generation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, '', '', 0, ?, ?)
+                     store_generation, trigger_json, retry_max,
+                     retry_interval_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, '', '', 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     tenant_id, schedule_id, session_id, request_text,
                     str(user_id), int(auto_eval), str(target_planet), interval_seconds,
                     str(next_fire_at or _now()), _now(), self.store_generation,
+                    str(trigger_json), int(retry_max), int(retry_interval_seconds),
                 ),
             )
             return ScheduledTaskRecord(
@@ -2052,6 +2200,8 @@ class SqliteRuntimeStore:
                 next_fire_at=str(next_fire_at or _now()),
                 last_fired_at="", last_run_id="", fire_count=0,
                 created_at=_now(), store_generation=self.store_generation,
+                trigger_json=str(trigger_json), retry_max=int(retry_max),
+                retry_interval_seconds=int(retry_interval_seconds),
             )
 
     def list_schedules(
@@ -2070,7 +2220,8 @@ class SqliteRuntimeStore:
                 SELECT tenant_id, schedule_id, session_id, request_text,
                        user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
                        last_fired_at, last_run_id, fire_count, created_at,
-                       store_generation
+                       store_generation, trigger_json, retry_max,
+                       retry_interval_seconds
                 FROM scheduled_tasks
                 WHERE tenant_id = ?
                   AND (? = '' OR session_id = ?)
@@ -2113,12 +2264,23 @@ class SqliteRuntimeStore:
                 """,
                 (status, tenant_id, schedule_id),
             )
+            if status == "DELETED":
+                connection.execute(
+                    """
+                    UPDATE scheduled_fires
+                    SET status = 'CANCELLED', finished_at = ?, retry_due_at = ''
+                    WHERE tenant_id = ? AND schedule_id = ?
+                      AND (status = 'RETRYING' OR (status = 'RUNNING' AND run_id = ''))
+                    """,
+                    (_now(), tenant_id, schedule_id),
+                )
             row = connection.execute(
                 """
                 SELECT tenant_id, schedule_id, session_id, request_text,
                        user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
                        last_fired_at, last_run_id, fire_count, created_at,
-                       store_generation
+                       store_generation, trigger_json, retry_max,
+                       retry_interval_seconds
                 FROM scheduled_tasks
                 WHERE tenant_id = ? AND schedule_id = ?
                 """,
@@ -2137,9 +2299,11 @@ class SqliteRuntimeStore:
         now_iso: str,
         *,
         limit: int = 10,
-    ) -> "list[ScheduledTaskRecord]":
+    ) -> "list[tuple[ScheduledTaskRecord, ScheduledFireRecord]]":
         """Atomically claim ACTIVE schedules whose fire time has passed —
-        advances next_fire_at/fire_count so a restart cannot double-fire."""
+        advances next_fire_at/fire_count AND records the fire row in the
+        same transaction, so a crash can neither double-fire nor lose
+        the history entry."""
         tenant_id = _require_text(tenant_id, "tenant_id")
         with self._write_transaction() as connection:
             rows = connection.execute(
@@ -2147,7 +2311,8 @@ class SqliteRuntimeStore:
                 SELECT tenant_id, schedule_id, session_id, request_text,
                        user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
                        last_fired_at, last_run_id, fire_count, created_at,
-                       store_generation
+                       store_generation, trigger_json, retry_max,
+                       retry_interval_seconds
                 FROM scheduled_tasks
                 WHERE tenant_id = ? AND status = 'ACTIVE' AND next_fire_at <= ?
                 ORDER BY next_fire_at ASC
@@ -2160,7 +2325,7 @@ class SqliteRuntimeStore:
                 if str(row["store_generation"]) != self.store_generation:
                     continue
                 interval = int(row["interval_seconds"])
-                next_fire = _now_plus(interval)
+                next_fire = _next_fire_for_row(row, now_iso)
                 connection.execute(
                     """
                     UPDATE scheduled_tasks
@@ -2170,7 +2335,23 @@ class SqliteRuntimeStore:
                     """,
                     (now_iso, next_fire, tenant_id, row["schedule_id"]),
                 )
+                fire_id = f"fire-{uuid.uuid4().hex[:12]}"
+                fire_session = f"{row['session_id']}:sched:{row['schedule_id']}"
+                connection.execute(
+                    """
+                    INSERT INTO scheduled_fires
+                        (tenant_id, fire_id, schedule_id, kind, run_id, session_id,
+                         status, attempt, error, fired_at, finished_at,
+                         retry_due_at, notified, acknowledged, runs_json,
+                         store_generation)
+                    VALUES (?, ?, ?, 'scheduled', '', ?, 'RUNNING', 1, '', ?, '', '',
+                            0, 0, '[]', ?)
+                    """,
+                    (tenant_id, fire_id, row["schedule_id"], fire_session,
+                     now_iso, self.store_generation),
+                )
                 claimed.append(
+                    (
                     ScheduledTaskRecord(
                         tenant_id=str(row["tenant_id"]),
                         schedule_id=str(row["schedule_id"]),
@@ -2187,6 +2368,28 @@ class SqliteRuntimeStore:
                         fire_count=int(row["fire_count"]) + 1,
                         created_at=str(row["created_at"]),
                         store_generation=str(row["store_generation"]),
+                        trigger_json=str(row["trigger_json"]),
+                        retry_max=int(row["retry_max"]),
+                        retry_interval_seconds=int(row["retry_interval_seconds"]),
+                    ),
+                    ScheduledFireRecord(
+                        tenant_id=tenant_id,
+                        fire_id=fire_id,
+                        schedule_id=str(row["schedule_id"]),
+                        kind="scheduled",
+                        run_id="",
+                        session_id=fire_session,
+                        status="RUNNING",
+                        attempt=1,
+                        error="",
+                        fired_at=now_iso,
+                        finished_at="",
+                        retry_due_at="",
+                        notified=False,
+                        acknowledged=False,
+                        runs_json="[]",
+                        store_generation=self.store_generation,
+                    ),
                     )
                 )
             return claimed
@@ -2196,7 +2399,7 @@ class SqliteRuntimeStore:
         now_iso: str,
         *,
         limit: int = 10,
-    ) -> "list[ScheduledTaskRecord]":
+    ) -> "list[tuple[ScheduledTaskRecord, ScheduledFireRecord]]":
         """Service-level due-claim across tenants (scheduler loop)."""
         with self._lock:
             self._ensure_open()
@@ -2208,27 +2411,1011 @@ class SqliteRuntimeStore:
                 """,
                 (now_iso, int(limit)),
             ).fetchall()
-        claimed: list[ScheduledTaskRecord] = []
+        claimed: list[tuple[ScheduledTaskRecord, ScheduledFireRecord]] = []
         for row in rows:
             claimed.extend(
                 self.claim_due_schedules(str(row["tenant_id"]), now_iso, limit=limit)
             )
         return claimed
 
-    def update_schedule_run(
+    @staticmethod
+    def _link_schedule_fire_tx(
+        connection: sqlite3.Connection,
+        fire: ScheduledFireRecord,
+        run_id: str,
+        *,
+        required: bool,
+    ) -> None:
+        linked = connection.execute(
+            """
+            UPDATE scheduled_fires
+            SET run_id = ?, runs_json = json_insert(runs_json, '$[#]', ?)
+            WHERE tenant_id = ? AND fire_id = ? AND attempt = ?
+              AND status = 'RUNNING' AND run_id = ''
+              AND EXISTS (
+                  SELECT 1 FROM scheduled_tasks AS st
+                  WHERE st.tenant_id = scheduled_fires.tenant_id
+                    AND st.schedule_id = scheduled_fires.schedule_id AND st.status <> 'DELETED'
+              )
+            """,
+            (run_id, run_id, fire.tenant_id, fire.fire_id, fire.attempt),
+        )
+        if linked.rowcount == 0:
+            if required:
+                raise DurableStoreError(
+                    StoreErrorCode.INVALID_ARGUMENT, "schedule fire is no longer queued"
+                )
+            return
+        connection.execute(
+            """
+            UPDATE scheduled_tasks SET last_run_id = ?
+            WHERE tenant_id = ? AND schedule_id = ?
+            """,
+            (run_id, fire.tenant_id, fire.schedule_id),
+        )
+
+    def update_schedule_fields(
         self,
         tenant_id: str,
         schedule_id: str,
-        run_id: str,
-    ) -> None:
+        *,
+        request_text: str | None = None,
+        target_planet: str | None = None,
+        trigger_json: str | None = None,
+        interval_seconds: int | None = None,
+        retry_max: int | None = None,
+        retry_interval_seconds: int | None = None,
+        next_fire_at: str | None = None,
+    ) -> "ScheduledTaskRecord":
+        """Edit one schedule — only the passed fields change."""
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        schedule_id = _require_text(schedule_id, "schedule_id")
+        sets: list[str] = []
+        args: list[object] = []
+        for column, value in (
+            ("request_text", request_text),
+            ("target_planet", target_planet),
+            ("trigger_json", trigger_json),
+            ("interval_seconds", interval_seconds),
+            ("retry_max", retry_max),
+            ("retry_interval_seconds", retry_interval_seconds),
+            ("next_fire_at", next_fire_at),
+        ):
+            if value is not None:
+                sets.append(f"{column} = ?")
+                args.append(value)
+        if not sets:
+            raise DurableStoreError(
+                StoreErrorCode.INVALID_ARGUMENT,
+                "update_schedule_fields requires at least one field",
+            )
+        with self._write_transaction() as connection:
+            connection.execute(
+                f"UPDATE scheduled_tasks SET {', '.join(sets)} "
+                "WHERE tenant_id = ? AND schedule_id = ?",
+                (*args, tenant_id, schedule_id),
+            )
+            return self._get_schedule(connection, tenant_id, schedule_id)
+
+    def get_schedule(
+        self, tenant_id: str, schedule_id: str
+    ) -> "ScheduledTaskRecord":
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        schedule_id = _require_text(schedule_id, "schedule_id")
+        with self._lock:
+            self._ensure_open()
+            return self._get_schedule(self._connection, tenant_id, schedule_id)
+
+    def _get_schedule(
+        self, connection: sqlite3.Connection, tenant_id: str, schedule_id: str
+    ) -> "ScheduledTaskRecord":
+        row = connection.execute(
+            """
+            SELECT tenant_id, schedule_id, session_id, request_text,
+                   user_id, auto_eval, target_planet, interval_seconds, status, next_fire_at,
+                   last_fired_at, last_run_id, fire_count, created_at,
+                   store_generation, trigger_json, retry_max,
+                   retry_interval_seconds
+            FROM scheduled_tasks
+            WHERE tenant_id = ? AND schedule_id = ?
+            """,
+            (tenant_id, schedule_id),
+        ).fetchone()
+        if row is None:
+            raise DurableStoreError(
+                StoreErrorCode.IDENTITY_MISMATCH,
+                "schedule not found in the requested scope",
+            )
+        return self._schedule_contract(row)
+
+    def record_schedule_fire(
+        self,
+        tenant_id: str,
+        fire_id: str,
+        schedule_id: str,
+        *,
+        kind: str,
+        session_id: str = "",
+    ) -> "ScheduledFireRecord":
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        fire_id = _require_text(fire_id, "fire_id")
         with self._write_transaction() as connection:
             connection.execute(
                 """
-                UPDATE scheduled_tasks SET last_run_id = ?
-                WHERE tenant_id = ? AND schedule_id = ?
+                INSERT INTO scheduled_fires
+                    (tenant_id, fire_id, schedule_id, kind, run_id, session_id,
+                     status, attempt, error, fired_at, finished_at,
+                     retry_due_at, notified, acknowledged, runs_json,
+                     store_generation)
+                VALUES (?, ?, ?, ?, '', ?, 'RUNNING', 1, '', ?, '', '', 0, 0, '[]', ?)
                 """,
-                (str(run_id), tenant_id, schedule_id),
+                (tenant_id, fire_id, schedule_id, kind, session_id,
+                 _now(), self.store_generation),
             )
+            return self.get_schedule_fire(tenant_id, fire_id)
+
+    def get_schedule_fire(
+        self, tenant_id: str, fire_id: str
+    ) -> "ScheduledFireRecord":
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT tenant_id, fire_id, schedule_id, kind, run_id, session_id,
+                       status, attempt, error, fired_at, finished_at,
+                       retry_due_at, notified, acknowledged, runs_json,
+                       store_generation
+                FROM scheduled_fires
+                WHERE tenant_id = ? AND fire_id = ?
+                """,
+                (tenant_id, fire_id),
+            ).fetchone()
+            if row is None or str(row["store_generation"]) != self.store_generation:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH,
+                    "schedule fire not found in the requested scope",
+                )
+            return self._fire_contract(row)
+
+    def update_schedule_fire(
+        self,
+        tenant_id: str,
+        fire_id: str,
+        *,
+        expected: ScheduledFireRecord | None = None,
+        **fields: object,
+    ) -> "ScheduledFireRecord":
+        allowed = {
+            "run_id", "status", "attempt", "error", "finished_at",
+            "retry_due_at", "notified", "acknowledged", "session_id",
+            "runs_json",
+        }
+        sets = []
+        args: list[object] = []
+        for column, value in fields.items():
+            if column not in allowed:
+                raise DurableStoreError(
+                    StoreErrorCode.INVALID_ARGUMENT,
+                    f"unknown fire field: {column}",
+                )
+            sets.append(f"{column} = ?")
+            args.append(int(value) if isinstance(value, bool) else value)
+        if not sets:
+            return self.get_schedule_fire(tenant_id, fire_id)
+        args.extend((tenant_id, fire_id))
+        predicate = "tenant_id = ? AND fire_id = ?"
+        if expected is not None:
+            predicate += " AND status = ? AND attempt = ? AND run_id = ?"
+            args.extend((expected.status, expected.attempt, expected.run_id))
+        with self._write_transaction() as connection:
+            connection.execute(
+                f"UPDATE scheduled_fires SET {', '.join(sets)} WHERE {predicate}",
+                args,
+            )
+            return self.get_schedule_fire(tenant_id, fire_id)
+
+    def acknowledge_schedule_fire(
+        self, tenant_id: str, user_id: str, fire_id: str
+    ) -> ScheduledFireRecord:
+        """Acknowledge the same final failures this user can see in Omni."""
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                """
+                UPDATE scheduled_fires AS f SET acknowledged = 1
+                WHERE f.tenant_id = ? AND f.fire_id = ?
+                  AND f.status = 'FAILED' AND f.notified = 1
+                  AND EXISTS (
+                      SELECT 1 FROM scheduled_tasks AS st
+                      WHERE st.tenant_id = f.tenant_id AND st.schedule_id = f.schedule_id
+                        AND st.user_id IN (?, '')
+                  )
+                """,
+                (tenant_id, fire_id, user_id),
+            )
+            if result.rowcount != 1:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH,
+                    "schedule failure not found in the requested scope",
+                )
+            return self.get_schedule_fire(tenant_id, fire_id)
+
+    def list_schedule_fires(
+        self,
+        tenant_id: str,
+        schedule_id: str | None = None,
+        *,
+        limit: int = 200,
+    ) -> "list[ScheduledFireRecord]":
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT tenant_id, fire_id, schedule_id, kind, run_id, session_id,
+                       status, attempt, error, fired_at, finished_at,
+                       retry_due_at, notified, acknowledged, runs_json,
+                       store_generation
+                FROM scheduled_fires
+                WHERE tenant_id = ? AND (? = '' OR schedule_id = ?)
+                ORDER BY fired_at DESC
+                LIMIT ?
+                """,
+                (tenant_id, str(schedule_id or ""), str(schedule_id or ""), int(limit)),
+            ).fetchall()
+            return [
+                self._fire_contract(row)
+                for row in rows
+                if str(row["store_generation"]) == self.store_generation
+            ]
+
+    def list_dispatchable_schedule_fires(
+        self, now_iso: str, *, limit: int = 10
+    ) -> "list[ScheduledFireRecord]":
+        """Unadmitted triggers and retries whose delay has elapsed."""
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT tenant_id, fire_id, schedule_id, kind, run_id, session_id,
+                       status, attempt, error, fired_at, finished_at,
+                       retry_due_at, notified, acknowledged, runs_json,
+                       store_generation
+                FROM scheduled_fires
+                WHERE (status = 'RUNNING' AND run_id = '')
+                   OR (status = 'RETRYING' AND retry_due_at <= ?)
+                ORDER BY CASE WHEN status = 'RETRYING' THEN retry_due_at ELSE fired_at END
+                LIMIT ?
+                """,
+                (now_iso, int(limit)),
+            ).fetchall()
+            return [
+                self._fire_contract(row)
+                for row in rows
+                if str(row["store_generation"]) == self.store_generation
+            ]
+
+    def list_changed_schedule_runs(self) -> list[tuple[ScheduledFireRecord, str]]:
+        """Match admitted attempts to statuses that change their execution record."""
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT f.*, r.run_status
+                FROM scheduled_fires AS f
+                JOIN run_heads AS r
+                  ON r.tenant_id = f.tenant_id AND r.run_id = f.run_id
+                WHERE f.store_generation = ? AND f.status IN ('RUNNING', 'WAITING')
+                  AND (
+                      r.run_status IN ('COMPLETED', 'CANCELLED', 'FAILED_TERMINAL',
+                                       'FAILED_RECOVERABLE', 'TIMED_OUT', 'BLOCKED')
+                      OR (f.status = 'RUNNING' AND r.run_status = 'WAITING_USER')
+                      OR (f.status = 'WAITING' AND r.run_status = 'RUNNING')
+                  )
+                """,
+                (self.store_generation,),
+            ).fetchall()
+            return [(self._fire_contract(row), str(row["run_status"])) for row in rows]
+
+    def list_unacked_fire_failures(
+        self, tenant_id: str, user_id: str = "", *, limit: int = 100
+    ) -> "list[ScheduledFireRecord]":
+        """Final failures not yet acknowledged — Omni's pending list.
+        Scoped to the schedule owner; ownerless legacy rows stay visible."""
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT f.tenant_id, f.fire_id, f.schedule_id, f.kind, f.run_id,
+                       f.session_id, f.status, f.attempt, f.error, f.fired_at,
+                       f.finished_at, f.retry_due_at, f.notified, f.acknowledged,
+                       f.runs_json, f.store_generation
+                FROM scheduled_fires f
+                JOIN scheduled_tasks st
+                  ON st.tenant_id = f.tenant_id AND st.schedule_id = f.schedule_id
+                WHERE f.tenant_id = ? AND f.status = 'FAILED' AND f.notified = 1
+                  AND f.acknowledged = 0
+                  AND (? = '' OR st.user_id = ? OR st.user_id = '')
+                ORDER BY f.fired_at DESC
+                LIMIT ?
+                """,
+                (tenant_id, str(user_id), str(user_id), int(limit)),
+            ).fetchall()
+            return [
+                self._fire_contract(row)
+                for row in rows
+                if str(row["store_generation"]) == self.store_generation
+            ]
+
+    @staticmethod
+    def _fire_contract(row: sqlite3.Row) -> "ScheduledFireRecord":
+        return ScheduledFireRecord(
+            tenant_id=str(row["tenant_id"]),
+            fire_id=str(row["fire_id"]),
+            schedule_id=str(row["schedule_id"]),
+            kind=str(row["kind"]),
+            run_id=str(row["run_id"]),
+            session_id=str(row["session_id"]),
+            status=str(row["status"]),
+            attempt=int(row["attempt"]),
+            error=str(row["error"]),
+            fired_at=str(row["fired_at"]),
+            finished_at=str(row["finished_at"]),
+            retry_due_at=str(row["retry_due_at"]),
+            notified=bool(row["notified"]),
+            acknowledged=bool(row["acknowledged"]),
+            runs_json=str(row["runs_json"]),
+            store_generation=str(row["store_generation"]),
+        )
+
+    # ---------- persona (Earth workbench) ----------
+
+    def get_current_persona(
+        self, tenant_id: str, user_id: str
+    ) -> tuple[dict, dict] | None:
+        """(core, expression) of the latest published persona, else None."""
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT core_json, expression_json FROM persona_versions
+                WHERE tenant_id = ? AND user_id = ?
+                ORDER BY published_at DESC, created_at DESC LIMIT 1
+                """,
+                (_require_text(tenant_id, "tenant_id"), str(user_id or "")),
+            ).fetchone()
+            if row is None:
+                return None
+            return json.loads(row["core_json"]), json.loads(row["expression_json"])
+
+    def get_persona_draft(
+        self, tenant_id: str, user_id: str
+    ) -> "PersonaDraftRecord | None":
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT * FROM persona_drafts WHERE tenant_id = ? AND user_id = ?",
+                (_require_text(tenant_id, "tenant_id"), str(user_id or "")),
+            ).fetchone()
+            return self._persona_draft_contract(row) if row is not None else None
+
+    def upsert_persona_draft(
+        self,
+        tenant_id: str,
+        user_id: str,
+        core_json: str,
+        expression_json: str,
+        base_version_id: str = "",
+    ) -> "PersonaDraftRecord":
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO persona_drafts
+                    (tenant_id, user_id, core_json, expression_json,
+                     base_version_id, updated_at, store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+                    core_json = excluded.core_json,
+                    expression_json = excluded.expression_json,
+                    base_version_id = excluded.base_version_id,
+                    updated_at = excluded.updated_at,
+                    store_generation = excluded.store_generation
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    core_json,
+                    expression_json,
+                    str(base_version_id or ""),
+                    _now(),
+                    self.store_generation,
+                ),
+            )
+        return self.get_persona_draft(tenant_id, user_id)
+
+    def publish_persona_version(
+        self,
+        tenant_id: str,
+        user_id: str,
+        core_json: str,
+        expression_json: str,
+        *,
+        source: str = "manual",
+        suggestion_id: str = "",
+        note: str = "",
+    ) -> "PersonaVersionRecord":
+        """Publish one immutable persona version; latest published wins."""
+        version_id = f"persona-{uuid.uuid4().hex}"
+        now = _now()
+        # Version insert and draft sync are one transaction — a publish
+        # must never take effect while the workbench draft stays stale.
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO persona_versions
+                    (tenant_id, user_id, version_id, core_json, expression_json,
+                     source, suggestion_id, note, published_at, created_at,
+                     store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    version_id,
+                    core_json,
+                    expression_json,
+                    source,
+                    str(suggestion_id or ""),
+                    str(note or "")[:400],
+                    now,
+                    now,
+                    self.store_generation,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO persona_drafts
+                    (tenant_id, user_id, core_json, expression_json,
+                     base_version_id, updated_at, store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+                    core_json = excluded.core_json,
+                    expression_json = excluded.expression_json,
+                    base_version_id = excluded.base_version_id,
+                    updated_at = excluded.updated_at,
+                    store_generation = excluded.store_generation
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    core_json,
+                    expression_json,
+                    version_id,
+                    now,
+                    self.store_generation,
+                ),
+            )
+        return self.get_persona_version(tenant_id, user_id, version_id)
+
+    def get_persona_version(
+        self, tenant_id: str, user_id: str, version_id: str
+    ) -> "PersonaVersionRecord":
+        """Scoped to the owning user — another user's version_id must
+        not be usable to publish their persona into someone else's."""
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT * FROM persona_versions
+                WHERE tenant_id = ? AND user_id = ? AND version_id = ?
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    str(version_id or ""),
+                ),
+            ).fetchone()
+            if row is None:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "persona version not found"
+                )
+            return self._persona_version_contract(row)
+
+    def list_persona_versions(
+        self, tenant_id: str, user_id: str, *, limit: int = 50
+    ) -> "list[PersonaVersionRecord]":
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT * FROM persona_versions
+                WHERE tenant_id = ? AND user_id = ?
+                ORDER BY published_at DESC, created_at DESC LIMIT ?
+                """,
+                (_require_text(tenant_id, "tenant_id"), str(user_id or ""), int(limit)),
+            ).fetchall()
+            return [self._persona_version_contract(row) for row in rows]
+
+    def create_persona_suggestion(
+        self,
+        tenant_id: str,
+        user_id: str,
+        expression_json: str,
+        changed_fields_json: str,
+        *,
+        quote: str = "",
+        session_id: str = "",
+        run_id: str = "",
+        fact_id: str = "",
+    ) -> "PersonaSuggestionRecord":
+        """Record a proposed expression change.
+
+        The same expression field is never proposed twice while a
+        suggestion covering it is still PENDING — the existing record is
+        returned instead of piling up cards for one field.
+        """
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        fields = set(json.loads(changed_fields_json))
+        with self._lock:
+            self._ensure_open()
+            for row in self._connection.execute(
+                """
+                SELECT changed_fields_json, suggestion_id FROM persona_suggestions
+                WHERE tenant_id = ? AND user_id = ? AND status = 'PENDING'
+                """,
+                (tenant_id, str(user_id or "")),
+            ).fetchall():
+                if fields & set(json.loads(row["changed_fields_json"])):
+                    return self.get_persona_suggestion(tenant_id, str(user_id or ""), row["suggestion_id"])
+        suggestion_id = f"psg-{uuid.uuid4().hex}"
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO persona_suggestions
+                    (tenant_id, user_id, suggestion_id, expression_json,
+                     changed_fields_json, quote, session_id, run_id, fact_id,
+                     status, created_at, resolved_at, store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, '', ?)
+                """,
+                (
+                    tenant_id,
+                    str(user_id or ""),
+                    suggestion_id,
+                    expression_json,
+                    changed_fields_json,
+                    str(quote or "")[:400],
+                    str(session_id or ""),
+                    str(run_id or ""),
+                    str(fact_id or ""),
+                    _now(),
+                    self.store_generation,
+                ),
+            )
+        return self.get_persona_suggestion(tenant_id, str(user_id or ""), suggestion_id)
+
+    def get_persona_suggestion(
+        self, tenant_id: str, user_id: str, suggestion_id: str
+    ) -> "PersonaSuggestionRecord":
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT * FROM persona_suggestions
+                WHERE tenant_id = ? AND user_id = ? AND suggestion_id = ?
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    str(suggestion_id or ""),
+                ),
+            ).fetchone()
+            if row is None:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "persona suggestion not found"
+                )
+            return self._persona_suggestion_contract(row)
+
+    def list_persona_suggestions(
+        self, tenant_id: str, user_id: str, *, status: str = ""
+    ) -> "list[PersonaSuggestionRecord]":
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT * FROM persona_suggestions
+                WHERE tenant_id = ? AND user_id = ? AND (? = '' OR status = ?)
+                ORDER BY created_at DESC
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    str(status or ""),
+                    str(status or ""),
+                ),
+            ).fetchall()
+            return [self._persona_suggestion_contract(row) for row in rows]
+
+    def accept_persona_suggestion(
+        self,
+        tenant_id: str,
+        user_id: str,
+        suggestion_id: str,
+        *,
+        fallback_core_json: str,
+        fallback_expression_json: str,
+        note: str = "",
+    ) -> "PersonaVersionRecord":
+        """Read the current published version, merge the suggestion's
+        expression patch over it, mark ACCEPTED, publish the result and
+        sync the draft — all inside one transaction.  A publish landing
+        between read and write can no longer be silently overwritten."""
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        version_id = f"persona-{uuid.uuid4().hex}"
+        now = _now()
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                """
+                UPDATE persona_suggestions SET status = 'ACCEPTED', resolved_at = ?
+                WHERE tenant_id = ? AND user_id = ? AND suggestion_id = ?
+                  AND status = 'PENDING'
+                """,
+                (now, tenant_id, str(user_id or ""), str(suggestion_id or "")),
+            )
+            if result.rowcount != 1:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH,
+                    "persona suggestion not pending in the requested scope",
+                )
+            suggestion = connection.execute(
+                """
+                SELECT expression_json FROM persona_suggestions
+                WHERE tenant_id = ? AND suggestion_id = ?
+                """,
+                (tenant_id, str(suggestion_id or "")),
+            ).fetchone()
+            published = connection.execute(
+                """
+                SELECT core_json, expression_json FROM persona_versions
+                WHERE tenant_id = ? AND user_id = ?
+                ORDER BY published_at DESC, created_at DESC LIMIT 1
+                """,
+                (tenant_id, str(user_id or "")),
+            ).fetchone()
+            if published is not None:
+                base_core = str(published["core_json"])
+                base_expression = json.loads(published["expression_json"])
+            else:
+                base_core = fallback_core_json
+                base_expression = json.loads(fallback_expression_json)
+            base_expression.update(json.loads(suggestion["expression_json"]))
+            merged_expression_json = json.dumps(
+                base_expression, ensure_ascii=False
+            )
+            connection.execute(
+                """
+                INSERT INTO persona_versions
+                    (tenant_id, user_id, version_id, core_json, expression_json,
+                     source, suggestion_id, note, published_at, created_at,
+                     store_generation)
+                VALUES (?, ?, ?, ?, ?, 'suggestion', ?, ?, ?, ?, ?)
+                """,
+                (
+                    tenant_id,
+                    str(user_id or ""),
+                    version_id,
+                    base_core,
+                    merged_expression_json,
+                    str(suggestion_id or ""),
+                    str(note or "")[:400],
+                    now,
+                    now,
+                    self.store_generation,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO persona_drafts
+                    (tenant_id, user_id, core_json, expression_json,
+                     base_version_id, updated_at, store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+                    core_json = excluded.core_json,
+                    expression_json = excluded.expression_json,
+                    base_version_id = excluded.base_version_id,
+                    updated_at = excluded.updated_at,
+                    store_generation = excluded.store_generation
+                """,
+                (
+                    tenant_id,
+                    str(user_id or ""),
+                    base_core,
+                    merged_expression_json,
+                    version_id,
+                    now,
+                    self.store_generation,
+                ),
+            )
+        return self.get_persona_version(tenant_id, user_id, version_id)
+
+    def resolve_persona_suggestion(
+        self,
+        tenant_id: str,
+        user_id: str,
+        suggestion_id: str,
+        status: str,
+    ) -> "PersonaSuggestionRecord":
+        if status not in ("ACCEPTED", "REJECTED"):
+            raise ValueError("invalid suggestion resolution")
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                """
+                UPDATE persona_suggestions SET status = ?, resolved_at = ?
+                WHERE tenant_id = ? AND user_id = ? AND suggestion_id = ?
+                  AND status = 'PENDING'
+                """,
+                (
+                    status,
+                    _now(),
+                    _require_text(tenant_id, "tenant_id"),
+                    str(user_id or ""),
+                    str(suggestion_id or ""),
+                ),
+            )
+            if result.rowcount != 1:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH,
+                    "persona suggestion not pending in the requested scope",
+                )
+        return self.get_persona_suggestion(tenant_id, str(user_id or ""), suggestion_id)
+
+    @staticmethod
+    def _persona_version_contract(row: sqlite3.Row) -> "PersonaVersionRecord":
+        return PersonaVersionRecord(
+            tenant_id=str(row["tenant_id"]),
+            user_id=str(row["user_id"]),
+            version_id=str(row["version_id"]),
+            core_json=str(row["core_json"]),
+            expression_json=str(row["expression_json"]),
+            source=str(row["source"]),
+            suggestion_id=str(row["suggestion_id"]),
+            note=str(row["note"]),
+            published_at=str(row["published_at"]),
+            created_at=str(row["created_at"]),
+            store_generation=str(row["store_generation"]),
+        )
+
+    @staticmethod
+    def _persona_draft_contract(row: sqlite3.Row) -> "PersonaDraftRecord":
+        return PersonaDraftRecord(
+            tenant_id=str(row["tenant_id"]),
+            user_id=str(row["user_id"]),
+            core_json=str(row["core_json"]),
+            expression_json=str(row["expression_json"]),
+            base_version_id=str(row["base_version_id"]),
+            updated_at=str(row["updated_at"]),
+            store_generation=str(row["store_generation"]),
+        )
+
+    @staticmethod
+    def _persona_suggestion_contract(row: sqlite3.Row) -> "PersonaSuggestionRecord":
+        return PersonaSuggestionRecord(
+            tenant_id=str(row["tenant_id"]),
+            user_id=str(row["user_id"]),
+            suggestion_id=str(row["suggestion_id"]),
+            expression_json=str(row["expression_json"]),
+            changed_fields_json=str(row["changed_fields_json"]),
+            quote=str(row["quote"]),
+            session_id=str(row["session_id"]),
+            run_id=str(row["run_id"]),
+            fact_id=str(row["fact_id"]),
+            status=str(row["status"]),
+            created_at=str(row["created_at"]),
+            resolved_at=str(row["resolved_at"]),
+            store_generation=str(row["store_generation"]),
+        )
+
+    # ---------- model registry (Settings → chat models) ----------
+
+    def list_model_entries(
+        self, tenant_id: str, user_id: str
+    ) -> "list[ModelEntryRecord]":
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT * FROM model_entries
+                WHERE tenant_id = ? AND user_id = ? ORDER BY created_at, entry_id
+                """,
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id")),
+            ).fetchall()
+            return [self._model_entry_contract(r) for r in rows]
+
+    def upsert_model_entry(
+        self,
+        tenant_id: str,
+        user_id: str,
+        entry_id: str,
+        display_name: str,
+        provider: str,
+        model_id: str,
+    ) -> "ModelEntryRecord":
+        """Register or rename a chat model.  The first entry becomes the
+        default; later inserts never move an existing default."""
+        if provider not in ("deepseek", "ollama"):
+            raise ValueError(f"unknown provider: {provider}")
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        user_id = _require_text(user_id, "user_id")
+        entry_id = _require_text(entry_id, "entry_id")
+        with self._write_transaction() as connection:
+            existing = connection.execute(
+                "SELECT user_id, is_default FROM model_entries WHERE tenant_id = ? AND entry_id = ?",
+                (tenant_id, entry_id),
+            ).fetchone()
+            if existing is not None and existing["user_id"] != user_id:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "model entry not found in the requested scope"
+                )
+            has_entries = connection.execute(
+                "SELECT 1 FROM model_entries WHERE tenant_id = ? AND user_id = ? LIMIT 1",
+                (tenant_id, user_id),
+            ).fetchone()
+            is_default = bool(existing["is_default"]) if existing is not None else has_entries is None
+            connection.execute(
+                """
+                INSERT INTO model_entries
+                    (tenant_id, user_id, entry_id, display_name, provider, model_id,
+                     is_default, created_at, store_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, entry_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    provider = excluded.provider,
+                    model_id = excluded.model_id,
+                    store_generation = excluded.store_generation
+                """,
+                (
+                    tenant_id,
+                    user_id,
+                    entry_id,
+                    _require_text(display_name, "display_name")[:200],
+                    provider,
+                    _require_text(model_id, "model_id")[:200],
+                    is_default,
+                    _now(),
+                    self.store_generation,
+                ),
+            )
+            return self.get_model_entry(tenant_id, user_id, entry_id)
+
+    def get_model_entry(
+        self, tenant_id: str, user_id: str, entry_id: str
+    ) -> "ModelEntryRecord":
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT * FROM model_entries WHERE tenant_id = ? AND user_id = ? AND entry_id = ?",
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id"), entry_id),
+            ).fetchone()
+            if row is None:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "model entry not found"
+                )
+            return self._model_entry_contract(row)
+
+    def set_default_model_entry(
+        self, tenant_id: str, user_id: str, entry_id: str
+    ) -> "ModelEntryRecord":
+        """Atomic default swap — clears the old default in the same txn."""
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        user_id = _require_text(user_id, "user_id")
+        with self._write_transaction() as connection:
+            self.get_model_entry(tenant_id, user_id, entry_id)
+            connection.execute(
+                "UPDATE model_entries SET is_default = (entry_id = ?) WHERE tenant_id = ? AND user_id = ?",
+                (entry_id, tenant_id, user_id),
+            )
+            return self.get_model_entry(tenant_id, user_id, entry_id)
+
+    def get_default_model_entry(
+        self, tenant_id: str, user_id: str
+    ) -> "ModelEntryRecord | None":
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT * FROM model_entries
+                WHERE tenant_id = ? AND user_id = ? AND is_default = 1 LIMIT 1
+                """,
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id")),
+            ).fetchone()
+            return self._model_entry_contract(row) if row is not None else None
+
+    def delete_model_entry(self, tenant_id: str, user_id: str, entry_id: str) -> None:
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                "DELETE FROM model_entries WHERE tenant_id = ? AND user_id = ? AND entry_id = ?",
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id"), entry_id),
+            )
+            if result.rowcount != 1:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "model entry not found in the requested scope"
+                )
+
+    def get_venus_style(self, tenant_id: str, user_id: str) -> "tuple[str, str]":
+        """Personal default writing style → (text, updated_at); ("", "") when unset."""
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT style_text, updated_at FROM venus_styles WHERE tenant_id = ? AND user_id = ?",
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id")),
+            ).fetchone()
+            return ("", "") if row is None else (str(row["style_text"]), str(row["updated_at"]))
+
+    def save_venus_style(self, tenant_id: str, user_id: str, style_text: str) -> str:
+        """Upsert the personal default; returns updated_at."""
+        import time
+
+        updated_at = str(time.time_ns())
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO venus_styles (tenant_id, user_id, style_text, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+                    style_text = excluded.style_text,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    _require_text(tenant_id, "tenant_id"),
+                    _require_text(user_id, "user_id"),
+                    str(style_text or ""),
+                    updated_at,
+                ),
+            )
+        return updated_at
+
+    @staticmethod
+    def _model_entry_contract(row: sqlite3.Row) -> "ModelEntryRecord":
+        return ModelEntryRecord(
+            tenant_id=str(row["tenant_id"]),
+            user_id=str(row["user_id"]),
+            entry_id=str(row["entry_id"]),
+            display_name=str(row["display_name"]),
+            provider=str(row["provider"]),
+            model_id=str(row["model_id"]),
+            is_default=bool(row["is_default"]),
+            created_at=str(row["created_at"]),
+            store_generation=str(row["store_generation"]),
+        )
+
+    def list_pending_approvals(
+        self, tenant_id: str, user_id: str = "", *, limit: int = 200
+    ) -> "list[ApprovalRecord]":
+        """Pending approvals across the requesting user's sessions —
+        Omni pending overview."""
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT ra.tenant_id, ra.session_id, ra.run_id, ra.approval_id,
+                       ra.action, ra.scope, ra.params_json, ra.risk_level,
+                       ra.status, ra.decided_by, ra.decided_at,
+                       ra.created_at, ra.store_generation
+                FROM run_approvals ra
+                JOIN session_heads sh
+                  ON sh.tenant_id = ra.tenant_id AND sh.session_id = ra.session_id
+                WHERE ra.tenant_id = ? AND ra.status = 'PENDING'
+                  AND (? = '' OR sh.user_id = ?)
+                ORDER BY ra.created_at ASC
+                LIMIT ?
+                """,
+                (tenant_id, str(user_id), str(user_id), int(limit)),
+            ).fetchall()
+            return [
+                self._approval_contract(row)
+                for row in rows
+                if str(row["store_generation"]) == self.store_generation
+            ]
 
     @staticmethod
     def _schedule_contract(row: sqlite3.Row) -> "ScheduledTaskRecord":
@@ -2248,6 +3435,9 @@ class SqliteRuntimeStore:
             fire_count=int(row["fire_count"]),
             created_at=str(row["created_at"]),
             store_generation=str(row["store_generation"]),
+            trigger_json=str(row["trigger_json"]),
+            retry_max=int(row["retry_max"]),
+            retry_interval_seconds=int(row["retry_interval_seconds"]),
         )
 
     def upsert_profile(

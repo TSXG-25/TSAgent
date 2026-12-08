@@ -71,7 +71,10 @@ class LLMExecutor:
             "\n不要提议执行工具调用——你的职责是直接推理并给出答案。"
         )
         from agent.product_context import product_context
-        system_prompt = product_context() + "\n" + system_prompt
+        persona_text = ""
+        if context is not None:
+            persona_text = str(context.get_var("persona_text") or "")
+        system_prompt = product_context(persona_text) + "\n" + system_prompt
         user_content = ""
         if context is not None and context.get_var("conversation"):
             from agent.context.conversation import render_conversation_text

@@ -1537,12 +1537,12 @@ def test_sidecar_subprocess_autostarts_scheduler(tmp_path: Path) -> None:
             store = SqliteRuntimeStore.open(database)
             records = store.list_schedules("t")
             store.close()
-            if records and records[0].fire_count:
+            if records and records[0].last_run_id:
                 record = records[0]
                 break
             time.sleep(0.1)
-        assert record is not None and record.fire_count >= 1
-        assert record.last_run_id
+        assert record is not None, "scheduler did not admit a Run"
+        assert record.fire_count == 1
     finally:
         process.terminate()
         process.wait(timeout=10)

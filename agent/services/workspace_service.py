@@ -202,6 +202,7 @@ class WorkspaceService:
         content: str,
         *,
         base_digest: str,
+        create_only: bool = False,
     ) -> tuple[str, str]:
         """Editor write guarded by the read baseline → (message, digest).
 
@@ -213,7 +214,7 @@ class WorkspaceService:
         self._guard(path, operation="write")
         full = self.resolve_path(path)
         self._guard(full, operation="write")
-        if full.is_file():
+        if not create_only and full.is_file():
             data = full.read_bytes()
             try:
                 current = data.decode("utf-8")
@@ -235,7 +236,7 @@ class WorkspaceService:
                 "STALE_DOCUMENT: file was deleted since it was read"
             )
         text = str(content)
-        message = self.write_text(path, text)
+        message = self.write_text(path, text, mode="create" if create_only else "overwrite")
         return message, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def write_bytes(self, path: str | Path, data: bytes) -> str:
@@ -264,11 +265,17 @@ class WorkspaceService:
             )
         full = self.resolve_path(path)
         self._guard(full, operation="write")
+        if mode == "create" and full != self.root / Path(path):
+            raise FileExistsError(f"create target is redirected: {path}")
         full.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append":
             with full.open("a", encoding="utf-8") as handle:
                 handle.write(str(content))
             message = f"已追加内容到 {path}"
+        elif mode == "create":
+            with full.open("x", encoding="utf-8") as handle:
+                handle.write(str(content))
+            message = f"已写入 {path}"
         else:
             full.write_text(str(content), encoding="utf-8")
             message = f"已写入 {path}"

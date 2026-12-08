@@ -17,7 +17,7 @@
 import type { IdeInfo } from "../../service/tauriBridge";
 
 export interface IdeBridgeLike {
-  start(workspace: string): Promise<IdeInfo>;
+  start(workspace: string, file?: string): Promise<IdeInfo>;
   stop(): Promise<void>;
 }
 
@@ -53,7 +53,7 @@ export class MarsIdeSession {
    *  its start issues no spawn; a start resolving late is killed and
    *  dropped. A failed start records `error`; re-binding the same scope
    *  retries it. */
-  async bindScope(key: string, workspace: string): Promise<void> {
+  async bindScope(key: string, workspace: string, file?: string): Promise<void> {
     if (key === this.scopeKey && this.error === null) return;
     this.scopeKey = key;
     this.error = null;
@@ -64,7 +64,7 @@ export class MarsIdeSession {
     this.notify();
     if (!workspace) return;
     try {
-      const info = await this.bridge.start(workspace);
+      const info = await this.bridge.start(workspace, file);
       if (this.gen !== ticket) {
         // Released or rebound mid-start — the host already serialised a
         // kill; belt-and-braces stop is idempotent. Never surface it.

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
-import type { CapabilitySummary, DesktopAgentServiceClient, ProfileSummary, SettingsSummary, SkillSummary, WorkspaceSummary } from "../types/service";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { CapabilitySummary, DesktopAgentServiceClient, ModelEntry, ProfileSummary, SettingsSummary, SkillSummary, WorkspaceSummary } from "../types/service";
 import type { RunView } from "../types";
 import { Icon } from "./ui";
 import { PROVIDERS, SettingsForm } from "./settingsForm";
@@ -22,7 +22,14 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilitySummary[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [usage, setUsage] = useState<{ runId: string; tokens: Record<string, number> }[]>([]);
+
+  const [models, setModels] = useState<ModelEntry[]>([]);
+  const [regName, setRegName] = useState("");
+  const [regProvider, setRegProvider] = useState("ollama");
+  const [regModelId, setRegModelId] = useState("");
+  const [renaming, setRenaming] = useState<ModelEntry | null>(null);
+  const [registrySaving, setRegistrySaving] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let stale = false;
@@ -48,8 +55,11 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
     service.listWorkspaces({
       sessionId,
       }).then((w) => { if (!stale) setWorkspaces(w); }).catch(fail);
+    service.listModelEntries({
+      sessionId,
+      }).then((m) => { if (!stale) setModels(m); }).catch(fail);
     return () => { stale = true; };
-  }, [service, form]);
+  }, [service, sessionId, form]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -57,17 +67,16 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  useEffect(() => {
-    const rows = runs.map((r) => {
-      const ev = [...(r.events ?? [])].reverse().find((e) => e.eventType === "token_usage");
-      if (!ev?.payload) return null;
-      const tokens = Object.fromEntries(
-        Object.entries(ev.payload).filter(([, v]) => typeof v === "number"),
-      ) as Record<string, number>;
-      return { runId: r.runId, tokens };
-    }).filter((u): u is { runId: string; tokens: Record<string, number> } => u !== null);
-    setUsage(rows);
-  }, [runs]);
+  // Derived, not state — a default `runs = []` prop has a fresh identity
+  // every render; setState in an effect keyed on it loops forever.
+  const usage = useMemo(() => runs.map((r) => {
+    const ev = [...(r.events ?? [])].reverse().find((e) => e.eventType === "token_usage");
+    if (!ev?.payload) return null;
+    const tokens = Object.fromEntries(
+      Object.entries(ev.payload).filter(([, v]) => typeof v === "number"),
+    ) as Record<string, number>;
+    return { runId: r.runId, tokens };
+  }).filter((u): u is { runId: string; tokens: Record<string, number> } => u !== null), [runs]);
 
   const save = useCallback(async () => {
     setSaving(true); setSaved(false); setError(null);
@@ -82,7 +91,55 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
     } finally {
       setSaving(false);
     }
-  }, [service, form]);
+  }, [service, sessionId, form]);
+
+  const loadModels = async () => {
+    const [entries, current] = await Promise.all([
+      service.listModelEntries({ sessionId }),
+      service.getSettings({ sessionId }),
+    ]);
+    setModels(entries);
+    setSettings(current);
+  };
+
+  function resetModelForm() {
+    setRenaming(null);
+    setRegName("");
+    setRegModelId("");
+  }
+
+  async function saveModel() {
+    setError(null); setRegistrySaving(true);
+    try {
+      await service.upsertModelEntry({
+        sessionId,
+        entryId: renaming?.entryId,
+        displayName: regName.trim(),
+        provider: renaming?.provider ?? regProvider,
+        modelId: renaming?.modelId ?? regModelId.trim(),
+      });
+      resetModelForm();
+      await loadModels();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setRegistrySaving(false); }
+  }
+
+  async function setDefault(entryId: string) {
+    setError(null);
+    try {
+      await service.setDefaultModel({ sessionId, entryId });
+      await loadModels();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function removeModel(entryId: string) {
+    setError(null);
+    try {
+      await service.deleteModelEntry({ sessionId, entryId });
+      if (renaming?.entryId === entryId) resetModelForm();
+      await loadModels();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  }
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -141,7 +198,63 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
           <button className="btn primary" disabled={saving || !settings} onClick={() => void save()} type="button">
             {saving ? t("settings.saving") : t("settings.save")}
           </button>
+          <p className="demo-note">{t("settings.reg-fallback")}</p>
           <p className="demo-note">{t("settings.keys-note")}</p>
+        </section>
+
+        <section className="set-section">
+          <h3>{t("settings.registry")}</h3>
+          {models.length === 0 && <p className="omni-empty">{t("settings.reg-empty")}</p>}
+          {models.length > 0 && (
+            <table className="rec-table">
+              <thead><tr>
+                <th>{t("settings.reg-name")}</th><th>{t("settings.reg-provider")}</th>
+                <th>{t("settings.reg-model-id")}</th><th>{t("settings.reg-default")}</th><th />
+              </tr></thead>
+              <tbody>
+                {models.map((m) => (
+                  <tr key={m.entryId}>
+                    <td>{m.displayName}</td>
+                    <td>{m.provider}</td>
+                    <td className="mono">{m.modelId}</td>
+                    <td>
+                      {m.isDefault
+                        ? <strong className="reg-default-mark">●</strong>
+                        : <button className="btn ghost" onClick={() => void setDefault(m.entryId)} type="button">{t("settings.reg-set-default")}</button>}
+                    </td>
+                    <td>
+                      <button className="btn ghost" disabled={registrySaving} onClick={() => {
+                        setRenaming(m);
+                        setRegName(m.displayName);
+                        nameInput.current?.focus();
+                      }} type="button">{t("settings.reg-rename")}</button>
+                      <button className="btn ghost" onClick={() => void removeModel(m.entryId)} type="button">{t("settings.reg-delete")}</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="field">
+            <label htmlFor="settings-model-entry-name">{t("settings.reg-name")}</label>
+            <input id="settings-model-entry-name" ref={nameInput} disabled={registrySaving} value={regName} onChange={(e) => setRegName(e.target.value)} placeholder="Qwen 本地" />
+          </div>
+          <div className="field">
+            <label htmlFor="settings-model-entry-provider">{t("settings.reg-provider")}</label>
+            <select id="settings-model-entry-provider" disabled={renaming !== null || registrySaving} value={renaming?.provider ?? regProvider} onChange={(e) => setRegProvider(e.target.value)}>
+              <option value="ollama">Ollama</option>
+              <option value="deepseek">DeepSeek</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="settings-model-entry-id">{t("settings.reg-model-id")}</label>
+            <input id="settings-model-entry-id" disabled={renaming !== null || registrySaving} value={renaming?.modelId ?? regModelId} onChange={(e) => setRegModelId(e.target.value)} placeholder="qwen3:8b" />
+          </div>
+          <button className="btn" disabled={registrySaving || !regName.trim() || (!renaming && !regModelId.trim())} onClick={() => void saveModel()} type="button">
+            {renaming ? t("settings.reg-save-name") : t("settings.reg-add")}
+          </button>
+          {renaming && <button className="btn ghost" disabled={registrySaving} onClick={resetModelForm} type="button">{t("settings.reg-cancel")}</button>}
+          <p className="demo-note">{t("settings.reg-note")}</p>
         </section>
 
         <section className="set-section">

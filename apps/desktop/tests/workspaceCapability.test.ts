@@ -1,20 +1,18 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { VENUS_PRESETS, styleContext } from "../src/workspaces/venus/venusStyle";
+import { diffLines } from "../src/workspaces/venus/venusDiff";
 import { mediaDelegationRequest } from "../src/workspaces/neptune/neptuneOps";
 import { accessRows } from "../src/workspaces/jupiter/jupiterAccess";
 
 /** A25: 工作台能力 — 声明的操作真实进入请求；
  *  未安装能力明示；检查栏反映记录真实字段而非固定文案。 */
 
-test("venus: style.md and applied preset ride the generation request", () => {
-  const ctx = styleContext("- 语气克制\n- 结构先行", "editorial");
-  assert.ok(ctx.includes("[style preset: Editorial]"));
-  assert.ok(ctx.includes("[style.md]\n- 语气克制"));
-  // 无 preset / 空 style 时不产生占位前缀
-  assert.equal(styleContext("   ", null), "");
-  assert.equal(styleContext("- a", null), "[style.md]\n- a");
-  assert.ok(VENUS_PRESETS.some((p) => p.id === "editorial" && p.name === "Editorial"));
+test("venus: revision diff is derived from real document bytes", () => {
+  const lines = diffLines("a\nold\nc", "a\nnew\nc");
+  assert.deepEqual(
+    lines.map((l) => [l.kind, l.text]),
+    [["same", "a"], ["del", "old"], ["add", "new"], ["same", "c"]],
+  );
 });
 
 test("neptune: media delegation binds the artifact's producing run", () => {

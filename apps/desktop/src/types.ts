@@ -1,3 +1,5 @@
+import type { AnimationWork, WritingWork } from "./types/service";
+
 export type RunStatus =
   | "pending"
   | "active"
@@ -56,6 +58,7 @@ export interface ArtifactView {
   status: "generated" | "verified" | "pending";
   /** Opaque service reference; the UI never treats this as a local path. */
   reference?: string;
+  workspacePath?: string;
   digest?: string;
   producer?: string;
   createdRevision?: number;
@@ -133,6 +136,8 @@ export interface RunView {
   sessionId: string;
   taskId?: string;
   originPlanet?: string;
+  animation?: AnimationWork;
+  writing?: WritingWork;
   workflows: WorkflowView[];
   artifacts: ArtifactView[];
   events: RunEventView[];

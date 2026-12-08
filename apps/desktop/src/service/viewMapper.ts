@@ -113,6 +113,7 @@ export function toServiceArtifact(
     type: artifact.kind,
     displayName: artifact.path,
     reference: artifact.reference ?? `artifact://${run.runId}/${artifact.artifactId}`,
+    workspacePath: artifact.workspacePath,
     digest: artifact.digest ?? digestText(artifact.artifactId),
     size: parseSize(artifact.size),
     exists: artifact.status !== "pending",
@@ -151,6 +152,8 @@ export function toRunView(
     sessionId: snapshot.sessionId,
     taskId: snapshot.taskId,
     originPlanet: snapshot.originPlanet,
+    animation: snapshot.animation,
+    writing: snapshot.writing,
     workflows: snapshot.workflows.map(mapWorkflow),
     artifacts: artifacts.map((artifact) => ({
       artifactId: artifact.artifactId,
@@ -160,6 +163,7 @@ export function toRunView(
       updatedAt: artifact.createdAt,
       status: artifact.verified ? "verified" : artifact.exists ? "generated" : "pending",
       reference: artifact.reference,
+      workspacePath: artifact.workspacePath,
       digest: artifact.digest,
       producer: artifact.producer
         ? [artifact.producer.workflowId, artifact.producer.stageId].filter(Boolean).join(" / ")

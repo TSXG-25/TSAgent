@@ -16,6 +16,35 @@ export type { ArtifactKind, ConversationRole, EventTone, RunStatus, StageStatus 
  * the same interface without changing the UI.
  */
 
+export interface AnimationSettings {
+  styleId: string;
+  durationSeconds: number;
+  width: number;
+  height: number;
+}
+
+export interface WritingSettings {
+  /** Workspace-relative base document for "revise this" requests. */
+  basePath: string;
+  baseDigest: string;
+  workspaceRoot: string;
+}
+
+export interface WritingWork extends WritingSettings {
+  styleSource: string;
+  styleText: string;
+  outputPath: string;
+}
+
+export interface AnimationWork extends AnimationSettings {
+  styleName: string;
+  sourcePath: string;
+  videoPath: string;
+  workspaceRoot: string;
+  sourceArtifactId: string;
+  videoArtifactId: string;
+}
+
 export interface StartRunRequest {
   sessionId: string;
   requestId?: string;
@@ -30,9 +59,14 @@ export interface StartRunRequest {
   originPlanet?: string;
   /** Attachment refs (file:/task:/run:) — validated and recorded on start. */
   contextRefs?: string[];
+  /** requestText is literal user speech (persona feedback scan eligibility).
+   *  Delegation chains splice upstream model output → set false. */
+  userUtterance?: boolean;
   /** Workbench windows this run may operate — structured refs, not prompt text. */
   viewIds?: string[];
   requestDigest?: string;
+  animation?: AnimationSettings;
+  writing?: WritingSettings;
 }
 
 export interface GetRunRequest {
@@ -167,6 +201,7 @@ export interface ArtifactSummary {
   displayName: string;
   /** Opaque service reference. It is not a client-supplied filesystem path. */
   reference: string;
+  workspacePath?: string;
   digest: string;
   size: number;
   exists: boolean;
@@ -230,6 +265,8 @@ export interface RunSnapshot {
   /** Owning task + workstation route — durable facts, never route-derived. */
   taskId?: string;
   originPlanet?: string;
+  animation?: AnimationWork;
+  writing?: WritingWork;
   revision: number;
   createdAt: string;
   updatedAt: string;
@@ -265,6 +302,7 @@ export type ServiceErrorCode =
   | "CURSOR_INVALID"
   | "STORE_BUSY"
   | "STALE_DOCUMENT"
+  | "DOCUMENT_NOT_FOUND"
   | "READ_ONLY_DOCUMENT"
   | "WORKSPACE_CHANGED"
   | "PROVIDER_UNAVAILABLE"
@@ -486,6 +524,14 @@ export interface HistoryClient {
   listHistory(request: ListHistoryRequest): Promise<HistoryEntry[]>;
 }
 
+export interface ScheduleTrigger {
+  kind: "interval" | "daily" | "weekdays" | "weekly";
+  seconds?: number;
+  time?: string;
+  tz?: string;
+  weekdays?: number[];
+}
+
 export interface ScheduleSummary {
   scheduleId: string;
   sessionId: string;
@@ -500,13 +546,49 @@ export interface ScheduleSummary {
   lastRunId: string;
   fireCount: number;
   createdAt: string;
+  trigger: ScheduleTrigger | null;
+  retryMax: number;
+  retryIntervalSeconds: number;
+}
+
+export interface ScheduleFireSummary {
+  fireId: string;
+  scheduleId: string;
+  kind: string;
+  runId: string;
+  sessionId: string;
+  status: string;
+  attempt: number;
+  error: string;
+  firedAt: string;
+  finishedAt: string;
+  retryDueAt: string;
+  notified: boolean;
+  acknowledged: boolean;
+  runs: string[];
+}
+
+export interface PendingItem {
+  kind: "approval" | "schedule_failure" | string;
+  sessionId: string;
+  runId: string;
+  title: string;
+  detail: string;
+  approvalId: string;
+  scheduleId: string;
+  fireId: string;
+  planet: string;
+  createdAt: string;
 }
 
 export interface CreateScheduleRequest {
   sessionId: string;
   requestId?: string;
   requestText: string;
-  intervalSeconds: number;
+  intervalSeconds?: number;
+  trigger?: ScheduleTrigger;
+  retryMax?: number;
+  retryIntervalSeconds?: number;
   targetPlanet?: string;
   scheduleId?: string;
   autoEval?: boolean;
@@ -522,7 +604,12 @@ export interface UpdateScheduleRequest {
   sessionId: string;
   requestId?: string;
   scheduleId: string;
-  status: "ACTIVE" | "PAUSED" | "DELETED";
+  status?: "ACTIVE" | "PAUSED" | "DELETED";
+  requestText?: string;
+  trigger?: ScheduleTrigger;
+  retryMax?: number;
+  retryIntervalSeconds?: number;
+  targetPlanet?: string;
 }
 
 /** Saturn — recurring tasks that fire Runs on a durable schedule. */
@@ -530,6 +617,65 @@ export interface ScheduleClient {
   createSchedule(request: CreateScheduleRequest): Promise<ScheduleSummary>;
   listSchedules(request: ListSchedulesRequest): Promise<ScheduleSummary[]>;
   updateSchedule(request: UpdateScheduleRequest): Promise<ScheduleSummary>;
+  runScheduleNow(request: { sessionId: string; requestId?: string; scheduleId: string }): Promise<ScheduleFireSummary>;
+  listScheduleFires(request: { sessionId: string; requestId?: string; scheduleId: string; limit?: number }): Promise<ScheduleFireSummary[]>;
+  acknowledgeScheduleFire(request: { sessionId: string; requestId?: string; fireId: string }): Promise<ScheduleFireSummary>;
+  listPendingItems(request: { sessionId: string; requestId?: string; limit?: number }): Promise<PendingItem[]>;
+}
+
+export interface PersonaCore {
+  name: string;
+  address: string;
+  personality: string;
+}
+
+export interface PersonaExpression {
+  verbosity: string;
+  tone: string;
+  emoji: string;
+  proactivity: string;
+  avoidances: string;
+}
+
+export interface PersonaVersionSummary {
+  versionId: string;
+  core: PersonaCore;
+  expression: PersonaExpression;
+  source: string;
+  suggestionId: string;
+  note: string;
+  publishedAt: string;
+}
+
+export interface PersonaSuggestionSummary {
+  suggestionId: string;
+  expression: Partial<PersonaExpression>;
+  changedFields: string[];
+  quote: string;
+  sessionId: string;
+  runId: string;
+  factId: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface PersonaSummary {
+  draftCore: PersonaCore;
+  draftExpression: PersonaExpression;
+  draftBaseVersionId: string;
+  published: PersonaVersionSummary | null;
+  versions: PersonaVersionSummary[];
+  suggestions: PersonaSuggestionSummary[];
+}
+
+/** Earth — the agent's identity: draft / trial / publish / rollback. */
+export interface PersonaClient {
+  getPersona(request: { sessionId: string; requestId?: string }): Promise<PersonaSummary>;
+  savePersonaDraft(request: { sessionId: string; requestId?: string; core: PersonaCore; expression: PersonaExpression }): Promise<PersonaSummary>;
+  publishPersona(request: { sessionId: string; requestId?: string; note?: string; core?: PersonaCore; expression?: PersonaExpression }): Promise<PersonaSummary>;
+  rollbackPersona(request: { sessionId: string; requestId?: string; versionId: string }): Promise<PersonaSummary>;
+  respondPersonaSuggestion(request: { sessionId: string; requestId?: string; suggestionId: string; accept: boolean }): Promise<PersonaSummary>;
+  trialPersona(request: { sessionId: string; requestId?: string; core: PersonaCore; expression: PersonaExpression; message: string; history?: { role: string; content: string }[] }): Promise<{ reply: string }>;
 }
 
 export interface ProfileSummary {
@@ -587,9 +733,30 @@ export interface UpdateSettingsRequest {
 }
 
 /** Runtime/provider settings surface. */
+export interface ModelEntry {
+  entryId: string;
+  displayName: string;
+  provider: string;
+  modelId: string;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface VenusStyleSummary {
+  text: string;
+  updatedAt: string;
+}
+
 export interface SettingsClient {
   getSettings(request: GetSettingsRequest): Promise<SettingsSummary>;
+  getVenusStyle(request: GetSettingsRequest): Promise<VenusStyleSummary>;
+  saveVenusStyle(request: GetSettingsRequest & { text: string }): Promise<VenusStyleSummary>;
+  getAnimationRenderStatus(request: GetSettingsRequest): Promise<{ missing: string[] }>;
   updateSettings(request: UpdateSettingsRequest): Promise<SettingsSummary>;
+  listModelEntries(request: { sessionId: string; requestId?: string }): Promise<ModelEntry[]>;
+  upsertModelEntry(request: { sessionId: string; requestId?: string; displayName: string; provider: string; modelId: string; entryId?: string }): Promise<ModelEntry>;
+  setDefaultModel(request: { sessionId: string; requestId?: string; entryId: string }): Promise<ModelEntry>;
+  deleteModelEntry(request: { sessionId: string; requestId?: string; entryId: string }): Promise<{ ok: boolean }>;
 }
 
 export interface WorkspaceSummary {
@@ -849,6 +1016,7 @@ export interface WorkspaceFileRequest {
   content?: string;
   baseDigest?: string;
   workspaceRoot?: string;
+  createOnly?: boolean;
 }
 
 /** Forge workspace filesystem — guarded read/write surface. */
@@ -1140,7 +1308,7 @@ export interface WindowClient {
   displayTicket(scope: SessionScope): Promise<DisplayTicket>;
 }
 
-export interface DesktopAgentServiceClient extends AgentServiceClient, RunCatalogClient, TaskCatalogClient, ApprovalClient, SessionCatalogClient, HandoffClient, HistoryClient, ScheduleClient, ProfileClient, SettingsClient, WorkspaceClient, CapabilityClient, WebSearchClient, SkillClient, DelegationClient, MemoryClient, ParticipantClient, JupiterClient, WorkspaceFilesClient, EvaluationClient, WorkflowCatalogClient, WorkflowGraphClient, MotifClient, WindowClient {
+export interface DesktopAgentServiceClient extends AgentServiceClient, RunCatalogClient, TaskCatalogClient, ApprovalClient, SessionCatalogClient, HandoffClient, HistoryClient, ScheduleClient, ProfileClient, SettingsClient, WorkspaceClient, CapabilityClient, WebSearchClient, SkillClient, DelegationClient, MemoryClient, ParticipantClient, JupiterClient, WorkspaceFilesClient, EvaluationClient, WorkflowCatalogClient, WorkflowGraphClient, MotifClient, WindowClient, PersonaClient {
   readonly mode: DesktopAgentServiceMode;
   readonly identity: DesktopIdentity;
   /** Resolve the backend health before the UI begins using the client. */

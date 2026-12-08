@@ -1,6 +1,7 @@
 import { createRecordSession } from "./sessionWorkspace";
 import type { RunCtx } from "./runCtx";
 import type { RunView } from "../types";
+import type { AnimationSettings, WritingSettings } from "../types/service";
 
 function metadataFor(options: { model?: string }): Record<string, unknown> {
   return options.model
@@ -17,7 +18,13 @@ export async function submitToPlanet(
   targetPlanet: string,
   requestText: string,
   attachments: string[] = [],
-  options: { model?: string; sessionId?: string; viewIds?: string[] } = {},
+  options: {
+    model?: string;
+    sessionId?: string;
+    viewIds?: string[];
+    animation?: AnimationSettings;
+    writing?: WritingSettings;
+  } = {},
 ): Promise<string> {
   // No explicit workspaceRoot — admission resolves the session's durable
   // binding itself, so a stale ctx path can never become the run root.
@@ -30,6 +37,8 @@ export async function submitToPlanet(
     originPlanet: targetPlanet,
     contextRefs: attachments,
     viewIds: options.viewIds,
+    animation: options.animation,
+    writing: options.writing,
     metadata: metadataFor(options),
     requestText,
   });
@@ -95,6 +104,9 @@ export async function delegateToPlanet(
   const view = await ctx.controller.startRun({
     sessionId: parentRun.sessionId,
     requestText: result?.requestText ?? requestText,
+    // Delegation chains splice upstream model output into requestText —
+    // this is not literal user speech; persona scan must skip it.
+    userUtterance: false,
     taskId: result?.taskId ?? "",
     originPlanet: targetPlanet,
     workspaceRoot: result?.workspaceRoot,
@@ -164,6 +176,9 @@ export async function delegateFromPlanet(
   const view = await ctx.controller.startRun({
     sessionId,
     requestText: result?.requestText ?? requestText,
+    // Delegation chains splice upstream model output into requestText —
+    // this is not literal user speech; persona scan must skip it.
+    userUtterance: false,
     taskId: result?.taskId ?? "",
     originPlanet: targetPlanet,
     workspaceRoot: result?.workspaceRoot,

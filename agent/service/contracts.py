@@ -247,6 +247,122 @@ class EventType(str, Enum):
 
 
 @dataclass(frozen=True)
+class AnimationSettings:
+    style_id: str
+    duration_seconds: int
+    width: int
+    height: int
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.style_id, "style_id")
+        if self.duration_seconds < 1:
+            raise ValueError("animation duration must be positive")
+        if (self.width, self.height) not in ((1920, 1080), (1280, 720), (1080, 1920), (1080, 1080)):
+            raise ValueError("unsupported animation dimensions")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "AnimationSettings":
+        return cls(
+            style_id=str(value["style_id"]),
+            duration_seconds=int(value["duration_seconds"]),
+            width=int(value["width"]),
+            height=int(value["height"]),
+        )
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "style_id": self.style_id,
+            "duration_seconds": self.duration_seconds,
+            "width": self.width,
+            "height": self.height,
+        }
+
+
+@dataclass(frozen=True)
+class AnimationWork(AnimationSettings):
+    style_name: str
+    source_path: str
+    video_path: str
+    workspace_root: str
+    source_artifact_id: str = ""
+    video_artifact_id: str = ""
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "AnimationWork":
+        return cls(
+            style_id=value["style_id"], duration_seconds=value["duration_seconds"],
+            width=value["width"], height=value["height"],
+            style_name=value["style_name"], source_path=value["source_path"],
+            video_path=value["video_path"], workspace_root=value["workspace_root"],
+            source_artifact_id=value.get("source_artifact_id", ""),
+            video_artifact_id=value.get("video_artifact_id", ""),
+        )
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            **super().to_dict(),
+            "style_name": self.style_name,
+            "source_path": self.source_path,
+            "video_path": self.video_path,
+            "workspace_root": self.workspace_root,
+            "source_artifact_id": self.source_artifact_id,
+            "video_artifact_id": self.video_artifact_id,
+        }
+
+
+@dataclass(frozen=True)
+class WritingSettings:
+    """Optional revision base — Venus "revise this document" requests."""
+
+    base_path: str = ""
+    base_digest: str = ""
+    workspace_root: str = ""
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "WritingSettings":
+        return cls(
+            base_path=str(value.get("base_path", "")),
+            base_digest=str(value.get("base_digest", "")),
+            workspace_root=str(value.get("workspace_root", "")),
+        )
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "base_path": self.base_path,
+            "base_digest": self.base_digest,
+            "workspace_root": self.workspace_root,
+        }
+
+
+@dataclass(frozen=True)
+class WritingWork(WritingSettings):
+    """Resolved style snapshot recorded on the run (two-layer merge)."""
+
+    style_source: str = ""  # "project" | "personal" | ""
+    style_text: str = ""
+    output_path: str = ""
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "WritingWork":
+        return cls(
+            base_path=str(value.get("base_path", "")),
+            style_source=str(value.get("style_source", "")),
+            style_text=str(value.get("style_text", "")),
+            workspace_root=str(value.get("workspace_root", "")),
+            base_digest=str(value.get("base_digest", "")),
+            output_path=str(value.get("output_path", "")),
+        )
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            **super().to_dict(),
+            "style_source": self.style_source,
+            "style_text": self.style_text,
+            "output_path": self.output_path,
+        }
+
+
+@dataclass(frozen=True)
 class StartRunRequest:
     """Request to start or idempotently address one logical Run.
 
@@ -269,6 +385,12 @@ class StartRunRequest:
     # operate; every browser action must name one of these (plan §4.1).
     view_ids: tuple[str, ...] = ()
     metadata: Mapping[str, JSONValue] = field(default_factory=dict)
+    # request_text is literal user speech — the only text the persona
+    # feedback scan may read.  Delegation chains set this False because
+    # they splice upstream model output into the next request.
+    user_utterance: bool = True
+    animation: AnimationSettings | None = None
+    writing: WritingSettings | None = None
 
     def __post_init__(self) -> None:
         if self.run_id is not None:
@@ -284,6 +406,10 @@ class StartRunRequest:
         )
         if not isinstance(self.request_text, str) or not self.request_text.strip():
             raise ValueError("request_text must be a non-empty string")
+        if self.animation is not None and self.origin_planet != "neptune":
+            raise ValueError("animation requests must originate in Neptune")
+        if self.writing is not None and self.origin_planet != "venus":
+            raise ValueError("writing requests must originate in Venus")
         object.__setattr__(self, "metadata", _freeze_object(self.metadata or {}, "metadata"))
 
     def to_dict(self) -> dict[str, JSONValue]:
@@ -305,10 +431,18 @@ class StartRunRequest:
             value["context_refs"] = list(self.context_refs)
         if self.view_ids:
             value["view_ids"] = list(self.view_ids)
+        if not self.user_utterance:
+            value["user_utterance"] = False
+        if self.animation is not None:
+            value["animation"] = self.animation.to_dict()
+        if self.writing is not None:
+            value["writing"] = self.writing.to_dict()
         return value
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "StartRunRequest":
+        animation = value.get("animation")
+        writing = value.get("writing")
         return cls(
             tenant_id=str(value.get("tenant_id", "")),
             user_id=str(value.get("user_id", "")),
@@ -326,6 +460,9 @@ class StartRunRequest:
                 str(item) for item in (value.get("view_ids") or ())
             ),
             metadata=cast(Mapping[str, JSONValue], value.get("metadata", {}) or {}),
+            user_utterance=bool(value.get("user_utterance", True)),
+            animation=AnimationSettings.from_dict(animation) if animation is not None else None,
+            writing=WritingSettings.from_dict(writing) if writing is not None else None,
         )
 
     @property
@@ -845,6 +982,9 @@ class ScheduleSummary:
     last_run_id: str
     fire_count: int
     created_at: str
+    trigger: dict[str, Any] | None = None
+    retry_max: int = 0
+    retry_interval_seconds: int = 60
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -861,6 +1001,79 @@ class ScheduleSummary:
             "last_run_id": self.last_run_id,
             "fire_count": self.fire_count,
             "created_at": self.created_at,
+            "trigger": self.trigger,
+            "retry_max": self.retry_max,
+            "retry_interval_seconds": self.retry_interval_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class ScheduleFireSummary:
+    """One execution row of a schedule (scheduled | manual; attempts
+    fold into the same row)."""
+
+    fire_id: str
+    schedule_id: str
+    kind: str
+    run_id: str
+    session_id: str
+    status: str
+    attempt: int
+    error: str
+    fired_at: str
+    finished_at: str
+    retry_due_at: str
+    notified: bool
+    acknowledged: bool
+    runs: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "fire_id": self.fire_id,
+            "schedule_id": self.schedule_id,
+            "kind": self.kind,
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "status": self.status,
+            "attempt": self.attempt,
+            "error": self.error,
+            "fired_at": self.fired_at,
+            "finished_at": self.finished_at,
+            "retry_due_at": self.retry_due_at,
+            "notified": self.notified,
+            "acknowledged": self.acknowledged,
+            "runs": list(self.runs),
+        }
+
+
+@dataclass(frozen=True)
+class PendingItemSummary:
+    """One Omni pending entry — approval waiting across sessions, or a
+    final schedule failure not yet acknowledged."""
+
+    kind: str  # approval | schedule_failure
+    session_id: str
+    run_id: str
+    title: str
+    detail: str
+    approval_id: str = ""
+    schedule_id: str = ""
+    fire_id: str = ""
+    planet: str = ""
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "kind": self.kind,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "title": self.title,
+            "detail": self.detail,
+            "approval_id": self.approval_id,
+            "schedule_id": self.schedule_id,
+            "fire_id": self.fire_id,
+            "planet": self.planet,
+            "created_at": self.created_at,
         }
 
 
@@ -871,20 +1084,28 @@ class CreateScheduleRequest:
     session_id: str
     request_id: str
     request_text: str
-    interval_seconds: int
+    interval_seconds: int = 0
     target_planet: str = ""
     schedule_id: str = ""
     auto_eval: bool = False
+    trigger: dict[str, Any] | None = None
+    retry_max: int = 0
+    retry_interval_seconds: int = 60
 
     def __post_init__(self) -> None:
+        from .schedule_rules import normalize_trigger
+
         _required_identifier(self.tenant_id, "tenant_id")
         _required_identifier(self.user_id, "user_id")
         _required_identifier(self.session_id, "session_id")
         _required_identifier(self.request_id, "request_id")
         if not self.request_text.strip():
             raise ValueError("request_text must be a non-empty string")
-        if int(self.interval_seconds) < 1:
-            raise ValueError("interval_seconds must be positive")
+        object.__setattr__(
+            self, "trigger", normalize_trigger(self.trigger, self.interval_seconds)
+        )
+        if int(self.retry_max) < 0 or int(self.retry_interval_seconds) < 1:
+            raise ValueError("retry_max >= 0 and retry_interval_seconds >= 1 required")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "CreateScheduleRequest":
@@ -898,6 +1119,9 @@ class CreateScheduleRequest:
             target_planet=str(value.get("target_planet", "")),
             schedule_id=str(value.get("schedule_id", "")),
             auto_eval=bool(value.get("auto_eval", False)),
+            trigger=value.get("trigger"),
+            retry_max=int(value.get("retry_max", 0)),
+            retry_interval_seconds=int(value.get("retry_interval_seconds", 60)),
         )
 
 
@@ -928,12 +1152,20 @@ class ListSchedulesRequest:
 
 @dataclass(frozen=True)
 class UpdateScheduleRequest:
+    """Edit and/or lifecycle-change one schedule.  ``status`` may be ""
+    (no change); at least one editable field or status is required."""
+
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     schedule_id: str
-    status: str  # ACTIVE | PAUSED | DELETED
+    status: str = ""  # ACTIVE | PAUSED | DELETED | ""
+    request_text: str | None = None
+    trigger: dict[str, Any] | None = None
+    retry_max: int | None = None
+    retry_interval_seconds: int | None = None
+    target_planet: str | None = None
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
@@ -941,11 +1173,30 @@ class UpdateScheduleRequest:
         _required_identifier(self.session_id, "session_id")
         _required_identifier(self.request_id, "request_id")
         _required_identifier(self.schedule_id, "schedule_id")
-        if self.status not in ("ACTIVE", "PAUSED", "DELETED"):
+        if self.status and self.status not in ("ACTIVE", "PAUSED", "DELETED"):
             raise ValueError("status must be ACTIVE, PAUSED or DELETED")
+        if self.trigger is not None:
+            from .schedule_rules import normalize_trigger
+
+            object.__setattr__(
+                self, "trigger", normalize_trigger(self.trigger, 0)
+            )
+        if self.request_text is not None and not str(self.request_text).strip():
+            raise ValueError("request_text must be a non-empty string")
+        if not (
+            self.status
+            or self.request_text is not None
+            or self.trigger is not None
+            or self.retry_max is not None
+            or self.retry_interval_seconds is not None
+            or self.target_planet is not None
+        ):
+            raise ValueError("update_schedule requires at least one change")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "UpdateScheduleRequest":
+        retry_max = value.get("retry_max")
+        retry_interval = value.get("retry_interval_seconds")
         return cls(
             tenant_id=str(value.get("tenant_id", "")),
             user_id=str(value.get("user_id", "")),
@@ -953,6 +1204,120 @@ class UpdateScheduleRequest:
             request_id=str(value.get("request_id", "")),
             schedule_id=str(value.get("schedule_id", "")),
             status=str(value.get("status", "")).upper(),
+            request_text=(
+                str(value["request_text"]) if value.get("request_text") is not None else None
+            ),
+            trigger=value.get("trigger"),
+            retry_max=int(retry_max) if retry_max is not None else None,
+            retry_interval_seconds=int(retry_interval) if retry_interval is not None else None,
+            target_planet=(
+                str(value["target_planet"]) if value.get("target_planet") is not None else None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RunScheduleNowRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    schedule_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.schedule_id, "schedule_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "RunScheduleNowRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            schedule_id=str(value.get("schedule_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class ListScheduleFiresRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    schedule_id: str
+    limit: int = 100
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.schedule_id, "schedule_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ListScheduleFiresRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            schedule_id=str(value.get("schedule_id", "")),
+            limit=int(value.get("limit") or 100),
+        )
+
+
+@dataclass(frozen=True)
+class ListPendingItemsRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    limit: int = 100
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ListPendingItemsRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            limit=int(value.get("limit") or 100),
+        )
+
+
+@dataclass(frozen=True)
+class AcknowledgeScheduleFireRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    fire_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.fire_id, "fire_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "AcknowledgeScheduleFireRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            fire_id=str(value.get("fire_id", "")),
         )
 
 
@@ -1576,6 +1941,7 @@ class WorkspaceFileRequest:
     content: str = ""
     base_digest: str = ""
     workspace_root: str = ""
+    create_only: bool = False
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
@@ -1596,6 +1962,7 @@ class WorkspaceFileRequest:
             content=str(value.get("content", "")),
             base_digest=str(value.get("base_digest", "")),
             workspace_root=str(value.get("workspace_root", "")),
+            create_only=bool(value.get("create_only", False)),
         )
 
 
@@ -2292,6 +2659,7 @@ class ArtifactSummary:
     producer_stage_id: str | None = None
     created_revision: int = 0
     created_at: str = ""
+    workspace_path: str = ""
 
     def __post_init__(self) -> None:
         _required_identifier(self.artifact_id, "artifact_id")
@@ -2321,6 +2689,7 @@ class ArtifactSummary:
             "producer_stage_id": self.producer_stage_id,
             "created_revision": self.created_revision,
             "created_at": self.created_at,
+            "workspace_path": self.workspace_path,
         }
 
     @classmethod
@@ -2353,6 +2722,7 @@ class ArtifactSummary:
             ),
             created_revision=int(value.get("created_revision", 0)),
             created_at=str(value.get("created_at", "")),
+            workspace_path=str(value.get("workspace_path", "")),
         )
 
 
@@ -2650,6 +3020,8 @@ class RunSnapshot:
     revision: int = 0
     task_id: str = ""
     origin_planet: str = ""
+    animation: AnimationWork | None = None
+    writing: WritingWork | None = None
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
@@ -2717,10 +3089,14 @@ class RunSnapshot:
             "revision": self.revision,
             "task_id": self.task_id,
             "origin_planet": self.origin_planet,
+            "animation": self.animation.to_dict() if self.animation else None,
+            "writing": self.writing.to_dict() if self.writing else None,
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "RunSnapshot":
+        animation = value.get("animation")
+        writing = value.get("writing")
         return cls(
             tenant_id=str(value.get("tenant_id", "")),
             run_id=str(value.get("run_id", "")),
@@ -2774,6 +3150,8 @@ class RunSnapshot:
             revision=int(value.get("revision", 0)),
             task_id=str(value.get("task_id", "")),
             origin_planet=str(value.get("origin_planet", "")),
+            animation=AnimationWork.from_dict(animation) if animation is not None else None,
+            writing=WritingWork.from_dict(writing) if writing is not None else None,
         )
 
 
@@ -3197,3 +3575,440 @@ class WindowSummary:
             "owner": self.owner,
             "doc_generation": self.doc_generation,
         }
+
+
+# ---------- persona (Earth workbench) ----------
+
+
+@dataclass(frozen=True)
+class PersonaVersionSummary:
+    """One published persona version in the timeline."""
+
+    version_id: str
+    core: Mapping[str, JSONValue]
+    expression: Mapping[str, JSONValue]
+    source: str
+    suggestion_id: str
+    note: str
+    published_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "version_id": self.version_id,
+            "core": _thaw_json(self.core),
+            "expression": _thaw_json(self.expression),
+            "source": self.source,
+            "suggestion_id": self.suggestion_id,
+            "note": self.note,
+            "published_at": self.published_at,
+        }
+
+
+@dataclass(frozen=True)
+class PersonaSuggestionSummary:
+    """A proposed expression-layer change with provenance."""
+
+    suggestion_id: str
+    expression: Mapping[str, JSONValue]
+    changed_fields: tuple[str, ...]
+    quote: str
+    session_id: str
+    run_id: str
+    fact_id: str
+    status: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "suggestion_id": self.suggestion_id,
+            "expression": _thaw_json(self.expression),
+            "changed_fields": list(self.changed_fields),
+            "quote": self.quote,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "fact_id": self.fact_id,
+            "status": self.status,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
+class PersonaSummary:
+    """Everything the Earth workbench renders in one read."""
+
+    draft_core: Mapping[str, JSONValue]
+    draft_expression: Mapping[str, JSONValue]
+    draft_base_version_id: str
+    published: PersonaVersionSummary | None
+    versions: tuple[PersonaVersionSummary, ...]
+    suggestions: tuple[PersonaSuggestionSummary, ...]
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "draft_core": _thaw_json(self.draft_core),
+            "draft_expression": _thaw_json(self.draft_expression),
+            "draft_base_version_id": self.draft_base_version_id,
+            "published": self.published.to_dict() if self.published else None,
+            "versions": [v.to_dict() for v in self.versions],
+            "suggestions": [s.to_dict() for s in self.suggestions],
+        }
+
+
+@dataclass(frozen=True)
+class GetPersonaRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "GetPersonaRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class SavePersonaDraftRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    core: Mapping[str, JSONValue]
+    expression: Mapping[str, JSONValue]
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "SavePersonaDraftRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            core=_freeze_json(value.get("core") or {}),
+            expression=_freeze_json(value.get("expression") or {}),
+        )
+
+
+@dataclass(frozen=True)
+class PublishPersonaRequest:
+    """Publish the exact draft layers the user confirmed (the ones they
+    trialled).  ``core``/``expression`` may be omitted to publish the
+    stored draft."""
+
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    note: str = ""
+    core: Mapping[str, JSONValue] | None = None
+    expression: Mapping[str, JSONValue] | None = None
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "PublishPersonaRequest":
+        core = value.get("core")
+        expression = value.get("expression")
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            note=str(value.get("note", ""))[:400],
+            core=_freeze_json(core) if core is not None else None,
+            expression=(
+                _freeze_json(expression) if expression is not None else None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RollbackPersonaRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    version_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.version_id, "version_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "RollbackPersonaRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            version_id=str(value.get("version_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class RespondPersonaSuggestionRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    suggestion_id: str
+    accept: bool
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.suggestion_id, "suggestion_id")
+
+    @classmethod
+    def from_dict(
+        cls, value: Mapping[str, Any]
+    ) -> "RespondPersonaSuggestionRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            suggestion_id=str(value.get("suggestion_id", "")),
+            accept=bool(value.get("accept")),
+        )
+
+
+@dataclass(frozen=True)
+class TrialPersonaRequest:
+    """Stateless try-out chat — drafts only, nothing is persisted."""
+
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    core: Mapping[str, JSONValue]
+    expression: Mapping[str, JSONValue]
+    message: str
+    history: tuple[Mapping[str, JSONValue], ...] = ()
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        if not str(self.message or "").strip():
+            raise ValueError("trial message is empty")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "TrialPersonaRequest":
+        history = value.get("history") or []
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            core=_freeze_json(value.get("core") or {}),
+            expression=_freeze_json(value.get("expression") or {}),
+            message=str(value.get("message", ""))[:4000],
+            history=tuple(_freeze_json(m) for m in history[-10:]),
+        )
+
+
+@dataclass(frozen=True)
+class TrialPersonaReply:
+    reply: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {"reply": self.reply}
+
+
+# ---------- model registry (Settings → chat models) ----------
+
+
+@dataclass(frozen=True)
+class ModelEntrySummary:
+    entry_id: str
+    display_name: str
+    provider: str
+    model_id: str
+    is_default: bool
+    created_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "entry_id": self.entry_id,
+            "display_name": self.display_name,
+            "provider": self.provider,
+            "model_id": self.model_id,
+            "is_default": self.is_default,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
+class VenusStyleRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    text: str | None = None  # set → save personal default style
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "VenusStyleRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            text=str(value["text"]) if value.get("text") is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class VenusStyleSummary:
+    text: str
+    updated_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {"text": self.text, "updated_at": self.updated_at}
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "VenusStyleSummary":
+        return cls(text=str(value.get("text", "")), updated_at=str(value.get("updated_at", "")))
+
+
+@dataclass(frozen=True)
+class ListModelEntriesRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ListModelEntriesRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class UpsertModelEntryRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    display_name: str
+    provider: str
+    model_id: str
+    entry_id: str = ""
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        if self.provider not in ("deepseek", "ollama"):
+            raise ValueError(f"unknown provider: {self.provider}")
+        if not str(self.display_name or "").strip():
+            raise ValueError("display_name is required")
+        if not str(self.model_id or "").strip():
+            raise ValueError("model_id is required")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "UpsertModelEntryRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            display_name=str(value.get("display_name", "")).strip()[:200],
+            provider=str(value.get("provider", "")).strip().lower(),
+            model_id=str(value.get("model_id", "")).strip()[:200],
+            entry_id=str(value.get("entry_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class SetDefaultModelRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    entry_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.entry_id, "entry_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "SetDefaultModelRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            entry_id=str(value.get("entry_id", "")),
+        )
+
+
+@dataclass(frozen=True)
+class DeleteModelEntryRequest:
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    entry_id: str
+
+    def __post_init__(self) -> None:
+        _required_identifier(self.tenant_id, "tenant_id")
+        _required_identifier(self.user_id, "user_id")
+        _required_identifier(self.session_id, "session_id")
+        _required_identifier(self.request_id, "request_id")
+        _required_identifier(self.entry_id, "entry_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "DeleteModelEntryRequest":
+        return cls(
+            tenant_id=str(value.get("tenant_id", "")),
+            user_id=str(value.get("user_id", "")),
+            session_id=str(value.get("session_id", "")),
+            request_id=str(value.get("request_id", "")),
+            entry_id=str(value.get("entry_id", "")),
+        )

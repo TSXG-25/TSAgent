@@ -34,9 +34,9 @@ export interface RunCtx {
   setRequestDraft: (value: string) => void;
   createRun: (event?: FormEvent<HTMLFormElement>) => void;
   selectRun: (runId: string) => void;
-  /** Loads the run, switches to its owning session, selects it, navigates to
-   *  the Sun thread — the single entry point for "go to this run". */
-  openRun: (runId: string, sessionId?: string) => void;
+  /** Open the Sun thread by default; an explicit destination selects the
+   *  Run in that workstation's session and can open its approval tray. */
+  openRun: (runId: string, sessionId?: string, destination?: { planet: string; showApprovals?: boolean }) => void;
   openNewTask: () => void;
   /** Surface a failed service call in the app-wide error banner. */
   reportError: (error: unknown) => void;

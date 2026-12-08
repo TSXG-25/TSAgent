@@ -21,6 +21,14 @@ import {
   type CreateSessionRequest,
   type DelegateRunResult,
   type HistoryEntry,
+  type ModelEntry,
+  type PendingItem,
+  type PersonaCore,
+  type PersonaExpression,
+  type PersonaSuggestionSummary,
+  type PersonaSummary,
+  type PersonaVersionSummary,
+  type ScheduleFireSummary,
   type ScheduleSummary,
   type CreateScheduleRequest,
   type UpdateScheduleRequest,
@@ -35,6 +43,7 @@ import {
   type SkillSummary,
   type FactRecordSummary,
   type FactForgetResult,
+  type ForgetFactRequest,
   type ParticipantSummary,
   type JupiterArtifactSummary,
   type WorkflowDefinitionSummary,
@@ -58,6 +67,7 @@ import {
   type DecideApprovalRequest,
   type ProfileSummary,
   type SettingsSummary,
+  type VenusStyleSummary,
   type WorkspaceSummary,
   type TaskHandle,
   type TaskRecord,
@@ -310,6 +320,25 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   }
 
   private sessionPlanets = new Map<string, string>();
+  private modelEntries: ModelEntry[] = [
+    { entryId: "model-ds", displayName: "DeepSeek 云端", provider: "deepseek", modelId: "deepseek-chat", isDefault: false, createdAt: "2026-04-01T00:00:00Z" },
+    { entryId: "model-ol", displayName: "本地 Qwen", provider: "ollama", modelId: "qwen3:8b", isDefault: true, createdAt: "2026-04-01T00:00:00Z" },
+  ];
+  private personaVersions: PersonaVersionSummary[] = [];
+  private personaDraft: { core: PersonaCore; expression: PersonaExpression } | null = null;
+  private personaSuggestions: PersonaSuggestionSummary[] = [
+    {
+      suggestionId: "psg-demo-1",
+      expression: { verbosity: "brief" },
+      changedFields: ["verbosity"],
+      quote: "以后给我短一点的回答",
+      sessionId: "sess-demo",
+      runId: "run-2041",
+      factId: "",
+      status: "PENDING",
+      createdAt: "2026-04-12T09:30:00Z",
+    },
+  ];
 
   async deleteSession(request: CreateSessionRequest): Promise<{ removed: boolean }> {
     const before = this.extraSessions.length;
@@ -391,23 +420,27 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   async resolveSessionWorkspace(
     request: SessionScope,
   ): Promise<{ sessionId: string; workspaceId: string; path: string; bound: boolean }> {
-    const boundId = this.sessionWorkspaces.get(request.sessionId) ?? "";
+    return this.sessionWorkspace(request.sessionId);
+  }
+
+  private sessionWorkspace(sessionId: string) {
+    const boundId = this.sessionWorkspaces.get(sessionId) ?? "";
     if (boundId) {
       const path = this.workspaces.find((w) => w.workspaceId === boundId)?.path ?? "";
-      return { sessionId: request.sessionId, workspaceId: boundId, path, bound: true };
+      return { sessionId, workspaceId: boundId, path, bound: true };
     }
     // Mirror the backend admission contract: unbound sessions get an
     // app-managed root, registered and bound so it is a visible fact.
-    const workspaceId = `ws-auto-${request.sessionId}`;
-    const path = `/mock/workspaces/${request.sessionId}`;
+    const workspaceId = `ws-auto-${sessionId}`;
+    const path = `/mock/workspaces/${sessionId}`;
     const auto = {
-      workspaceId, displayName: `session ${request.sessionId} workspace`,
+      workspaceId, displayName: `session ${sessionId} workspace`,
       path, paths: [path], capabilities: [] as string[],
       defaultProfileId: "", description: "", updatedAt: new Date().toISOString(),
     };
     this.workspaces = [auto, ...this.workspaces.filter((w) => w.workspaceId !== workspaceId)];
-    this.sessionWorkspaces.set(request.sessionId, workspaceId);
-    return { sessionId: request.sessionId, workspaceId, path, bound: true };
+    this.sessionWorkspaces.set(sessionId, workspaceId);
+    return { sessionId, workspaceId, path, bound: true };
   }
 
   async deleteWorkspace(request: DeleteWorkspaceRequest): Promise<{ removed: boolean }> {
@@ -463,10 +496,8 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     }));
   }
 
-  private settings: SettingsSummary = {
-    providerMode: "api",
-    activeProvider: "deepseek",
-    activeModel: "deepseek-chat",
+  private settings = {
+    providerMode: "deepseek",
     deepseekModel: "deepseek-chat",
     ollamaModel: "llama3.1",
   };
@@ -477,14 +508,15 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.providerMode !== undefined ? { providerMode: request.providerMode } : {}),
       ...(request.deepseekModel !== undefined ? { deepseekModel: request.deepseekModel } : {}),
       ...(request.ollamaModel !== undefined ? { ollamaModel: request.ollamaModel } : {}),
-      ...(request.providerMode === "api" ? { activeProvider: "deepseek", activeModel: this.settings.deepseekModel } : {}),
-      ...(request.providerMode === "local" ? { activeProvider: "ollama", activeModel: this.settings.ollamaModel } : {}),
     };
-    return { ...this.settings };
+    return this.getSettings();
   }
 
   async getSettings(): Promise<SettingsSummary> {
-    return { ...this.settings };
+    const selected = this.modelEntries.find((entry) => entry.isDefault);
+    const activeProvider = selected?.provider ?? (this.settings.providerMode === "ollama" ? "ollama" : "deepseek");
+    const activeModel = selected?.modelId ?? (activeProvider === "ollama" ? this.settings.ollamaModel : this.settings.deepseekModel);
+    return { ...this.settings, activeProvider, activeModel };
   }
 
   private profiles: ProfileSummary[] = [
@@ -583,22 +615,25 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   }
 
   async readWorkspaceFile(request: WorkspaceFileRequest): Promise<WorkspaceFileContent> {
+    const { path: workspaceRoot } = this.sessionWorkspace(request.sessionId);
     const text = this.wsFiles.get(request.path);
-    if (text === undefined) throw clientError("RUN_NOT_FOUND", `workspace file not found: ${request.path}`);
-    return { path: request.path, text, digest: `mock-${request.path}-${text.length}`, redacted: false, workspaceRoot: "mock-ws" };
+    if (text === undefined) throw clientError("DOCUMENT_NOT_FOUND", `workspace file not found: ${request.path}`);
+    return { path: request.path, text, digest: digestText(text), redacted: false, workspaceRoot };
   }
 
   async writeWorkspaceFile(request: WorkspaceFileRequest): Promise<WorkspaceFileContent> {
-    if (request.workspaceRoot && request.workspaceRoot !== "mock-ws") {
+    const { path: workspaceRoot } = this.sessionWorkspace(request.sessionId);
+    if (request.workspaceRoot && request.workspaceRoot !== workspaceRoot) {
       throw clientError("WORKSPACE_CHANGED", `document not bound to the active workspace: ${request.path}`);
     }
-    const text = this.wsFiles.get(request.path) ?? "";
-    if (request.baseDigest && request.baseDigest !== `mock-${request.path}-${text.length}`) {
+    const text = this.wsFiles.get(request.path);
+    if ((request.createOnly && text !== undefined) ||
+        (request.baseDigest && (text === undefined || request.baseDigest !== digestText(text)))) {
       throw clientError("STALE_DOCUMENT", `file changed since it was read: ${request.path}`);
     }
-    this.wsFiles.set(request.path, request.content ?? "");
-    const next = this.wsFiles.get(request.path) ?? "";
-    return { path: request.path, text: "saved", digest: `mock-${request.path}-${next.length}`, redacted: false, workspaceRoot: "mock-ws" };
+    const next = request.content ?? "";
+    this.wsFiles.set(request.path, next);
+    return { path: request.path, text: "saved", digest: digestText(next), redacted: false, workspaceRoot };
   }
 
   private workflowGraphs: WorkflowGraphSummary[] = [];
@@ -639,7 +674,18 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   }
 
   async listMotifs(): Promise<MotifSummary[]> {
-    return [];
+    return [{
+      motifId: "motif-01",
+      text: "工作台形态探索",
+      source: "user",
+      status: "resolved",
+      assignedTaskId: "task-motif-01",
+      resolutionRunId: "run-motif-01",
+      resolutionSessionId: "sess-pluto-1",
+      resolution: "桌面端任务工作台形态",
+      createdAt: "demo",
+      updatedAt: "demo",
+    }];
   }
 
   async runGraph(request: RunWorkflowGraphRequest): Promise<GraphRunStepSummary[]> {
@@ -688,10 +734,10 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return [];
   }
 
-  async listFacts(): Promise<FactRecordSummary[]> {
-    const f = (category: string, key: string, value: string, rev = 1): FactRecordSummary => ({
+  private readonly facts: FactRecordSummary[] = (() => {
+    const f = (category: string, key: string, value: string, rev = 1, source: Partial<FactRecordSummary> = {}): FactRecordSummary => ({
       category, key, value, scope: "user", evidenceId: "ev-mock", sourceKind: "manual",
-      sourceRef: "demo", revision: rev, createdAt: "demo",
+      sourceRef: "demo", revision: rev, createdAt: "demo", ...source,
     });
     return [
       f("preference", "code_style", "简洁直接，少注释", 4),
@@ -700,16 +746,27 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       f("project", "tsagent_stack", "Tauri + React + Python sidecar", 6),
       f("project", "theme", "黑蓝机甲 + 行星壁纸"),
       f("project", "layout", "Omni v3 四段结构", 3),
-      f("motif", "motif-01", "桌面端任务工作台形态", 2),
+      // 与 listMotifs 的 motif-01 对应 —— 母题确认后写入的记忆（真实写入走
+      // canonical_key "motif.<motifId>"，见 service.resolve_motif）。
+      f("motif", "motif-01", "桌面端任务工作台形态", 2, { sourceKind: "motif", sourceRef: "motif-01" }),
       f("user", "lang", "中文交流"),
       f("user", "role", "产品/设计评审"),
       f("sys", "sidecar_port", "4173 dev · 60192 preview"),
       f("memory", "scope", "user 级持久记忆", 2),
+      f("session", "scratch", "本会话临时值", 1, { scope: "session" }),
       f("workflow", "graph_demo", "model→profile→skills→@planet"),
     ];
+  })();
+
+  async listFacts(): Promise<FactRecordSummary[]> {
+    return [...this.facts];
   }
 
-  async forgetFact(): Promise<FactForgetResult> {
+  async forgetFact(request: ForgetFactRequest): Promise<FactForgetResult> {
+    const idx = this.facts.findIndex(
+      (f) => f.category === request.category && f.key === request.key && f.scope === request.scope,
+    );
+    if (idx >= 0) this.facts.splice(idx, 1);
     return {} as FactForgetResult;
   }
 
@@ -772,6 +829,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       lastRunId: "",
       fireCount: 0,
       createdAt: new Date().toISOString(),
+      trigger: { kind: "daily", time: "09:00", tz: "Asia/Shanghai" },
+      retryMax: 2,
+      retryIntervalSeconds: 60,
     },
     {
       scheduleId: "sched-weekly-report",
@@ -787,11 +847,50 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       lastRunId: "",
       fireCount: 0,
       createdAt: new Date().toISOString(),
+      trigger: { kind: "weekly", time: "18:00", tz: "Asia/Shanghai", weekdays: [5] },
+      retryMax: 0,
+      retryIntervalSeconds: 60,
     },
     ];
   }
 
+  private fires: ScheduleFireSummary[] = [
+    {
+      fireId: "fire-demo-ok",
+      scheduleId: "sched-nightly-index",
+      kind: "scheduled",
+      runId: "run-demo-ok",
+      sessionId: "sess-saturn:sched:sched-nightly-index",
+      status: "SUCCEEDED",
+      attempt: 1,
+      error: "",
+      firedAt: new Date(Date.now() - 86400e3).toISOString(),
+      finishedAt: new Date(Date.now() - 86000e3).toISOString(),
+      retryDueAt: "",
+      notified: false,
+      acknowledged: false,
+      runs: ["run-demo-ok"],
+    },
+    {
+      fireId: "fire-demo-fail",
+      scheduleId: "sched-nightly-index",
+      kind: "scheduled",
+      runId: "run-demo-fail",
+      sessionId: "sess-saturn:sched:sched-nightly-index",
+      status: "FAILED",
+      attempt: 3,
+      error: "provider is unavailable",
+      firedAt: new Date(Date.now() - 3600e3).toISOString(),
+      finishedAt: new Date(Date.now() - 3500e3).toISOString(),
+      retryDueAt: "",
+      notified: true,
+      acknowledged: false,
+      runs: ["run-a1", "run-a2", "run-demo-fail"],
+    },
+  ];
+
   async createSchedule(request: CreateScheduleRequest): Promise<ScheduleSummary> {
+    const trigger = request.trigger ?? { kind: "interval" as const, seconds: request.intervalSeconds ?? 60 };
     const schedule: ScheduleSummary = {
       scheduleId: request.scheduleId ?? `sched-${Math.random().toString(16).slice(2, 10)}`,
       sessionId: request.sessionId,
@@ -799,27 +898,215 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       requestText: request.requestText,
       autoEval: request.autoEval ?? false,
       targetPlanet: request.targetPlanet ?? "",
-      intervalSeconds: request.intervalSeconds,
+      intervalSeconds: trigger.kind === "interval" ? Number(trigger.seconds ?? 60) : 86400,
       status: "ACTIVE",
-      nextFireAt: new Date(Date.now() + request.intervalSeconds * 1000).toISOString(),
+      nextFireAt: new Date(Date.now() + (trigger.kind === "interval" ? Number(trigger.seconds ?? 60) : 86400) * 1000).toISOString(),
       lastFiredAt: "",
       lastRunId: "",
       fireCount: 0,
       createdAt: new Date().toISOString(),
+      trigger,
+      retryMax: request.retryMax ?? 0,
+      retryIntervalSeconds: request.retryIntervalSeconds ?? 60,
     };
     this.schedules = [schedule, ...this.schedules];
     return schedule;
   }
 
   async listSchedules(): Promise<ScheduleSummary[]> {
-    return [...this.schedules];
+    return this.schedules.filter((s) => s.status !== "DELETED");
   }
 
   async updateSchedule(request: UpdateScheduleRequest): Promise<ScheduleSummary> {
     this.schedules = this.schedules.map((s) =>
-      s.scheduleId === request.scheduleId ? { ...s, status: request.status } : s,
+      s.scheduleId === request.scheduleId
+        ? {
+            ...s,
+            status: request.status || s.status,
+            requestText: request.requestText ?? s.requestText,
+            trigger: request.trigger ?? s.trigger,
+            retryMax: request.retryMax ?? s.retryMax,
+            retryIntervalSeconds: request.retryIntervalSeconds ?? s.retryIntervalSeconds,
+            targetPlanet: request.targetPlanet ?? s.targetPlanet,
+          }
+        : s,
     );
     return this.schedules.find((s) => s.scheduleId === request.scheduleId)!;
+  }
+
+  async runScheduleNow(request: { sessionId: string; requestId?: string; scheduleId: string }): Promise<ScheduleFireSummary> {
+    const fire: ScheduleFireSummary = {
+      fireId: `fire-${Math.random().toString(16).slice(2, 10)}`,
+      scheduleId: request.scheduleId,
+      kind: "manual",
+      runId: `run-${Math.random().toString(16).slice(2, 10)}`,
+      sessionId: `${request.sessionId}:sched:${request.scheduleId}`,
+      status: "RUNNING",
+      attempt: 1,
+      error: "",
+      firedAt: new Date().toISOString(),
+      finishedAt: "",
+      retryDueAt: "",
+      notified: false,
+      acknowledged: false,
+      runs: [],
+    };
+    this.fires = [fire, ...this.fires];
+    return fire;
+  }
+
+  async listScheduleFires(request: { sessionId: string; requestId?: string; scheduleId: string }): Promise<ScheduleFireSummary[]> {
+    return this.fires.filter((f) => f.scheduleId === request.scheduleId);
+  }
+
+  async acknowledgeScheduleFire(request: { sessionId: string; requestId?: string; fireId: string }): Promise<ScheduleFireSummary> {
+    this.fires = this.fires.map((f) => f.fireId === request.fireId ? { ...f, acknowledged: true } : f);
+    return this.fires.find((f) => f.fireId === request.fireId)!;
+  }
+
+  async listPendingItems(): Promise<PendingItem[]> {
+    const failures = this.fires
+      .filter((f) => f.status === "FAILED" && f.notified && !f.acknowledged)
+      .map((f) => ({
+        kind: "schedule_failure",
+        sessionId: f.sessionId,
+        runId: f.runId,
+        title: this.schedules.find((s) => s.scheduleId === f.scheduleId)?.requestText ?? f.scheduleId,
+        detail: f.error,
+        approvalId: "",
+        scheduleId: f.scheduleId,
+        fireId: f.fireId,
+        planet: "saturn",
+        createdAt: f.firedAt,
+      }));
+    const approvals = this.approvals
+      .filter((a) => a.status === "PENDING")
+      .map((a) => ({
+        kind: "approval",
+        sessionId: this.identity.sessionId,
+        runId: a.runId,
+        title: a.action,
+        detail: String(a.params?.path ?? a.scope),
+        approvalId: a.approvalId,
+        scheduleId: "",
+        fireId: "",
+        planet: "",
+        createdAt: a.createdAt,
+      }));
+    return [...approvals, ...failures];
+  }
+
+  async listModelEntries(): Promise<ModelEntry[]> {
+    return [...this.modelEntries];
+  }
+
+  async getAnimationRenderStatus(): Promise<{ missing: string[] }> {
+    return { missing: ["local_sidecar"] };
+  }
+
+  private venusStyle = { text: "", updatedAt: "" };
+
+  async getVenusStyle(): Promise<VenusStyleSummary> {
+    return { ...this.venusStyle };
+  }
+
+  async saveVenusStyle(request: { text: string }): Promise<VenusStyleSummary> {
+    this.venusStyle = { text: request.text, updatedAt: new Date().toISOString() };
+    return { ...this.venusStyle };
+  }
+
+  async upsertModelEntry(request: { displayName: string; provider: string; modelId: string; entryId?: string }): Promise<ModelEntry> {
+    const id = request.entryId || `model-${Date.now()}`;
+    const existing = this.modelEntries.find((e) => e.entryId === id);
+    if (existing) {
+      Object.assign(existing, { displayName: request.displayName, provider: request.provider, modelId: request.modelId });
+      return existing;
+    }
+    const entry: ModelEntry = {
+      entryId: id, displayName: request.displayName, provider: request.provider,
+      modelId: request.modelId, isDefault: this.modelEntries.length === 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.modelEntries.push(entry);
+    return entry;
+  }
+
+  async setDefaultModel(request: { entryId: string }): Promise<ModelEntry> {
+    const entry = this.modelEntries.find((e) => e.entryId === request.entryId);
+    if (!entry) throw new Error("model entry not found");
+    this.modelEntries = this.modelEntries.map((e) => ({ ...e, isDefault: e.entryId === request.entryId }));
+    return { ...entry, isDefault: true };
+  }
+
+  async deleteModelEntry(request: { entryId: string }): Promise<{ ok: boolean }> {
+    this.modelEntries = this.modelEntries.filter((e) => e.entryId !== request.entryId);
+    return { ok: true };
+  }
+
+  private personaSummary(): PersonaSummary {
+    const draftCore = this.personaDraft?.core ?? { name: "霄（Aelia）", address: "你", personality: "直接、简洁、重证据。先给结论。" };
+    const draftExpression = this.personaDraft?.expression ?? { verbosity: "standard", tone: "", emoji: "never", proactivity: "reactive", avoidances: "" };
+    return {
+      draftCore,
+      draftExpression,
+      draftBaseVersionId: this.personaVersions[0]?.versionId ?? "",
+      published: this.personaVersions[0] ?? null,
+      versions: [...this.personaVersions],
+      suggestions: [...this.personaSuggestions],
+    };
+  }
+
+  async getPersona(): Promise<PersonaSummary> {
+    return this.personaSummary();
+  }
+
+  async savePersonaDraft(request: { core: PersonaCore; expression: PersonaExpression }): Promise<PersonaSummary> {
+    this.personaDraft = { core: { ...request.core }, expression: { ...request.expression } };
+    return this.personaSummary();
+  }
+
+  async publishPersona(request?: { core?: PersonaCore; expression?: PersonaExpression }): Promise<PersonaSummary> {
+    const draft = (request?.core && request?.expression)
+      ? { core: request.core, expression: request.expression }
+      : this.personaDraft ?? {
+      core: { name: "霄（Aelia）", address: "你", personality: "直接、简洁、重证据。" },
+      expression: { verbosity: "standard", tone: "", emoji: "never", proactivity: "reactive", avoidances: "" },
+    };
+    this.personaVersions = [{
+      versionId: `persona-${Date.now()}`,
+      core: draft.core, expression: draft.expression,
+      source: "manual", suggestionId: "", note: "",
+      publishedAt: new Date().toISOString(),
+    }, ...this.personaVersions];
+    return this.personaSummary();
+  }
+
+  async rollbackPersona(request: { versionId: string }): Promise<PersonaSummary> {
+    const target = this.personaVersions.find((v) => v.versionId === request.versionId);
+    if (!target) throw new Error("version not found");
+    this.personaVersions = [{ ...target, versionId: `persona-${Date.now()}`, source: "rollback", note: `rollback to ${request.versionId}`, publishedAt: new Date().toISOString() }, ...this.personaVersions];
+    return this.personaSummary();
+  }
+
+  async respondPersonaSuggestion(request: { suggestionId: string; accept: boolean }): Promise<PersonaSummary> {
+    const patch = this.personaSuggestions.find((s) => s.suggestionId === request.suggestionId)?.expression ?? {};
+    this.personaSuggestions = this.personaSuggestions.map((s) =>
+      s.suggestionId === request.suggestionId ? { ...s, status: request.accept ? "ACCEPTED" : "REJECTED" } : s);
+    if (request.accept) {
+      const base = this.personaVersions[0]?.expression ?? { verbosity: "standard", tone: "", emoji: "never", proactivity: "reactive", avoidances: "" };
+      const core = this.personaVersions[0]?.core ?? { name: "霄（Aelia）", address: "你", personality: "" };
+      this.personaVersions = [{
+        versionId: `persona-${Date.now()}`, core,
+        expression: { ...base, ...patch }, source: "suggestion",
+        suggestionId: request.suggestionId, note: "", publishedAt: new Date().toISOString(),
+      }, ...this.personaVersions];
+    }
+    return this.personaSummary();
+  }
+
+  async trialPersona(request: { message: string; expression: PersonaExpression }): Promise<{ reply: string }> {
+    const tag = request.expression.verbosity === "brief" ? "（简短）" : "";
+    return { reply: `${tag}试聊回复：${request.message.slice(0, 40)}。这里不会写入会话或记忆。` };
   }
 
   async listHistory(request: ListHistoryRequest): Promise<HistoryEntry[]> {
@@ -840,7 +1127,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       throw clientError("INVALID_REQUEST", "A session, request ID, and request text are required.", { requestId });
     }
 
-    const digest = request.requestDigest ?? digestText(request.requestText);
+    const digest = request.requestDigest ?? digestText(
+      request.writing ? JSON.stringify([request.requestText, request.writing]) : request.requestText,
+    );
     const requestKey = keyForRequest(this.identity.tenantId, requestId);
     const existing = this.requestIndex.get(requestKey);
     if (existing) {
@@ -849,6 +1138,18 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       }
       const existingRun = this.snapshots.get(existing.runId);
       if (existingRun) return toHandle(clone(existingRun));
+    }
+
+    const workspaceRoot = request.originPlanet === "venus" ? this.sessionWorkspace(request.sessionId).path : "";
+    if (request.writing) {
+      if (request.originPlanet !== "venus") throw clientError("INVALID_REQUEST", "Revision requests must originate in Venus.");
+      if (workspaceRoot !== request.writing.workspaceRoot) {
+        throw clientError("WORKSPACE_CHANGED", "Revision base belongs to a different workspace.");
+      }
+      const baseText = this.wsFiles.get(request.writing.basePath);
+      if (baseText === undefined || digestText(baseText) !== request.writing.baseDigest) {
+        throw clientError("STALE_DOCUMENT", "Revision base changed on disk.");
+      }
     }
 
     const run = createNewRun(request.requestText, this.nextRunSequence);
@@ -861,6 +1162,19 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     snapshot.sessionId = request.sessionId;
     snapshot.taskId = request.taskId || `task-${snapshot.runId}`;
     snapshot.originPlanet = request.originPlanet ?? "";
+    if (snapshot.originPlanet === "venus") {
+      const projectText = (this.wsFiles.get("style.md") ?? "").trim();
+      const personalText = this.venusStyle.text.trim();
+      const basePath = request.writing?.basePath ?? "";
+      snapshot.writing = {
+        basePath,
+        baseDigest: request.writing?.baseDigest ?? "",
+        styleSource: projectText ? "project" : personalText ? "personal" : "",
+        styleText: projectText || personalText,
+        workspaceRoot,
+        outputPath: basePath.replace(/(\.[^.]+)$/, `-rev-${run.runId}$1`),
+      };
+    }
     snapshot.updatedAt = "刚刚";
     snapshot.createdAt = "刚刚";
     const serviceEvents = run.events.map((item, index) => toServiceEvent(item, snapshot, snapshot.revision, index + 1));

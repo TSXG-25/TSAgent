@@ -26,9 +26,26 @@ export const LOCAL_TRANSPORT_METHODS = [
   "create_schedule",
   "list_schedules",
   "update_schedule",
+  "run_schedule_now",
+  "list_schedule_fires",
+  "acknowledge_schedule_fire",
+  "list_pending_items",
+  "get_persona",
+  "save_persona_draft",
+  "publish_persona",
+  "rollback_persona",
+  "respond_persona_suggestion",
+  "trial_persona",
   "upsert_profile",
   "list_profiles",
   "get_settings",
+  "get_animation_render_status",
+  "list_model_entries",
+  "upsert_model_entry",
+  "set_default_model",
+  "get_venus_style",
+  "save_venus_style",
+  "delete_model_entry",
   "update_settings",
   "upsert_workspace",
   "list_workspaces",
@@ -103,9 +120,26 @@ export interface WireMethods {
   create_schedule: { params: WireCreateScheduleRequest; result: WireScheduleSummary };
   list_schedules: { params: WireListSchedulesRequest; result: WireScheduleSummary[] };
   update_schedule: { params: WireUpdateScheduleRequest; result: WireScheduleSummary };
+  run_schedule_now: { params: WireRunScheduleNowRequest; result: WireScheduleFireSummary };
+  list_schedule_fires: { params: WireListScheduleFiresRequest; result: WireScheduleFireSummary[] };
+  acknowledge_schedule_fire: { params: WireAcknowledgeScheduleFireRequest; result: WireScheduleFireSummary };
+  list_pending_items: { params: WireListPendingItemsRequest; result: WirePendingItemSummary[] };
+  get_persona: { params: WireGetPersonaRequest; result: WirePersonaSummary };
+  save_persona_draft: { params: WireSavePersonaDraftRequest; result: WirePersonaSummary };
+  publish_persona: { params: WirePublishPersonaRequest; result: WirePersonaSummary };
+  rollback_persona: { params: WireRollbackPersonaRequest; result: WirePersonaSummary };
+  respond_persona_suggestion: { params: WireRespondPersonaSuggestionRequest; result: WirePersonaSummary };
+  trial_persona: { params: WireTrialPersonaRequest; result: WireTrialPersonaReply };
   upsert_profile: { params: WireUpsertProfileRequest; result: WireProfileSummary };
   list_profiles: { params: WireListProfilesRequest; result: WireProfileSummary[] };
   get_settings: { params: WireGetSettingsRequest; result: WireSettingsSummary };
+  get_animation_render_status: { params: WireGetSettingsRequest; result: WireAnimationRenderStatus };
+  list_model_entries: { params: WireListModelEntriesRequest; result: WireModelEntrySummary[] };
+  upsert_model_entry: { params: WireUpsertModelEntryRequest; result: WireModelEntrySummary };
+  set_default_model: { params: WireSetDefaultModelRequest; result: WireModelEntrySummary };
+  get_venus_style: { params: WireVenusStyleRequest; result: WireVenusStyleSummary };
+  save_venus_style: { params: WireVenusStyleRequest; result: WireVenusStyleSummary };
+  delete_model_entry: { params: WireDeleteModelEntryRequest; result: Record<string, unknown> };
   update_settings: { params: WireUpdateSettingsRequest; result: WireSettingsSummary };
   upsert_workspace: { params: WireUpsertWorkspaceRequest; result: WireWorkspaceSummary };
   list_workspaces: { params: WireListWorkspacesRequest; result: WireWorkspaceSummary[] };
@@ -157,6 +191,38 @@ export interface WireMethods {
 export type WireParams<M extends LocalTransportMethod> = WireMethods[M]["params"];
 export type WireResult<M extends LocalTransportMethod> = WireMethods[M]["result"];
 
+export interface WireAcknowledgeScheduleFireRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  fire_id: string;
+}
+
+export interface WireAnimationRenderStatus {
+  missing: string[];
+}
+
+export interface WireAnimationSettings {
+  style_id: string;
+  duration_seconds: number;
+  width: number;
+  height: number;
+}
+
+export interface WireAnimationWork {
+  style_id: string;
+  duration_seconds: number;
+  width: number;
+  height: number;
+  style_name: string;
+  source_path: string;
+  video_path: string;
+  workspace_root: string;
+  source_artifact_id: string;
+  video_artifact_id: string;
+}
+
 export interface WireApprovalSummary {
   approval_id: string;
   run_id: string;
@@ -201,6 +267,7 @@ export interface WireArtifactSummary {
   producer_stage_id: string | null;
   created_revision: number;
   created_at: string;
+  workspace_path: string;
 }
 
 export interface WireAssignMotifRequest {
@@ -283,10 +350,13 @@ export interface WireCreateScheduleRequest {
   session_id: string;
   request_id: string;
   request_text: string;
-  interval_seconds: number;
+  interval_seconds?: number;
   target_planet?: string;
   schedule_id?: string;
   auto_eval?: boolean;
+  trigger?: Record<string, unknown> | null;
+  retry_max?: number;
+  retry_interval_seconds?: number;
 }
 
 export interface WireCreateSessionRequest {
@@ -347,6 +417,14 @@ export interface WireDelegationResult {
   workspace_root: string;
   agent_profile: WireDelegationAgentProfile;
   request_text: string;
+}
+
+export interface WireDeleteModelEntryRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  entry_id: string;
 }
 
 export interface WireDeleteSessionRequest {
@@ -455,6 +533,13 @@ export interface WireForgetFactRequest {
   category: string;
   key: string;
   scope?: string;
+}
+
+export interface WireGetPersonaRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
 }
 
 export interface WireGetSettingsRequest {
@@ -579,6 +664,13 @@ export interface WireListHistoryRequest {
   limit?: number;
 }
 
+export interface WireListModelEntriesRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+}
+
 export interface WireListMotifsRequest {
   tenant_id: string;
   user_id: string;
@@ -593,6 +685,14 @@ export interface WireListParticipantsRequest {
   user_id: string;
   session_id: string;
   request_id: string;
+}
+
+export interface WireListPendingItemsRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  limit?: number;
 }
 
 export interface WireListProfilesRequest {
@@ -610,6 +710,15 @@ export interface WireListRunsRequest {
   request_id: string;
   limit?: number;
   origin_planet?: string | null;
+}
+
+export interface WireListScheduleFiresRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  schedule_id: string;
+  limit?: number;
 }
 
 export interface WireListSchedulesRequest {
@@ -664,6 +773,15 @@ export interface WireListWorkspacesRequest {
   session_id: string;
   request_id: string;
   limit?: number;
+}
+
+export interface WireModelEntrySummary {
+  entry_id: string;
+  display_name: string;
+  provider: string;
+  model_id: string;
+  is_default: boolean;
+  created_at: string;
 }
 
 export interface WireMotifSummary {
@@ -723,6 +841,50 @@ export interface WirePauseRunRequest {
   requested_by?: string;
 }
 
+export interface WirePendingItemSummary {
+  kind: string;
+  session_id: string;
+  run_id: string;
+  title: string;
+  detail: string;
+  approval_id: string;
+  schedule_id: string;
+  fire_id: string;
+  planet: string;
+  created_at: string;
+}
+
+export interface WirePersonaSuggestionSummary {
+  suggestion_id: string;
+  expression: Record<string, unknown>;
+  changed_fields: string[];
+  quote: string;
+  session_id: string;
+  run_id: string;
+  fact_id: string;
+  status: string;
+  created_at: string;
+}
+
+export interface WirePersonaSummary {
+  draft_core: Record<string, unknown>;
+  draft_expression: Record<string, unknown>;
+  draft_base_version_id: string;
+  published: WirePersonaVersionSummary | null;
+  versions: WirePersonaVersionSummary[];
+  suggestions: WirePersonaSuggestionSummary[];
+}
+
+export interface WirePersonaVersionSummary {
+  version_id: string;
+  core: Record<string, unknown>;
+  expression: Record<string, unknown>;
+  source: string;
+  suggestion_id: string;
+  note: string;
+  published_at: string;
+}
+
 export interface WirePickFilesResult {
   paths: string[];
 }
@@ -739,6 +901,16 @@ export interface WireProfileSummary {
   skill_refs: string[];
   permission_policy: Record<string, unknown>;
   updated_at: string;
+}
+
+export interface WirePublishPersonaRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  note?: string;
+  core?: Record<string, unknown> | null;
+  expression?: Record<string, unknown> | null;
 }
 
 export interface WireReadArtifactRequest {
@@ -819,6 +991,15 @@ export interface WireResolvedSessionWorkspace {
   bound: boolean;
 }
 
+export interface WireRespondPersonaSuggestionRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  suggestion_id: string;
+  accept: boolean;
+}
+
 export interface WireResumeRunRequest {
   tenant_id: string;
   user_id: string;
@@ -843,6 +1024,14 @@ export interface WireResumeSummary {
 
 export interface WireRevealResult {
   revealed: boolean;
+}
+
+export interface WireRollbackPersonaRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  version_id: string;
 }
 
 export interface WireRunEvent {
@@ -890,6 +1079,14 @@ export interface WireRunOutput {
   created_at: string;
 }
 
+export interface WireRunScheduleNowRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  schedule_id: string;
+}
+
 export interface WireRunSnapshot {
   tenant_id: string;
   run_id: string;
@@ -910,6 +1107,8 @@ export interface WireRunSnapshot {
   revision: number;
   task_id: string;
   origin_planet: string;
+  animation: WireAnimationWork | null;
+  writing: WireWritingWork | null;
 }
 
 export interface WireRunWorkflowGraphRequest {
@@ -920,6 +1119,32 @@ export interface WireRunWorkflowGraphRequest {
   graph_id: string;
   parent_run_id?: string;
   origin_planet?: string;
+}
+
+export interface WireSavePersonaDraftRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  core: Record<string, unknown>;
+  expression: Record<string, unknown>;
+}
+
+export interface WireScheduleFireSummary {
+  fire_id: string;
+  schedule_id: string;
+  kind: string;
+  run_id: string;
+  session_id: string;
+  status: string;
+  attempt: number;
+  error: string;
+  fired_at: string;
+  finished_at: string;
+  retry_due_at: string;
+  notified: boolean;
+  acknowledged: boolean;
+  runs: string[];
 }
 
 export interface WireScheduleSummary {
@@ -936,6 +1161,9 @@ export interface WireScheduleSummary {
   last_run_id: string;
   fire_count: number;
   created_at: string;
+  trigger: Record<string, unknown> | null;
+  retry_max: number;
+  retry_interval_seconds: number;
 }
 
 export interface WireSearchArtifactsRequest {
@@ -964,6 +1192,14 @@ export interface WireSessionSummary {
 export interface WireSessionWorkspaceBinding {
   session_id: string;
   workspace_id: string;
+}
+
+export interface WireSetDefaultModelRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  entry_id: string;
 }
 
 export interface WireSettingsSummary {
@@ -997,6 +1233,9 @@ export interface WireStartRunRequest {
   context_refs?: string[];
   view_ids?: string[];
   metadata?: Record<string, unknown>;
+  user_utterance?: boolean;
+  animation?: WireAnimationSettings | null;
+  writing?: WireWritingSettings | null;
 }
 
 export interface WireTaskHandle {
@@ -1030,13 +1269,33 @@ export interface WireTaskSnapshot {
   child_task_ids: string[];
 }
 
+export interface WireTrialPersonaReply {
+  reply: string;
+}
+
+export interface WireTrialPersonaRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  core: Record<string, unknown>;
+  expression: Record<string, unknown>;
+  message: string;
+  history?: Record<string, unknown>[];
+}
+
 export interface WireUpdateScheduleRequest {
   tenant_id: string;
   user_id: string;
   session_id: string;
   request_id: string;
   schedule_id: string;
-  status: string;
+  status?: string;
+  request_text?: string | null;
+  trigger?: Record<string, unknown> | null;
+  retry_max?: number | null;
+  retry_interval_seconds?: number | null;
+  target_planet?: string | null;
 }
 
 export interface WireUpdateSettingsRequest {
@@ -1047,6 +1306,17 @@ export interface WireUpdateSettingsRequest {
   provider_mode?: string;
   deepseek_model?: string;
   ollama_model?: string;
+}
+
+export interface WireUpsertModelEntryRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  display_name: string;
+  provider: string;
+  model_id: string;
+  entry_id?: string;
 }
 
 export interface WireUpsertProfileRequest {
@@ -1085,6 +1355,19 @@ export interface WireUpsertWorkspaceRequest {
   capabilities?: string[];
   default_profile_id?: string;
   description?: string;
+}
+
+export interface WireVenusStyleRequest {
+  tenant_id: string;
+  user_id: string;
+  session_id: string;
+  request_id: string;
+  text?: string | null;
+}
+
+export interface WireVenusStyleSummary {
+  text: string;
+  updated_at: string;
 }
 
 export interface WireWebSearchParams {
@@ -1144,6 +1427,7 @@ export interface WireWorkspaceFileRequest {
   content?: string;
   base_digest?: string;
   workspace_root?: string;
+  create_only?: boolean;
 }
 
 export interface WireWorkspaceFileSummary {
@@ -1162,4 +1446,19 @@ export interface WireWorkspaceSummary {
   path: string;
   paths: string[];
   member_count: number;
+}
+
+export interface WireWritingSettings {
+  base_path?: string;
+  base_digest?: string;
+  workspace_root?: string;
+}
+
+export interface WireWritingWork {
+  base_path: string;
+  base_digest: string;
+  workspace_root: string;
+  style_source: string;
+  style_text: string;
+  output_path: string;
 }

@@ -475,7 +475,8 @@ class RuntimeExecutionLauncher:
                     artifact_facts = self._artifact_commit_facts(runtime)
                     runtime_evidence = getattr(runtime, "last_run_evidence", None) or {}
                     expected_files = {item['reference'] for item in runtime_evidence.get('verified_artifacts', [])}
-                    unavailable = expected_files - {item.reference for item in artifact_facts}
+                    committed_files = {item.reference for item in artifact_facts}
+                    unavailable = expected_files - committed_files
                     if unavailable:
                         failure_code = runtime_evidence.get('failure_code') or 'ARTIFACT_CHANGED_AFTER_VERIFICATION'
                         preserved = '、'.join(item.reference for item in artifact_facts)
@@ -486,6 +487,18 @@ class RuntimeExecutionLauncher:
                                    + (f' 已核验保留的文件：{preserved}。' if preserved else ''),
                         )
                     run_status, event_type, failure_code = self._terminal_outcome(runtime)
+                    if isinstance(request, StartRunRequest) and request.animation is not None and run_status == "COMPLETED":
+                        work = run_context.animation
+                        missing = {work.source_path, work.video_path} - committed_files
+                        if missing:
+                            failure_code = "ANIMATION_OUTPUT_MISSING"
+                            run_status, event_type = "FAILED_TERMINAL", "run_failed"
+                            runtime_answer = f"动画生成未完成。缺少已核验的文件：{'、'.join(sorted(missing))}。"
+                            runtime_evidence.update(
+                                terminal_status=run_status, terminal_outputs_verified=False,
+                                failure_code=failure_code, answer=runtime_answer,
+                                failure_detail=runtime_answer,
+                            )
                     event_id = (
                         f"run-completed:{run_context.run_id}:{request.request_id}"
                         if event_type == "run_completed"

@@ -66,32 +66,64 @@
 
 /* rail row (generic session-like list item) */
 
-/* Jupiter memory galaxy (dsh-xingxi 星云) */
+/* Jupiter memory map — clusters of facts + a provenance chain for the
+ *  selected fact. Edges render only where a recorded reference resolves. */
 
 .jup-cloud-toggle { margin-left: auto; background: none; border: 1px solid rgba(160,190,255,.2); border-radius: 4px; color: var(--text-faint); font-size: 9px; padding: 2px 8px; cursor: pointer; }
 
 .jup-cloud-toggle:hover { color: var(--planet-accent); border-color: var(--planet-accent); }
 
-.jup-cloud { position: relative; height: 300px; margin-bottom: 10px; border-radius: 8px; overflow: hidden;
+.jup-filters { display: flex; gap: 6px; margin-bottom: 8px; }
+
+.jup-filters select { background: rgba(255,255,255,.035); border: 1px solid var(--border-base); border-radius: 2px; color: var(--text-muted); font-size: 10px; padding: 3px 6px; }
+
+.jup-map { border-radius: 8px; padding: 10px; margin-bottom: 10px;
   background: radial-gradient(80% 90% at 50% 40%, color-mix(in srgb, var(--planet-accent) 8%, transparent) 0%, transparent 70%), rgba(6,9,14,.6);
   border: 1px solid rgba(160,190,255,.08); }
 
-.jup-star { position: absolute; width: var(--star-size,3.5px); height: var(--star-size,3.5px); border-radius: 50%;
-  border: none; padding: 0; cursor: pointer; transform: translate(-50%,-50%);
-  background: hsl(var(--star-hue,210) 65% 72%);
-  box-shadow: 0 0 6px hsl(var(--star-hue,210) 70% 65%), 0 0 14px hsl(var(--star-hue,210) 60% 55% / .5);
-  transition: transform 150ms; }
+.jup-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 4px 10px; }
 
-.jup-star:hover { transform: translate(-50%,-50%) scale(1.8); }
+.jup-chain-part { display: inline-flex; align-items: center; gap: 6px; }
 
-.jup-star.on { transform: translate(-50%,-50%) scale(2);
-  box-shadow: 0 0 8px #fff, 0 0 18px hsl(var(--star-hue,210) 80% 65%); }
+.jup-chain-edge { font-style: normal; font-size: 9px; color: var(--text-faint); letter-spacing: .04em; }
 
-.jup-cloud-note { position: absolute; bottom: 8px; right: 10px; font-size: 9.5px; color: var(--text-faint); pointer-events: none; }
+.jup-chain-edge::before { content: "→ "; color: var(--planet-accent); }
+
+.jup-chain-node { background: rgba(255,255,255,.05); border: 1px solid var(--border-base); border-radius: 4px; color: var(--text-main); font-size: 10.5px; padding: 4px 8px; cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.jup-chain-node:hover { border-color: var(--planet-accent); }
+
+.jup-chain-node.kind-fact { border-color: var(--planet-accent); }
+
+.jup-chain-node.kind-motif { border-style: dashed; }
+
+.jup-chain-node.kind-run { border-color: rgba(140,220,180,.4); color: #9fe0c0; }
+
+.jup-clusters { display: flex; flex-wrap: wrap; gap: 10px; }
+
+.jup-cluster { border: 1px solid var(--border-base); border-radius: 6px; padding: 8px 10px; min-width: 110px; }
+
+.jup-cluster-label { display: block; font-size: 9px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
+
+.jup-cluster-nodes { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.jup-node { width: 9px; height: 9px; border-radius: 50%; border: none; padding: 0; cursor: pointer;
+  background: var(--planet-accent); opacity: .55;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--planet-accent) 70%, transparent);
+  transition: transform 150ms, opacity 150ms; }
+
+.jup-node:hover { opacity: 1; transform: scale(1.5); }
+
+.jup-node.on { opacity: 1; transform: scale(1.6);
+  box-shadow: 0 0 8px #fff, 0 0 16px var(--planet-accent); }
+
+.jup-map-note { margin: 8px 2px 0; font-size: 9.5px; color: var(--text-faint); }
+
+.jup-provenance { margin-top: 10px; }
+
+.jup-provenance .jup-row { margin-bottom: 4px; }
 
 .jup-list { display: flex; flex-direction: column; }
-
-.jup-cloud { flex: 1; min-height: 300px; margin-bottom: 0; }
 
 .jup-row { position: relative; }
 

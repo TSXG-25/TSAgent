@@ -59,6 +59,10 @@ class SkillEntry(TypedDict):
     description: str
 
 
+class AnimationRenderStatus(TypedDict):
+    missing: list[str]
+
+
 class WorkflowEntry(TypedDict):
     workflow_id: str
     description: str
@@ -195,9 +199,26 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.CREATE_SCHEDULE: _plain(c.CreateScheduleRequest, c.ScheduleSummary, "create_schedule"),
     M.LIST_SCHEDULES: _plain(c.ListSchedulesRequest, list[c.ScheduleSummary], "list_schedules"),
     M.UPDATE_SCHEDULE: _plain(c.UpdateScheduleRequest, c.ScheduleSummary, "update_schedule"),
+    M.RUN_SCHEDULE_NOW: _plain(c.RunScheduleNowRequest, c.ScheduleFireSummary, "run_schedule_now"),
+    M.LIST_SCHEDULE_FIRES: _plain(c.ListScheduleFiresRequest, list[c.ScheduleFireSummary], "list_schedule_fires"),
+    M.ACKNOWLEDGE_SCHEDULE_FIRE: _plain(c.AcknowledgeScheduleFireRequest, c.ScheduleFireSummary, "acknowledge_schedule_fire"),
+    M.LIST_PENDING_ITEMS: _plain(c.ListPendingItemsRequest, list[c.PendingItemSummary], "list_pending_items"),
+    M.GET_PERSONA: _plain(c.GetPersonaRequest, c.PersonaSummary, "get_persona"),
+    M.SAVE_PERSONA_DRAFT: _plain(c.SavePersonaDraftRequest, c.PersonaSummary, "save_persona_draft"),
+    M.PUBLISH_PERSONA: _plain(c.PublishPersonaRequest, c.PersonaSummary, "publish_persona"),
+    M.ROLLBACK_PERSONA: _plain(c.RollbackPersonaRequest, c.PersonaSummary, "rollback_persona"),
+    M.RESPOND_PERSONA_SUGGESTION: _plain(c.RespondPersonaSuggestionRequest, c.PersonaSummary, "respond_persona_suggestion"),
+    M.TRIAL_PERSONA: _plain(c.TrialPersonaRequest, c.TrialPersonaReply, "trial_persona"),
     M.UPSERT_PROFILE: _plain(c.UpsertProfileRequest, c.ProfileSummary, "upsert_profile"),
     M.LIST_PROFILES: _plain(c.ListProfilesRequest, list[c.ProfileSummary], "list_profiles"),
     M.GET_SETTINGS: _plain(c.GetSettingsRequest, c.SettingsSummary, "get_settings"),
+    M.GET_ANIMATION_RENDER_STATUS: _plain(c.GetSettingsRequest, AnimationRenderStatus, "get_animation_render_status"),
+    M.LIST_MODEL_ENTRIES: _plain(c.ListModelEntriesRequest, list[c.ModelEntrySummary], "list_model_entries"),
+    M.UPSERT_MODEL_ENTRY: _plain(c.UpsertModelEntryRequest, c.ModelEntrySummary, "upsert_model_entry"),
+    M.SET_DEFAULT_MODEL: _plain(c.SetDefaultModelRequest, c.ModelEntrySummary, "set_default_model"),
+    M.GET_VENUS_STYLE: _plain(c.VenusStyleRequest, c.VenusStyleSummary, "get_venus_style"),
+    M.SAVE_VENUS_STYLE: _plain(c.VenusStyleRequest, c.VenusStyleSummary, "save_venus_style"),
+    M.DELETE_MODEL_ENTRY: _plain(c.DeleteModelEntryRequest, dict[str, Any], "delete_model_entry"),
     M.UPDATE_SETTINGS: _plain(c.UpdateSettingsRequest, c.SettingsSummary, "update_settings"),
     M.UPSERT_WORKSPACE: _plain(c.UpsertWorkspaceRequest, c.WorkspaceSummary, "upsert_workspace"),
     M.LIST_WORKSPACES: _plain(c.ListWorkspacesRequest, list[c.WorkspaceSummary], "list_workspaces"),

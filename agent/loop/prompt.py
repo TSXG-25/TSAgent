@@ -13,6 +13,7 @@ def build_system_prompt(
     freshness_required: bool,
     source_grounding_required: bool,
     workspace_card: str = "",
+    persona_text: str = "",
 ) -> str:
     outcomes = [str(item) for item in authorization.requested_outcomes]
     scopes = list(authorization.write_scopes)
@@ -33,7 +34,8 @@ def build_system_prompt(
     ]
 
     parts = [
-        "你是一个单 agent：直接调用工具完成任务，完成后输出给用户的最终答复。"
+        (persona_text.strip() + "\n\n" if persona_text.strip() else "")
+        + "你是一个单 agent：直接调用工具完成任务，完成后输出给用户的最终答复。"
         "没有工具调用时的回复就是最终答复，不要输出中间计划或推理过程。",
         "## 授权边界（硬约束，违反会被拒绝执行）",
         "- 授权结果: " + (", ".join(outcomes) or "仅文字回答"),

@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from agent.conversation import ConversationRetriever, ConversationTracker
 from agent.diagnostics import RunDiagnosticsSink
@@ -29,6 +29,10 @@ from agent.services.memory_service import ScopedMemoryView
 from agent.runtime_store import SqliteRuntimeStore
 from agent.runtime_store.view import DurableRuntimeStoreView
 from agent.interruption import CancellationView
+
+if TYPE_CHECKING:
+    from agent.llm import LLMConfiguration
+    from agent.service.contracts import AnimationWork, WritingWork
 
 
 class ContextClosedError(RuntimeError):
@@ -295,6 +299,9 @@ class RunContext:
             "request_id",
         )
         self.workspace = workspace
+        self.model_configuration: LLMConfiguration | None = None
+        self.animation: AnimationWork | None = None
+        self.writing: WritingWork | None = None
         self.durable_store_view: DurableRuntimeStoreView | None = None
         self.cancellation_view: CancellationView | None = None
         if self.application.runtime_store is not None:

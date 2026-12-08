@@ -152,6 +152,7 @@ def test_planner_context_is_the_named_compatible_planning_view():
 def test_context_builder_projects_resume_state_without_runtime_payloads():
     orchestrator = SimpleNamespace(
         run_context=SimpleNamespace(
+            writing=None,
             workspace=None,
             durable_store_view=None,
             repository_indexer=None,

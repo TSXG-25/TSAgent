@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
 import { usePoll } from "../../app/usePoll";
 import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
 import { t, type I18nKey } from "../../app/i18n";
+import { setOpenTarget, takeOpenTarget } from "../../app/openTarget";
 import type { RunCtx } from "../../app/runCtx";
 import { useWorkspaceCurrentRun } from "../../app/workspaceSelection";
 import { WorkspaceTasks } from "../../app/WorkspaceTasks";
@@ -16,10 +18,15 @@ const TAG: Record<string, I18nKey> = { open: "plu.tag-open", exploring: "plu.tag
 
 export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
   const { service } = ctx;
+  const navigate = useNavigate();
   const currentRun = useWorkspaceCurrentRun(ctx, "pluto");
     const scene = SCENES[9];
   const [motifs, setMotifs] = useState<MotifSummary[]>([]);
   const [sel, setSel] = useState<string | null>(null);
+  // 其他工作台可能要求我们打开指定母题（例如 Jupiter 记忆详情回跳）——
+  // 惰性初始化只消费一次（useRef 参数每次渲染都会求值，会吞掉刚设的目标）。
+  const [pendingTarget] = useState(takeOpenTarget);
+  const targetApplied = useRef(false);
   const [draft, setDraft] = useState("");
   // "auto" 开关已移除 —— source 如实记录提交来源，没有自动探索流程。
   const [busy, setBusy] = useState(false);
@@ -30,6 +37,14 @@ export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
     try { setMotifs(await service.listMotifs(req())); setErr(null); } catch (e) { setErr(String(e)); }
   }, [service, req]);
   usePoll(() => void refresh(), 8000, [refresh]);
+
+  // 跨台跳转目标 — 母题列表到达后消费一次；找不到不伪造选中。
+  useEffect(() => {
+    const target = pendingTarget;
+    if (targetApplied.current || !target || target.planet !== "pluto" || motifs.length === 0) return;
+    targetApplied.current = true;
+    if (motifs.some((m) => m.motifId === target.motifId)) setSel(target.motifId);
+  }, [motifs, pendingTarget]);
 
   const cur = motifs.find((m) => m.motifId === sel) ?? motifs[0];
   const done = motifs.filter((m) => m.status === "resolved");
@@ -148,6 +163,17 @@ export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
                   <div className="gen-ingested">
                     <span>{t("pluto.ingested")}</span>
                     {cur.resolutionRunId && <button className="ven-link" onClick={() => ctx.openRun(cur.resolutionRunId, cur.resolutionSessionId || undefined)} title={t("pluto.resolution-run")} type="button">{cur.resolutionRunId}</button>}
+                    {/* 确认时写入的记忆 — scope=user, category=motif, key=motifId（见
+                        service.resolve_motif 的 canonical_key 合同）。跳 Jupiter
+                        选中该条记忆；星图只切换视图，事实定位相同。 */}
+                    <button className="ven-link" onClick={() => {
+                      setOpenTarget({ planet: "jupiter", kind: "fact", scope: "user", category: "motif", key: cur.motifId, view: "list" });
+                      navigate("/w/jupiter");
+                    }} title={t("plu.memory-list")} type="button">{t("plu.memory-list")}</button>
+                    <button className="ven-link" onClick={() => {
+                      setOpenTarget({ planet: "jupiter", kind: "fact", scope: "user", category: "motif", key: cur.motifId, view: "map" });
+                      navigate("/w/jupiter");
+                    }} title={t("plu.memory-map")} type="button">{t("plu.memory-map")}</button>
                   </div>
                 )}
               </div>

@@ -190,7 +190,7 @@ def test_wire_contract_fixture_matches_ts_client() -> None:
             assert key in entry, (method, key)
         for key in entry["request_fields"]:
             assert key in entry["request"] or key in (
-                "run_id", "decided_by",
+                "run_id", "decided_by", "user_utterance", "writing",
             ), (method, key)  # client 可不发的可选字段
 
 

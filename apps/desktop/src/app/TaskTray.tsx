@@ -9,9 +9,8 @@ import type { ApprovalSummary, TaskRecord } from "../types/service";
 /** Global task/approval tray — §4.3. Pending approvals share the single
  *  session approval store with workspace approval cards (same poll, same
  *  decide entrypoint); each card links to its owning run. */
-export default function TaskTray({ ctx }: { ctx: RunCtx }) {
+export default function TaskTray({ ctx, open, onOpenChange }: { ctx: RunCtx; open: boolean; onOpenChange: (open: boolean) => void }) {
   const { service, sessionId, openRun } = ctx;
-  const [open, setOpen] = useState(false);
   const approvals = useSessionApprovals(service, sessionId);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -39,7 +38,7 @@ export default function TaskTray({ ctx }: { ctx: RunCtx }) {
 
   return (
     <div className="task-tray">
-      <button className={`topbar-button tray-btn ${approvals.length ? "hot" : ""}`} onClick={() => setOpen((v) => !v)}
+      <button className={`topbar-button tray-btn ${approvals.length ? "hot" : ""}`} onClick={() => onOpenChange(!open)}
         title={t("tray.title")} type="button">
         <Icon name="shield" size={15} />
         {approvals.length > 0 && <span className="tray-badge">{approvals.length}</span>}
@@ -56,7 +55,7 @@ export default function TaskTray({ ctx }: { ctx: RunCtx }) {
                   <p>{tk.taskId} · {t("chat.runs", { n: tk.runIds.length })}</p>
                   {tk.runIds[0] && (
                     <div className="tray-actions">
-                      <button onClick={() => { openRun(tk.runIds[0]); setOpen(false); }} type="button">→ {tk.runIds[0].replace("run-", "#")}</button>
+                      <button onClick={() => { openRun(tk.runIds[0], sessionId, { planet: "sun" }); onOpenChange(false); }} type="button">→ {tk.runIds[0].replace("run-", "#")}</button>
                     </div>
                   )}
                 </div>
@@ -72,7 +71,7 @@ export default function TaskTray({ ctx }: { ctx: RunCtx }) {
               <div className="tray-actions">
                 <button disabled={busy === a.approvalId} onClick={() => void decide(a, "approve")} type="button">{t("tray.approve-once")}</button>
                 <button className="danger" disabled={busy === a.approvalId} onClick={() => void decide(a, "deny")} type="button">{t("tray.deny")}</button>
-                <button onClick={() => { openRun(a.runId); setOpen(false); }} title={t("tray.goto-run")} type="button">→ {t("tray.goto-run")}</button>
+                <button onClick={() => { openRun(a.runId, sessionId, { planet: "sun" }); onOpenChange(false); }} title={t("tray.goto-run")} type="button">→ {t("tray.goto-run")}</button>
               </div>
             </div>
           ))}

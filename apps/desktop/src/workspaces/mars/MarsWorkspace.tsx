@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import { t } from "../../app/i18n";
@@ -28,16 +29,19 @@ export default function MarsWorkspace({ ctx }: { ctx: RunCtx }) {
   const ide = useMemo(() => (ideBridge ? new MarsIdeSession(ideBridge) : null), []);
   const sessionId = ctx.sessionId;
   const workspacePath = ctx.workspacePath ?? "";
-  const ideScope = `${sessionId}|${workspacePath}`;
+  const location = useLocation();
+  const source = (location.state as { source?: { sessionId: string; root: string; path: string } } | null)?.source;
+  const file = source?.sessionId === sessionId && source.root === workspacePath ? source.path : undefined;
+  const ideScope = `${sessionId}|${workspacePath}|${file ?? ""}`;
   useEffect(() => {
     if (!ide) return;
     ide.listener = () => bump((v) => v + 1);
-    void ide.bindScope(ideScope, workspacePath);
+    void ide.bindScope(ideScope, workspacePath, file);
     return () => {
       ide.listener = null;
       void ide.release();
     };
-  }, [ide, ideScope, workspacePath]);
+  }, [ide, ideScope, workspacePath, file]);
 
   const resolved = workspacePath
     ? { path: workspacePath, userBound: ctx.workspaceUserBound ?? false }

@@ -14,9 +14,9 @@ function ctxFor(service: MockAgentServiceClient, sessionId: string): RunCtx {
 test("the tray lists tasks of the session it is currently scoped to", async () => {
   const service = new MockAgentServiceClient([], { tenantId: "t", userId: "u", sessionId: "s1" });
   const listTasks = vi.spyOn(service, "listTasks");
-  const { rerender } = render(<TaskTray ctx={ctxFor(service, "s1")} />);
+  const { rerender } = render(<TaskTray ctx={ctxFor(service, "s1")} open={false} onOpenChange={vi.fn()} />);
   await waitFor(() => expect(listTasks).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" })));
 
-  rerender(<TaskTray ctx={ctxFor(service, "s2")} />);
+  rerender(<TaskTray ctx={ctxFor(service, "s2")} open={false} onOpenChange={vi.fn()} />);
   await waitFor(() => expect(listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "s2" })));
 });

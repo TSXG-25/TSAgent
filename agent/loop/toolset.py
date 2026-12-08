@@ -196,10 +196,13 @@ def build_toolset(
     skills: Mapping[str, Any] | None = None,
     mcp_tools: Sequence[Any] = (),
     delegation_depth: int = 0,
+    writing_revision: bool = False,
 ) -> dict[str, LoopTool]:
     """Build the per-Run tool catalog under the intent-derived authorization."""
     tools: dict[str, LoopTool] = {}
     for name, executor_tool, verb, spec in _FILESYSTEM_TOOLS:
+        if writing_revision and name not in {"read_file", "list_directory", "write_file"}:
+            continue
         if name in _MUTATION_TOOL_NAMES and not authorization.allows_file_mutation:
             continue
         _mutating = name in _MUTATION_TOOL_NAMES
@@ -246,13 +249,13 @@ def build_toolset(
     # service bootstrap — a cold sidecar (bootstrap_tools=False) still
     # exposes shell/python when the Run's intent grants them, and never
     # exposes them without the grant.
-    if authorization.code_execution_allowed:
+    if not writing_revision and authorization.code_execution_allowed:
         from agent.bootstrap import load_tool_modules
 
         load_tool_modules(("python",))
         for name in _CODE_EXECUTION_TOOLS:
             add_registry(name, "execute", declares_outputs=True)
-    if authorization.command_execution_allowed:
+    if not writing_revision and authorization.command_execution_allowed:
         from agent.bootstrap import load_tool_modules
 
         load_tool_modules(("shell",))
@@ -260,6 +263,9 @@ def build_toolset(
             add_registry(name, "execute", declares_outputs=True)
     for name in _WEB_TOOLS:
         add_registry(name, "read" if name == "web_fetch" else "search")
+
+    if writing_revision:
+        return tools
 
     # MCP-discovered tools: server schemas enter the catalog verbatim
     # under a namespaced name; the spec's expose_tools allowlist is the

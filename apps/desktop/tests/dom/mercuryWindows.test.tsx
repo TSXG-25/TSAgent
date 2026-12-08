@@ -392,7 +392,8 @@ describe("BrowserPane pointer forwarding", () => {
       scroll: (x: number, y: number) => sent.push({ t: "scroll", x, y }),
       text: () => {}, key: () => {}, click: () => {}, stamp: () => {},
       viewport: () => {}, close: () => {},
-      onFrame: null, onClose: null,
+      onFrame: null as null | ((b: unknown, m: Record<string, number>) => void),
+      onClose: null,
     };
     const board = {
       channelFor: async () => channel,

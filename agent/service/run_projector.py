@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import fields
-from typing import Any, Mapping
+from dataclasses import asdict, fields
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any, Mapping
 
 from agent.runtime_store.contracts import RunReadSnapshot
 
 from .contracts import (
+    AnimationWork,
+    WritingWork,
     ArtifactSummary,
     FailureSummary,
     RunHandle,
@@ -18,6 +21,9 @@ from .contracts import (
     RunStatus,
 )
 from .errors import AgentServiceError, ServiceErrorCode
+
+if TYPE_CHECKING:
+    from agent.llm import LLMConfiguration
 
 
 _REQUEST_PREFIX = "tsagent-service-request-v1:"
@@ -29,6 +35,9 @@ def encode_request_reference(
     run_id: str,
     workspace_root: str = "",
     context_refs: tuple[str, ...] | list[str] = (),
+    model_configuration: LLMConfiguration | None = None,
+    animation: AnimationWork | None = None,
+    writing: WritingWork | None = None,
 ) -> str:
     from .contracts import _thaw_json
 
@@ -43,6 +52,18 @@ def encode_request_reference(
         "context_refs": [str(ref) for ref in context_refs],
         "metadata": _thaw_json(getattr(request, "metadata", {}) or {}),
     }
+    if model_configuration is not None:
+        payload["model_configuration"] = asdict(model_configuration)
+    if animation is not None:
+        payload["animation"] = {
+            key: value for key, value in animation.to_dict().items()
+            if key not in {"workspace_root", "source_artifact_id", "video_artifact_id"}
+        }
+    if writing is not None:
+        payload["writing"] = {
+            key: value for key, value in writing.to_dict().items()
+            if key != "workspace_root"
+        }
     return _REQUEST_PREFIX + json.dumps(
         payload,
         ensure_ascii=False,
@@ -96,6 +117,37 @@ def request_context_refs(read: RunReadSnapshot) -> tuple[str, ...]:
     return tuple(str(ref) for ref in refs)
 
 
+def request_model_configuration(read: RunReadSnapshot) -> LLMConfiguration | None:
+    configuration = _request_record(read).get("model_configuration")
+    if configuration is None:
+        return None
+    from agent.llm import LLMConfiguration
+
+    return LLMConfiguration(**configuration)
+
+
+def request_writing(read: RunReadSnapshot) -> WritingWork | None:
+    record = _request_record(read)
+    job = record.get("writing")
+    if job is None:
+        return None
+    return WritingWork.from_dict({**job, "workspace_root": record["workspace_root"]})
+
+
+def request_animation(read: RunReadSnapshot) -> AnimationWork | None:
+    record = _request_record(read)
+    job = record.get("animation")
+    if job is None:
+        return None
+    artifact_ids = {artifact.reference: artifact.artifact_id for artifact in read.artifacts if artifact.verified}
+    return AnimationWork.from_dict({
+        **job,
+        "workspace_root": record["workspace_root"],
+        "source_artifact_id": artifact_ids.get(job["source_path"], ""),
+        "video_artifact_id": artifact_ids.get(job["video_path"], ""),
+    })
+
+
 def _public_status(value: str) -> RunStatus:
     normalized = str(value or "").upper()
     if normalized == "PENDING":
@@ -117,19 +169,21 @@ def _artifact_summary(
     tenant_id: str,
     run_id: str,
     revision: int,
+    workspace_path: str,
 ) -> ArtifactSummary:
     values: dict[str, Any] = {
         "artifact_id": artifact.artifact_id,
         "artifact_type": artifact.artifact_type or "artifact",
         "digest": artifact.digest,
-        # A public DTO receives an opaque reference, never a filesystem path.
+        # The reference stays opaque even when Venus also receives a path.
         "reference": f"artifact://{tenant_id}/{run_id}/{artifact.artifact_id}",
         "exists": bool(artifact.exists),
         "verified": bool(artifact.verified),
         "producer_workflow_id": artifact.producer_workflow_id,
         "producer_stage_id": getattr(artifact, "producer_stage_id", None),
         "run_id": run_id,
-        "display_name": artifact.artifact_id,
+        "display_name": PurePosixPath(artifact.reference).name,
+        "workspace_path": workspace_path,
         "size": None,
         "created_revision": revision,
         "created_at": "",
@@ -252,6 +306,7 @@ class RunProjector:
                 tenant_id=request.tenant_id,
                 run_id=request.run_id,
                 revision=read.head.current_revision,
+                workspace_path=artifact.reference if read.origin_planet == "venus" else "",
             )
             for artifact in read.artifacts
         )
@@ -261,6 +316,8 @@ class RunProjector:
             "session_id": request.session_id,
             "task_id": read.head.task_id,
             "origin_planet": read.origin_planet,
+            "animation": request_animation(read),
+            "writing": request_writing(read),
             "status": status,
             "request_text": str(record.get("request_text", "")),
             "active_workflow_id": active_id or None,

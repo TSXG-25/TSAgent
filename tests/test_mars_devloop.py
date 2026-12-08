@@ -52,6 +52,7 @@ def _orchestrator(workspace_root: Path):
         _timings={},
         run_budget=None,
         run_context=SimpleNamespace(
+            writing=None,
             workspace=workspace,
             cancellation_view=None,
             event_bus=EventBus(),

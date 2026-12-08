@@ -10,6 +10,7 @@ import type { WorkspaceSummary } from "../../types/service";
 import SessionRail from "./SessionRail";
 import RunThread from "./RunThread";
 import ApprovalCards from "./ApprovalCards";
+import PendingPanel from "./PendingPanel";
 import { useSunSessions } from "./useSunSessions";
 import { useSunDialogs } from "./SunDialogs";
 
@@ -82,6 +83,7 @@ export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
 
         {/* ── Main column ── */}
         <main className="omni-col">
+          <PendingPanel ctx={ctx} />
           {approvals.length > 0 && <ApprovalCards approvals={approvals} ctx={ctx} />}
           <RunThread approvals={approvals} ctx={ctx} curPhase={curPhase} viewRun={viewRun} wfSteps={wfSteps} />
 

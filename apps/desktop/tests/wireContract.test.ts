@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LocalAgentServiceClient } from "../src/service/localAgentServiceClient";
+import { toRunView } from "../src/service/viewMapper";
 
 /** A16: Python wire DTOs are the source of truth — this fixture is
  *  asserted on BOTH sides.  A deliberate field/enum change on either
@@ -49,7 +50,8 @@ test("start_run params match the wire fixture", async () => {
   const c = client(t);
   const result = await c.startRun({
     sessionId: "s", requestId: "r1", requestText: "x",
-    taskId: "task-1", workspaceRoot: "/w", originPlanet: "mars",
+    taskId: "task-1", workspaceRoot: "/w", originPlanet: "neptune",
+    animation: { styleId: "A1", durationSeconds: 12, width: 1920, height: 1080 },
     contextRefs: ["file:a"],
     metadata: { agent_profile: { model_ref: "m" }, delegation_depth: 1 },
   });
@@ -57,6 +59,7 @@ test("start_run params match the wire fixture", async () => {
   const params = t.calls[0].params as Record<string, unknown>;
   const expected = fixture.methods.start_run.request;
   assert.deepEqual(Object.keys(params).sort(), Object.keys(expected).sort());
+  assert.deepEqual(params.animation, expected.animation);
   assert.equal(result.runId, "run-1");
   assert.equal(result.status, "pending"); // TS maps wire status to its own enum
 });
@@ -70,6 +73,12 @@ test("get_run params match the wire fixture", async () => {
     active_workflow_id: "", completed_workflow_ids: [],
     pending_workflow_ids: [], artifacts: [], verifier_summary: null,
     output: null, failure_summary: null, resume_summary: null,
+    animation: {
+      style_id: "A1", duration_seconds: 12, width: 1920, height: 1080,
+      style_name: "字雨", source_path: "animations/r/animation.html",
+      video_path: "animations/r/animation.mp4", workspace_root: "/w",
+      source_artifact_id: "source", video_artifact_id: "movie",
+    },
   };
   const c = client(t);
   const result = await c.getRun({ sessionId: "s", runId: "run-1" });
@@ -78,6 +87,47 @@ test("get_run params match the wire fixture", async () => {
   assert.deepEqual(Object.keys(params).sort(), Object.keys(expected).sort());
   assert.equal(result.runId, "run-1");
   assert.equal(result.status, "active"); // TS maps wire status to its own enum
+  assert.deepEqual(result.animation, {
+    styleId: "A1", durationSeconds: 12, width: 1920, height: 1080,
+    styleName: "字雨", sourcePath: "animations/r/animation.html",
+    videoPath: "animations/r/animation.mp4", workspaceRoot: "/w",
+    sourceArtifactId: "source", videoArtifactId: "movie",
+  });
+});
+
+test("Venus revision carries the base and the committed workspace path through the wire", async () => {
+  const transport = new SpyTransport();
+  const scope = { tenant_id: "t", session_id: "s", run_id: "run-v", task_id: "task-v" };
+  const base = { base_path: "notes/draft.md", base_digest: "base-sha", workspace_root: "/project" };
+  const outputPath = "notes/draft-rev-1.md";
+  const reference = "artifact://t/run-v/art-v";
+  transport.responses.start_run = { ...scope, status: "CREATED", request_id: "req", revision: 1, created_at: "x" };
+  transport.responses.get_run = {
+    ...scope, status: "COMPLETED", origin_planet: "venus",
+    request_id: "req", request_text: "x", revision: 2, created_at: "x", updated_at: "x",
+    completed_workflow_ids: [], pending_workflow_ids: [],
+    writing: { ...base, style_source: "project", style_text: "style", output_path: outputPath },
+  };
+  transport.responses.list_artifacts = [{
+    artifact_id: "art-v", artifact_type: "file", run_id: scope.run_id,
+    display_name: "draft-rev-1.md", reference, workspace_path: outputPath,
+    digest: "saved-sha", exists: true, verified: true, created_revision: 2, created_at: "x",
+  }];
+  const service = client(transport);
+  await service.startRun({
+    sessionId: "s", requestText: "x", originPlanet: "venus",
+    writing: { basePath: base.base_path, baseDigest: base.base_digest, workspaceRoot: base.workspace_root },
+  });
+  assert.deepEqual((transport.calls[0].params as Record<string, unknown>).writing, base);
+
+  const locator = { sessionId: "s", runId: scope.run_id };
+  const snapshot = await service.getRun(locator);
+  const artifacts = await service.listArtifacts(locator);
+  const view = toRunView(snapshot, artifacts, []);
+  assert.equal(view.writing?.outputPath, outputPath);
+  assert.equal(view.writing?.workspaceRoot, base.workspace_root);
+  assert.equal(view.artifacts[0].workspacePath, outputPath);
+  assert.equal(view.artifacts[0].reference, reference);
 });
 
 test("list_approvals params match the wire fixture", async () => {

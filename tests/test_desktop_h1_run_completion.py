@@ -338,6 +338,7 @@ def test_launcher_artifact_fact_is_bound_to_run_workspace(tmp_path: Path) -> Non
                 ]
             },
             run_context=SimpleNamespace(
+                writing=None,
                 run_id="run-c",
                 workspace=run_workspace,
             ),

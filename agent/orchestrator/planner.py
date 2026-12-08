@@ -25,12 +25,16 @@ Phase C.1：从 orchestrator.py 的 plan() / replan() / _print_plan() 迁移。
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import cast, Any, Dict, Mapping, Optional, Sequence, Tuple
 from langchain_core.messages import AIMessage, SystemMessage, HumanMessage
 
 from agent.state import AgentState
 from agent.task import Verb
+from agent.cognition.execution_need import RequestedOutcome
+from agent.goal import DeliveryRequirement
+from agent.product_context import writing_request
 from agent.registry.capability_registry import registry as _capability_registry
 from agent.cognition.intent_schema import (
     DOMAIN_CHAT,
@@ -372,9 +376,9 @@ class PlannerStage:
         # Planner receives only ContextBuilder's narrow fields; it never sees
         # the raw checkpoint payload.
         context_state = runtime_state if runtime_state is not None else state
-        run_results, conversation = await self._resolve_conversation(
-            getattr(self._orch, "run_context", None)
-        )
+        run_context = getattr(self._orch, "run_context", None)
+        writing = run_context.writing if run_context is not None else None
+        run_results, conversation = await self._resolve_conversation(run_context)
         planner_context = self._orch._context_builder.build(
             user_input=user_input,
             user_id=user_id,
@@ -394,6 +398,30 @@ class PlannerStage:
             time.perf_counter() - intent_started,
             3,
         )
+        revision_path = writing.output_path if writing is not None else ""
+        revision = bool(revision_path)
+        if revision:
+            intent = replace(
+                intent,
+                resolved_request=user_input,
+                requires_execution=True,
+                artifact_required=True,
+                requested_outcomes=(
+                    RequestedOutcome.USER_VISIBLE_OUTPUT,
+                    RequestedOutcome.FILE_READ,
+                    RequestedOutcome.FILE_MUTATION,
+                ),
+                write_targets=(revision_path,),
+                delivery_requirements=(
+                    DeliveryRequirement("revision", "file", 1, revision_path),
+                ),
+                external_effects=(),
+                prohibited_effects=(
+                    RequestedOutcome.CODE_EXECUTION.value,
+                    RequestedOutcome.COMMAND_EXECUTION.value,
+                    RequestedOutcome.REMOTE_INTERACTION.value,
+                ),
+            )
         print(f"  🧠 意图: {intent}")
         state.setdefault("original_request", user_input)
         state["run_results"] = planner_context.run_results
@@ -412,7 +440,6 @@ class PlannerStage:
         planner_context.query = user_input
 
         needs = getattr(intent, "context_needs", None) or {}
-        run_context = getattr(self._orch, "run_context", None)
         workspace = getattr(run_context, "workspace", None)
         # ② Private layer, unconditional: the workspace card (AGENTS.md)
         # declares this territory's rules and the workspace-scoped §〇
@@ -508,7 +535,11 @@ class PlannerStage:
         # before any open-ended Planner output can alter the execution scope.
         from agent.cognition.effect_authorization import EffectAuthorization
 
-        authorization = EffectAuthorization.from_state(state, user_input)
+        authorization_state = (
+            {**state, "goal_state": {"prohibited_effects": intent.prohibited_effects}}
+            if revision else state
+        )
+        authorization = EffectAuthorization.from_state(authorization_state, user_input)
         state["requested_outcomes"] = [
             outcome.value for outcome in authorization.requested_outcomes
         ]
@@ -698,7 +729,7 @@ class PlannerStage:
             try:
                 response = await llm.ainvoke(
                     prompt_messages(
-                        user_input,
+                        writing_request(user_input, writing),
                         untrusted_context,
                         planner_context.conversation,
                     )

@@ -10,6 +10,7 @@ import uuid
 if TYPE_CHECKING:
     from agent.runtime_context import ApplicationContext, RunContext, SessionContext
     from agent.runtime_store import SqliteRuntimeStore
+    from agent.runtime_store.contracts import RunReadSnapshot
 
 from .contracts import ResumeRunRequest, StartRunRequest
 
@@ -107,12 +108,13 @@ class ServiceContextFactory:
         # Start 与 Resume 共用接纳时记录的 workspace — 之后的改绑只影响
         # 下一次接纳。仅历史记录缺字段（或直接 create_run）才回落到
         # 当前会话绑定。
-        recorded, recorded_root = self._recorded_workspace_root(
-            request, run_id
-        )
+        from .run_projector import request_animation, request_model_configuration, request_workspace_root, request_writing
+
+        admitted = self._admission_snapshot(request, run_id)
+        recorded_root = request_workspace_root(admitted) if admitted is not None else None
         explicit_root = str(getattr(request, "workspace_root", "") or "")
-        if recorded:
-            workspace = recorded_root
+        if recorded_root is not None:
+            workspace = Path(recorded_root).resolve() if recorded_root else None
         elif explicit_root:
             workspace = Path(explicit_root).resolve()
         else:
@@ -130,6 +132,10 @@ class ServiceContextFactory:
             takeover_writer=takeover_writer,
             worker_lease=True,
         )
+        if admitted is not None:
+            context.model_configuration = request_model_configuration(admitted)
+            context.animation = request_animation(admitted)
+            context.writing = request_writing(admitted)
         context.agent_profile = dict(
             (getattr(request, "metadata", None) or {}).get("agent_profile") or {}
         )
@@ -161,31 +167,22 @@ class ServiceContextFactory:
     ) -> Path | None:
         return self.run_workspace(request.tenant_id, request.session_id, run_id)
 
-    def _recorded_workspace_root(
+    def _admission_snapshot(
         self, request: StartRunRequest | ResumeRunRequest, run_id: str
-    ) -> tuple[bool, "Path | None"]:
-        """(recorded, root) — whether the start intent carried the field.
-
-        A legacy record without the key lets the caller fall back to the
-        live session binding; a recorded value — including empty — is the
-        accepted Run's authority and must not be rebound."""
-        from agent.runtime_store.errors import DurableStoreError
-
-        from .run_projector import request_workspace_root
+    ) -> RunReadSnapshot | None:
+        from agent.runtime_store.errors import DurableStoreError, StoreErrorCode
 
         try:
-            read = self._store.read_run_snapshot(
+            return self._store.read_run_snapshot(
                 request.tenant_id,
                 run_id,
                 session_id=request.session_id,
             )
-        except DurableStoreError:
+        except DurableStoreError as error:
+            if error.code != StoreErrorCode.RUN_NOT_FOUND:
+                raise
             # Direct create_run without a reservation (unit tests, tools).
-            return False, None
-        recorded = request_workspace_root(read)
-        if recorded is None:
-            return False, None
-        return True, Path(recorded).resolve() if recorded else None
+            return None
 
     def release_run(self, run: RunContext) -> None:
         if not run.closed:

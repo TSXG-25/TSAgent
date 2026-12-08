@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +33,9 @@ SUBTASK_SESSION_MARKER = ":subtask:"
 
 if TYPE_CHECKING:
     from agent.interruption import CancelRunRequest
+    from agent.llm import LLMConfiguration
     from agent.runtime_store import SqliteRuntimeStore
+    from agent.runtime_store.contracts import ScheduledFireRecord
     from .event_repository import EventRepository
     from .execution_launcher import ExecutionLauncher
 
@@ -41,6 +44,12 @@ if TYPE_CHECKING:
 class _ManagedRun:
     run_context: Any
     task: asyncio.Task[None]
+
+
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _topo_task_order(task_nodes: list, edges: list) -> list:
@@ -205,14 +214,18 @@ class AgentService:
 
         return handle_from_head(head, request_id=request_id)
 
-    @staticmethod
-    async def _run_with_worker_lease(context: Any, operation: Any) -> Any:
+    async def _run_with_worker_lease(self, context: Any, operation: Any) -> Any:
         import asyncio
+        from agent.llm import llm_configuration_scope
 
         view = context.durable_store_view
-        if view is None:
-            return await operation
-        task = asyncio.create_task(operation)
+        configuration = context.model_configuration or self._model_configuration(
+            context.tenant_id, context.user_id
+        )
+        with llm_configuration_scope(configuration):
+            if view is None:
+                return await operation
+            task = asyncio.create_task(operation)
         heartbeat_seconds = WORKER_LEASE_SECONDS / 3
         try:
             while not task.done():
@@ -236,7 +249,12 @@ class AgentService:
             await asyncio.gather(task, return_exceptions=True)
             raise
 
-    async def start_run(self, request: StartRunRequest) -> RunHandle:
+    async def start_run(
+        self,
+        request: StartRunRequest,
+        *,
+        schedule_fire: ScheduledFireRecord | None = None,
+    ) -> RunHandle:
         import asyncio
 
         self._ensure_open()
@@ -247,14 +265,15 @@ class AgentService:
                 request.tenant_id, request.session_id, request.user_id,
                 role="owner",
             )
-            task_id = self._resolve_task_id(request)
             # Already-admitted requests reuse the original Run identity —
             # replay must not allocate a new run id or invoke the workspace
             # resolver (which may create a directory as a side effect).
             admitted = self._store.find_idempotency(
                 request.tenant_id, request.request_id
             )
+            execution_request = request
             if admitted is not None:
+                task_id = request.task_id
                 requested_run_id = str(admitted.run_id)
                 external_reference = ""
             else:
@@ -329,12 +348,32 @@ class AgentService:
                                 "unknown browser window for this session: "
                                 f"{view_id}",
                             )
+                animation = None
+                if request.animation is not None:
+                    from .animation import prepare_animation
+
+                    animation, prompt = await asyncio.to_thread(
+                        prepare_animation, request.animation, request.request_text, requested_run_id, run_root,
+                    )
+                    execution_request = replace(request, request_text=prompt)
+                writing = None
+                if request.origin_planet == "venus":
+                    from .venus import prepare_writing
+
+                    personal_text, _ = self._store.get_venus_style(request.tenant_id, request.user_id)
+                    writing = await asyncio.to_thread(
+                        prepare_writing, request.writing, personal_text, run_root, requested_run_id,
+                    )
                 external_reference = encode_request_reference(
                     request,
                     run_id=requested_run_id,
                     workspace_root=str(run_root) if run_root else "",
                     context_refs=context_refs,
+                    model_configuration=self._model_configuration(request.tenant_id, request.user_id),
+                    animation=animation,
+                    writing=writing,
                 )
+                task_id = self._resolve_task_id(request)
             try:
                 reservation = self._store.reserve_service_start(
                     request.tenant_id,
@@ -345,6 +384,7 @@ class AgentService:
                     request_digest=request.request_digest,
                     writer_id=self._contexts.writer_id,
                     external_reference=external_reference,
+                    schedule_fire=schedule_fire,
                 )
             except DurableStoreError as error:
                 raise self._store_error(error, request_id=request.request_id) from error
@@ -371,6 +411,34 @@ class AgentService:
                     return self._handle(reservation.head, request.request_id)
                 return self._handle(reservation.head, request.request_id)
 
+            # Explicit long-term expression feedback becomes a pending
+            # persona suggestion (Earth workbench) — deterministic
+            # detection, never auto-applies; provenance points at this Run.
+            # Only genuine user speech is scanned (schedule fires and
+            # delegated subtasks are machine-synthesized text), and a
+            # suggestion-write failure must never strand the Run.
+            if schedule_fire is None and request.user_utterance:
+                try:
+                    from agent.persona import detect_expression_directive
+
+                    directive = detect_expression_directive(request.request_text)
+                    if directive is not None:
+                        self._store.create_persona_suggestion(
+                            request.tenant_id,
+                            request.user_id,
+                            json.dumps(directive["patch"], ensure_ascii=False),
+                            json.dumps(directive["fields"]),
+                            quote=directive["quote"],
+                            session_id=request.session_id,
+                            run_id=run_id,
+                        )
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "persona feedback scan failed for run %s", run_id,
+                        exc_info=True,
+                    )
+
             try:
                 # Persisted reservation precedes Context construction and any
                 # launcher/provider call.  The local sidecar opts into the
@@ -380,14 +448,14 @@ class AgentService:
                 # synchronous, preserving its established lifecycle timing.
                 if self._defer_context_creation:
                     task = asyncio.create_task(
-                        self._run_start(request, run_id),
+                        self._run_start(execution_request, run_id),
                         name=f"tsagent-start:{run_id}",
                     )
                     self._runs[run_id] = _ManagedRun(None, task)
                 else:
                     context = self._contexts.create_run(request, run_id=run_id)
                     task = asyncio.create_task(
-                        self._run_start(request, run_id, context=context),
+                        self._run_start(execution_request, run_id, context=context),
                         name=f"tsagent-start:{run_id}",
                     )
                     self._runs[run_id] = _ManagedRun(context, task)
@@ -1167,7 +1235,8 @@ class AgentService:
                     "delegation_depth": depth + 1,
                     "agent_profile": provisioned["agent_profile"],
                 },
-            )
+                user_utterance=False,
+            ),
         )
         self._store.update_handoff_target_run(
             tenant_id, provisioned["handoff_id"], handle.run_id
@@ -1317,38 +1386,137 @@ class AgentService:
 
     async def get_settings(self, request: Any) -> Any:
         self._ensure_open()
-        from .. import llm as _llm_module
+        from agent.llm import application_llm, llm_configuration_scope
         from .contracts import SettingsSummary
 
-        router = _llm_module.llm
-        try:
-            _provider, name = router._get_active_provider()
-        except Exception:
-            name = "unavailable"
+        configuration = self._model_configuration(request.tenant_id, request.user_id)
+        with llm_configuration_scope(configuration) as router:
+            try:
+                _provider, name = router._get_active_provider()
+            except Exception:
+                name = "unavailable"
+        baseline = application_llm.configuration
         return SettingsSummary(
-            provider_mode=router.provider_mode,
+            provider_mode=baseline.provider_mode,
             active_provider=name,
             active_model=(
-                router.deepseek_model if name == "deepseek"
-                else router.ollama_model if name == "ollama" else ""
+                configuration.deepseek_model if name == "deepseek"
+                else configuration.ollama_model if name == "ollama" else ""
             ),
-            deepseek_model=router.deepseek_model,
-            ollama_model=router.ollama_model,
+            deepseek_model=baseline.deepseek_model,
+            ollama_model=baseline.ollama_model,
         )
 
-    async def update_settings(self, request: Any) -> Any:
-        """Live provider/model changes — same in-process semantics as the
-        CLI /model command; next request picks them up."""
+    async def get_animation_render_status(self, request: Any) -> dict[str, list[str]]:
         self._ensure_open()
-        from .. import llm as _llm_module
+        import asyncio
 
-        router = _llm_module.llm
-        router.configure(
+        from .animation import missing_render_dependencies
+
+        return {"missing": await asyncio.to_thread(missing_render_dependencies)}
+
+    async def update_settings(self, request: Any) -> Any:
+        """Update the process settings used by users without a registered default."""
+        self._ensure_open()
+        from agent.llm import application_llm
+
+        application_llm.configure(
             provider_mode=request.provider_mode,
             deepseek_model=request.deepseek_model,
             ollama_model=request.ollama_model,
         )
         return await self.get_settings(request)
+
+    # ---------- model registry (Settings → chat models) ----------
+
+    def _model_configuration(self, tenant_id: str, user_id: str) -> LLMConfiguration:
+        from agent.llm import application_llm
+
+        baseline = application_llm.configuration
+        entry = self._store.get_default_model_entry(tenant_id, user_id)
+        if entry is None:
+            return baseline
+        if entry.provider == "deepseek":
+            return replace(baseline, provider_mode=entry.provider, deepseek_model=entry.model_id)
+        return replace(baseline, provider_mode=entry.provider, ollama_model=entry.model_id)
+
+    @staticmethod
+    def _model_entry_summary(record: Any) -> Any:
+        from .contracts import ModelEntrySummary
+
+        return ModelEntrySummary(
+            entry_id=record.entry_id,
+            display_name=record.display_name,
+            provider=record.provider,
+            model_id=record.model_id,
+            is_default=record.is_default,
+            created_at=record.created_at,
+        )
+
+    async def list_model_entries(self, request: Any) -> list[Any]:
+        self._ensure_open()
+        return [
+            self._model_entry_summary(r)
+            for r in self._store.list_model_entries(request.tenant_id, request.user_id)
+        ]
+
+    async def upsert_model_entry(self, request: Any) -> Any:
+        self._ensure_open()
+        import uuid as _uuid
+
+        try:
+            record = self._store.upsert_model_entry(
+                request.tenant_id,
+                request.user_id,
+                request.entry_id or f"model-{_uuid.uuid4().hex}",
+                request.display_name,
+                request.provider,
+                request.model_id,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return self._model_entry_summary(record)
+
+    async def set_default_model(self, request: Any) -> Any:
+        self._ensure_open()
+        try:
+            record = self._store.set_default_model_entry(
+                request.tenant_id, request.user_id, request.entry_id
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return self._model_entry_summary(record)
+
+    async def delete_model_entry(self, request: Any) -> dict[str, Any]:
+        self._ensure_open()
+        try:
+            self._store.delete_model_entry(request.tenant_id, request.user_id, request.entry_id)
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return {"ok": True}
+
+    async def get_venus_style(self, request: Any) -> Any:
+        self._ensure_open()
+        import asyncio
+
+        from .contracts import VenusStyleSummary
+
+        text, updated_at = await asyncio.to_thread(
+            self._store.get_venus_style, request.tenant_id, request.user_id
+        )
+        return VenusStyleSummary(text=text, updated_at=updated_at)
+
+    async def save_venus_style(self, request: Any) -> Any:
+        self._ensure_open()
+        import asyncio
+
+        from .contracts import VenusStyleSummary
+
+        updated_at = await asyncio.to_thread(
+            self._store.save_venus_style,
+            request.tenant_id, request.user_id, request.text or "",
+        )
+        return VenusStyleSummary(text=request.text or "", updated_at=updated_at)
 
     async def upsert_workspace(self, request: Any) -> Any:
         self._ensure_open()
@@ -1487,9 +1655,14 @@ class AgentService:
         import asyncio
 
         workspace, root = self._workspace_service(request)
-        text, digest, redacted = await asyncio.to_thread(
-            workspace.read_document, request.path
-        )
+        try:
+            text, digest, redacted = await asyncio.to_thread(
+                workspace.read_document, request.path
+            )
+        except FileNotFoundError as exc:
+            raise AgentServiceError(
+                ServiceErrorCode.DOCUMENT_NOT_FOUND, f"document not found: {request.path}"
+            ) from exc
         from .contracts import WorkspaceFileContent
 
         return WorkspaceFileContent(
@@ -1519,7 +1692,12 @@ class AgentService:
                 request.path,
                 request.content,
                 base_digest=str(request.base_digest or ""),
+                create_only=request.create_only,
             )
+        except FileExistsError as exc:
+            raise AgentServiceError(
+                ServiceErrorCode.STALE_DOCUMENT, "document was created since it was read"
+            ) from exc
         except PermissionError as exc:
             raise AgentServiceError(
                 ServiceErrorCode.READ_ONLY_DOCUMENT, str(exc)
@@ -2241,7 +2419,8 @@ class AgentService:
                             "delegation_depth": 1,
                             "agent_profile": delegation["agent_profile"],
                         },
-                    )
+                        user_utterance=False,
+                    ),
                 )
                 self._store.update_handoff_target_run(
                     request.tenant_id,
@@ -2683,19 +2862,35 @@ class AgentService:
 
     async def create_schedule(self, request: Any) -> Any:
         self._ensure_open()
+        import json as _json
         import uuid
+        from datetime import datetime, timezone
 
         from .contracts import ScheduleSummary
+        from .schedule_rules import compute_next_fire, trigger_interval_seconds
 
+        trigger = request.trigger
+        interval = trigger_interval_seconds(trigger)
+        # Interval keeps legacy behaviour — first fire is immediate;
+        # calendar rules fire at their next occurrence.
+        next_fire = (
+            _utc_now()
+            if trigger["kind"] == "interval"
+            else compute_next_fire(trigger, datetime.now(timezone.utc))
+        )
         record = self._store.create_schedule(
             request.tenant_id,
             request.schedule_id or f"sched-{uuid.uuid4().hex[:12]}",
             request.session_id,
             request.request_text,
-            request.interval_seconds,
+            interval,
             user_id=request.user_id,
             auto_eval=getattr(request, "auto_eval", False),
             target_planet=request.target_planet,
+            next_fire_at=next_fire,
+            trigger_json=_json.dumps(trigger),
+            retry_max=getattr(request, "retry_max", 0),
+            retry_interval_seconds=getattr(request, "retry_interval_seconds", 60),
         )
         self._ensure_scheduler()
         return self._schedule_summary(record)
@@ -2718,14 +2913,354 @@ class AgentService:
 
     async def update_schedule(self, request: Any) -> Any:
         self._ensure_open()
-        record = self._store.update_schedule_status(
-            request.tenant_id, request.schedule_id, request.status
-        )
+        import json as _json
+        from datetime import datetime, timezone
+
+        from .schedule_rules import compute_next_fire, trigger_interval_seconds
+
+        if request.status:
+            record = self._store.update_schedule_status(
+                request.tenant_id, request.schedule_id, request.status
+            )
+        else:
+            record = self._store.get_schedule(
+                request.tenant_id, request.schedule_id
+            )
+        edits: dict[str, Any] = {}
+        if request.request_text is not None:
+            edits["request_text"] = request.request_text
+        if request.target_planet is not None:
+            edits["target_planet"] = request.target_planet
+        if request.retry_max is not None:
+            edits["retry_max"] = request.retry_max
+        if request.retry_interval_seconds is not None:
+            edits["retry_interval_seconds"] = request.retry_interval_seconds
+        if request.trigger is not None:
+            edits["trigger_json"] = _json.dumps(request.trigger)
+            edits["interval_seconds"] = trigger_interval_seconds(request.trigger)
+            edits["next_fire_at"] = compute_next_fire(
+                request.trigger, datetime.now(timezone.utc)
+            )
+        if edits:
+            record = self._store.update_schedule_fields(
+                request.tenant_id, request.schedule_id, **edits
+            )
         self._ensure_scheduler()
         return self._schedule_summary(record)
 
+    async def run_schedule_now(self, request: Any) -> Any:
+        """Manual fire — same path as a scheduled fire, kind='manual'."""
+        self._ensure_open()
+        record = self._store.get_schedule(
+            request.tenant_id, request.schedule_id
+        )
+        if record.status == "DELETED":
+            raise ValueError("schedule is deleted")
+        fire = await self._fire_schedule(record, kind="manual")
+        return self._fire_summary(fire)
+
+    async def list_schedule_fires(self, request: Any) -> list[Any]:
+        self._ensure_open()
+        records = self._store.list_schedule_fires(
+            request.tenant_id, request.schedule_id, limit=request.limit
+        )
+        return [self._fire_summary(r) for r in records]
+
+    async def acknowledge_schedule_fire(self, request: Any) -> Any:
+        self._ensure_open()
+        try:
+            record = self._store.acknowledge_schedule_fire(
+                request.tenant_id, request.user_id, request.fire_id
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return self._fire_summary(record)
+
+    async def list_pending_items(self, request: Any) -> list[Any]:
+        """Omni pending overview: the requesting user's pending approvals
+        plus unacknowledged final schedule failures."""
+        self._ensure_open()
+        from .contracts import PendingItemSummary
+
+        def planet_of(run_id: str) -> str:
+            head = self._store.get_run_head(request.tenant_id, run_id)
+            if head is None or not head.task_id:
+                return ""
+            task = self._store.get_task_head(request.tenant_id, head.task_id)
+            return task.origin_planet if task is not None else ""
+
+        items: list[Any] = []
+        for approval in self._store.list_pending_approvals(
+            request.tenant_id, user_id=request.user_id, limit=request.limit
+        ):
+            items.append(
+                PendingItemSummary(
+                    kind="approval",
+                    session_id=approval.session_id,
+                    run_id=approval.run_id,
+                    title=approval.action,
+                    detail=str(approval.params_json or approval.scope),
+                    approval_id=approval.approval_id,
+                    planet=planet_of(approval.run_id),
+                    created_at=approval.created_at,
+                )
+            )
+        for fire in self._store.list_unacked_fire_failures(
+            request.tenant_id, user_id=request.user_id, limit=request.limit
+        ):
+            schedule = self._store.get_schedule(
+                request.tenant_id, fire.schedule_id
+            )
+            items.append(
+                PendingItemSummary(
+                    kind="schedule_failure",
+                    session_id=fire.session_id,
+                    run_id=fire.run_id,
+                    title=schedule.request_text,
+                    detail=fire.error,
+                    schedule_id=fire.schedule_id,
+                    fire_id=fire.fire_id,
+                    planet=planet_of(fire.run_id) if fire.run_id else "saturn",
+                    created_at=fire.fired_at,
+                )
+            )
+        return items
+
+    # ---------- persona (Earth workbench) ----------
+
+    async def get_persona(self, request: Any) -> Any:
+        """Full persona surface for the Earth workbench."""
+        self._ensure_open()
+        from agent.persona import (
+            DEFAULT_CORE,
+            DEFAULT_EXPRESSION,
+            normalize_core,
+            normalize_expression,
+        )
+        from .contracts import (
+            PersonaSummary,
+            PersonaSuggestionSummary,
+            PersonaVersionSummary,
+        )
+
+        tenant, user = request.tenant_id, request.user_id
+        draft = self._store.get_persona_draft(tenant, user)
+        if draft is not None:
+            draft_core = normalize_core(json.loads(draft.core_json))
+            draft_expression = normalize_expression(
+                json.loads(draft.expression_json)
+            )
+            draft_base = draft.base_version_id
+        else:
+            published_layers = self._store.get_current_persona(tenant, user)
+            draft_core = (
+                normalize_core(published_layers[0])
+                if published_layers
+                else dict(DEFAULT_CORE)
+            )
+            draft_expression = (
+                normalize_expression(published_layers[1])
+                if published_layers
+                else dict(DEFAULT_EXPRESSION)
+            )
+            draft_base = ""
+        versions = [
+            PersonaVersionSummary(
+                version_id=v.version_id,
+                core=json.loads(v.core_json),
+                expression=json.loads(v.expression_json),
+                source=v.source,
+                suggestion_id=v.suggestion_id,
+                note=v.note,
+                published_at=v.published_at,
+            )
+            for v in self._store.list_persona_versions(tenant, user)
+        ]
+        published = versions[0] if versions else None
+        suggestions = [
+            PersonaSuggestionSummary(
+                suggestion_id=s.suggestion_id,
+                expression=json.loads(s.expression_json),
+                changed_fields=tuple(json.loads(s.changed_fields_json)),
+                quote=s.quote,
+                session_id=s.session_id,
+                run_id=s.run_id,
+                fact_id=s.fact_id,
+                status=s.status,
+                created_at=s.created_at,
+            )
+            for s in self._store.list_persona_suggestions(tenant, user)
+        ]
+        return PersonaSummary(
+            draft_core=draft_core,
+            draft_expression=draft_expression,
+            draft_base_version_id=draft_base,
+            published=published,
+            versions=tuple(versions),
+            suggestions=tuple(suggestions),
+        )
+
+    async def save_persona_draft(self, request: Any) -> Any:
+        """Save the working draft — never affects the published persona."""
+        self._ensure_open()
+        from agent.persona import normalize_core, normalize_expression
+
+        published = self._store.get_current_persona(
+            request.tenant_id, request.user_id
+        )
+        base = self._store.list_persona_versions(
+            request.tenant_id, request.user_id, limit=1
+        )
+        core = normalize_core(request.core or (published[0] if published else None))
+        expression = normalize_expression(
+            request.expression or (published[1] if published else None)
+        )
+        self._store.upsert_persona_draft(
+            request.tenant_id,
+            request.user_id,
+            json.dumps(core, ensure_ascii=False),
+            json.dumps(expression, ensure_ascii=False),
+            base_version_id=base[0].version_id if base else "",
+        )
+        return await self.get_persona(request)
+
+    async def publish_persona(self, request: Any) -> Any:
+        """Publish the layers the user just confirmed — the same draft
+        they trialled — not whatever was last saved."""
+        self._ensure_open()
+        from agent.persona import normalize_core, normalize_expression
+
+        provided_core = getattr(request, "core", None)
+        provided_expression = getattr(request, "expression", None)
+        if provided_core or provided_expression:
+            draft = self._store.get_persona_draft(
+                request.tenant_id, request.user_id
+            )
+            base = self._store.get_current_persona(
+                request.tenant_id, request.user_id
+            )
+            core = normalize_core(
+                provided_core
+                or (json.loads(draft.core_json) if draft else None)
+                or (base[0] if base else None)
+            )
+            expression = normalize_expression(
+                provided_expression
+                or (json.loads(draft.expression_json) if draft else None)
+                or (base[1] if base else None)
+            )
+        else:
+            draft = self._store.get_persona_draft(
+                request.tenant_id, request.user_id
+            )
+            if draft is not None:
+                core = normalize_core(json.loads(draft.core_json))
+                expression = normalize_expression(
+                    json.loads(draft.expression_json)
+                )
+            else:
+                core = normalize_core(None)
+                expression = normalize_expression(None)
+        core_json = json.dumps(core, ensure_ascii=False)
+        expression_json = json.dumps(expression, ensure_ascii=False)
+        # Version + draft sync commit together (one transaction).
+        self._store.publish_persona_version(
+            request.tenant_id,
+            request.user_id,
+            core_json,
+            expression_json,
+            source="manual",
+            note=getattr(request, "note", "") or "",
+        )
+        return await self.get_persona(request)
+
+    async def rollback_persona(self, request: Any) -> Any:
+        """Re-publish an older version — rollback is itself a version."""
+        self._ensure_open()
+        target = self._store.get_persona_version(
+            request.tenant_id, request.user_id, request.version_id
+        )
+        self._store.publish_persona_version(
+            request.tenant_id,
+            request.user_id,
+            target.core_json,
+            target.expression_json,
+            source="rollback",
+            note=f"rollback to {request.version_id}",
+        )
+        return await self.get_persona(request)
+
+    async def respond_persona_suggestion(self, request: Any) -> Any:
+        """Accept → merge patch over published and version it; else reject."""
+        self._ensure_open()
+        from agent.persona import normalize_core, normalize_expression
+
+        if request.accept:
+            suggestion = self._store.get_persona_suggestion(
+                request.tenant_id, request.user_id, request.suggestion_id
+            )
+            # Read-current + merge + accept + publish + draft-sync all
+            # commit in one transaction; the store merges over whatever
+            # is published at commit time, not what we read earlier.
+            self._store.accept_persona_suggestion(
+                request.tenant_id,
+                request.user_id,
+                request.suggestion_id,
+                fallback_core_json=json.dumps(
+                    normalize_core(None), ensure_ascii=False
+                ),
+                fallback_expression_json=json.dumps(
+                    normalize_expression(None), ensure_ascii=False
+                ),
+                note=f"采纳建议: {suggestion.quote[:120]}",
+            )
+        else:
+            self._store.resolve_persona_suggestion(
+                request.tenant_id,
+                request.user_id,
+                request.suggestion_id,
+                "REJECTED",
+            )
+        return await self.get_persona(request)
+
+    async def trial_persona(self, request: Any) -> Any:
+        """Stateless try-out: persona prompt + draft only, nothing persists."""
+        self._ensure_open()
+        from agent.persona import persona_prompt
+        from .contracts import TrialPersonaReply
+
+        from agent.llm import llm, llm_configuration_scope
+        from langchain_core.messages import (
+            AIMessage,
+            HumanMessage,
+            SystemMessage,
+        )
+
+        system = (
+            persona_prompt(request.core, request.expression)
+            + "\n\n## 硬性规则（排在人格之上，人格不得覆盖）\n"
+            "- 仅报告真实做过的事；不编造产物、链接或结果。\n"
+            "- 没有执行证据时不得声称已完成。\n"
+            "- 这是试聊：你没有工具，只回答文字。"
+        )
+        messages = [SystemMessage(content=system)]
+        for turn in request.history:
+            role = str(turn.get("role", ""))
+            content = str(turn.get("content", ""))[:4000]
+            if role == "user":
+                messages.append(HumanMessage(content=content))
+            elif role == "assistant" and content:
+                messages.append(AIMessage(content=content))
+        messages.append(HumanMessage(content=str(request.message)))
+        configuration = self._model_configuration(request.tenant_id, request.user_id)
+        with llm_configuration_scope(configuration):
+            response = await llm.ainvoke(messages)
+        return TrialPersonaReply(reply=str(response.content))
+
     @staticmethod
     def _schedule_summary(record: Any) -> Any:
+        import json as _json
+
         from .contracts import ScheduleSummary
 
         return ScheduleSummary(
@@ -2741,6 +3276,32 @@ class AgentService:
             last_run_id=record.last_run_id,
             fire_count=record.fire_count,
             created_at=record.created_at,
+            trigger=_json.loads(record.trigger_json) if record.trigger_json else None,
+            retry_max=record.retry_max,
+            retry_interval_seconds=record.retry_interval_seconds,
+        )
+
+    @staticmethod
+    def _fire_summary(record: Any) -> Any:
+        import json as _json
+
+        from .contracts import ScheduleFireSummary
+
+        return ScheduleFireSummary(
+            fire_id=record.fire_id,
+            schedule_id=record.schedule_id,
+            kind=record.kind,
+            run_id=record.run_id,
+            session_id=record.session_id,
+            status="PENDING" if record.status == "RUNNING" and not record.run_id else record.status,
+            attempt=record.attempt,
+            error=record.error,
+            fired_at=record.fired_at,
+            finished_at=record.finished_at,
+            retry_due_at=record.retry_due_at,
+            notified=record.notified,
+            acknowledged=record.acknowledged,
+            runs=_json.loads(record.runs_json or "[]"),
         )
 
     def _maybe_start_scheduler(self) -> None:
@@ -2764,114 +3325,169 @@ class AgentService:
             )
 
     async def _scheduler_loop(self) -> None:
-        """Saturn: claim due schedules -> fire one Run per tick.
-
-        Each fire gets a derived session (independent context, no
-        one-active-run-per-session conflict).  The durable claim advances
-        next_fire_at atomically so a restart cannot double-fire.
-        """
+        """Advance schedule execution from queued fires and committed Run heads."""
         import asyncio
-        from datetime import datetime, timezone
+        import logging
 
         while True:
             await asyncio.sleep(1.0)
             if self._closed:
                 return
-            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            claimed = self._store.claim_due_schedules_all(now, limit=10)
-            for schedule in claimed:
+            now = _utc_now()
+            self._store.claim_due_schedules_all(now)
+            for fire, status in self._store.list_changed_schedule_runs():
+                await self._finish_schedule_attempt(fire, status)
+            for fire in self._store.list_dispatchable_schedule_fires(now):
                 try:
-                    import json as _json
-
-                    # target_planet 同时进入执行路由 — 与 planet_affinity
-                    # 匹配的 profile 经 metadata.agent_profile 交给 Runtime。
-                    profile = (
-                        next(
-                            (
-                                p
-                                for p in self._store.list_profiles(
-                                    schedule.tenant_id
-                                )
-                                if p.planet_affinity
-                                == schedule.target_planet
-                            ),
-                            None,
-                        )
-                        if schedule.target_planet
-                        else None
+                    schedule = self._store.get_schedule(
+                        fire.tenant_id, fire.schedule_id
                     )
-                    handle = await self.start_run(
-                        StartRunRequest(
-                            tenant_id=schedule.tenant_id,
-                            user_id=schedule.user_id or "saturn",
-                            session_id=(
-                                f"{schedule.session_id}:sched:"
-                                f"{schedule.schedule_id}"
-                            ),
-                            request_id=(
-                                f"sched:{schedule.schedule_id}:"
-                                f"{schedule.fire_count}"
-                            ),
-                            request_text=schedule.request_text,
-                            origin_planet=schedule.target_planet,
-                            metadata={
-                                "agent_profile": {
-                                    "profile_id": profile.profile_id,
-                                    "model_ref": profile.model_ref,
-                                    "skill_refs": _json.loads(
-                                        profile.skill_refs_json or "[]"
-                                    ),
-                                    "permission_policy": _json.loads(
-                                        profile.permission_policy_json or "{}"
-                                    ),
-                                }
-                                if profile is not None
-                                else {},
-                            },
+                    if schedule.status == "DELETED":
+                        self._store.update_schedule_fire(
+                            fire.tenant_id, fire.fire_id, expected=fire,
+                            status="CANCELLED", finished_at=now, retry_due_at="",
                         )
-                    )
-                    self._store.update_schedule_run(
-                        schedule.tenant_id, schedule.schedule_id, handle.run_id
-                    )
-                    if schedule.auto_eval:
-                        asyncio.create_task(
-                            self._auto_eval(schedule, handle)
-                        )
+                        continue
+                    await self._fire_schedule(schedule, kind=fire.kind, fire=fire)
                 except Exception:
-                    import logging
-
                     logging.getLogger(__name__).exception(
-                        "schedule fire failed: %s", schedule.schedule_id
+                        "schedule fire failed: %s", fire.fire_id
                     )
 
-    async def _auto_eval(self, schedule: Any, handle: Any) -> None:
-        """Watch a schedule-fired run to terminal state, then persist its
-        evaluation record — an experiment log entry per fire."""
-        import asyncio
+    async def _fire_schedule(
+        self, schedule: Any, *, kind: str, fire: ScheduledFireRecord | None = None
+    ) -> Any:
+        """Start one Run for a schedule and track it as a fire record —
+        scheduled (fire row already created by the claim), manual and
+        retry firings share this entry."""
+        import json as _json
+        import uuid
 
-        managed = self._runs.get(handle.run_id)
-        if managed is None:
-            return
+        if fire is None:
+            fire = self._store.record_schedule_fire(
+                schedule.tenant_id,
+                f"fire-{uuid.uuid4().hex[:12]}",
+                schedule.schedule_id,
+                kind=kind,
+                session_id=f"{schedule.session_id}:sched:{schedule.schedule_id}",
+            )
+        elif fire.status == "RETRYING":
+            attempt = fire.attempt + 1
+            runs = _json.loads(fire.runs_json)
+            if not runs and fire.run_id:
+                # Rows from before per-attempt history retained only the latest Run.
+                runs.append(fire.run_id)
+            fire = self._store.update_schedule_fire(
+                schedule.tenant_id,
+                fire.fire_id,
+                expected=fire,
+                attempt=attempt,
+                status="RUNNING",
+                run_id="",
+                runs_json=_json.dumps(runs),
+                error="",
+                retry_due_at="",
+            )
+            if fire.attempt != attempt or fire.status != "RUNNING" or fire.run_id:
+                return fire
+        # target_planet 同时进入执行路由 — 与 planet_affinity
+        # 匹配的 profile 经 metadata.agent_profile 交给 Runtime。
+        profile = (
+            next(
+                (
+                    p
+                    for p in self._store.list_profiles(schedule.tenant_id)
+                    if p.planet_affinity == schedule.target_planet
+                ),
+                None,
+            )
+            if schedule.target_planet
+            else None
+        )
         try:
-            await asyncio.wait_for(asyncio.shield(managed.task), timeout=86400)
-        except Exception:
-            pass
-        head = self._store.get_run_head(
-            schedule.tenant_id, handle.run_id,
-            session_id=managed.run_context.session_id
-            if managed.run_context else schedule.session_id,
+            await self.start_run(
+                StartRunRequest(
+                    tenant_id=schedule.tenant_id,
+                    user_id=schedule.user_id or "saturn",
+                    session_id=fire.session_id,
+                    request_id=(
+                        f"sched:{schedule.schedule_id}:{fire.fire_id}:{fire.attempt}"
+                    ),
+                    request_text=schedule.request_text,
+                    origin_planet=schedule.target_planet,
+                    metadata={
+                        "agent_profile": {
+                            "profile_id": profile.profile_id,
+                            "model_ref": profile.model_ref,
+                            "skill_refs": _json.loads(profile.skill_refs_json or "[]"),
+                            "permission_policy": _json.loads(
+                                profile.permission_policy_json or "{}"
+                            ),
+                        }
+                        if profile is not None
+                        else {},
+                    },
+                ),
+                schedule_fire=fire,
+            )
+        except Exception as exc:
+            # Admission failures land on the same fire row — retry if the
+            # policy allows, else final-fail + notify.
+            return self._fail_fire(schedule, fire, str(exc))
+        return self._store.get_schedule_fire(schedule.tenant_id, fire.fire_id)
+
+    def _fail_fire(self, schedule: Any, fire: Any, error: str) -> Any:
+        """Classify one failed attempt: retry while the policy allows,
+        else final failure — notified once."""
+        from datetime import datetime, timedelta, timezone
+
+        from .schedule_rules import retry_delay_seconds
+
+        if schedule.status != "DELETED" and fire.attempt <= schedule.retry_max:
+            due = datetime.now(timezone.utc) + timedelta(
+                seconds=retry_delay_seconds(
+                    schedule.retry_interval_seconds, fire.attempt
+                )
+            )
+            return self._store.update_schedule_fire(
+                schedule.tenant_id, fire.fire_id,
+                expected=fire,
+                status="RETRYING", error=error,
+                retry_due_at=due.isoformat().replace("+00:00", "Z"),
+            )
+        return self._store.update_schedule_fire(
+            schedule.tenant_id, fire.fire_id,
+            expected=fire,
+            status="FAILED", error=error, finished_at=_utc_now(), notified=True,
         )
-        status = getattr(head, "run_status", "FAILED_TERMINAL") or "FAILED_TERMINAL"
-        self._store.record_evaluation(
-            schedule.tenant_id,
-            schedule.session_id,
-            f"eval:{schedule.schedule_id}:{schedule.fire_count}",
-            name=f"schedule:{schedule.schedule_id}",
-            run_id=handle.run_id,
-            score=1.0 if status == "COMPLETED" else 0.0,
-            verdict="pass" if status == "COMPLETED" else "fail",
-            notes=f"{schedule.request_text} → {status}",
+
+    async def _finish_schedule_attempt(self, fire: ScheduledFireRecord, status: str) -> None:
+        visible_status = {
+            "COMPLETED": "SUCCEEDED",
+            "CANCELLED": "CANCELLED",
+            "WAITING_USER": "WAITING",
+            "RUNNING": "RUNNING",
+        }.get(status)
+        if visible_status is not None:
+            self._store.update_schedule_fire(
+                fire.tenant_id, fire.fire_id,
+                expected=fire,
+                status=visible_status,
+                finished_at=_utc_now() if status in {"COMPLETED", "CANCELLED"} else "",
+            )
+            return
+        schedule = self._store.get_schedule(fire.tenant_id, fire.schedule_id)
+        snapshot = await self.get_run(
+            RunLookupRequest(
+                tenant_id=fire.tenant_id,
+                user_id=schedule.user_id or "saturn",
+                session_id=fire.session_id,
+                request_id=f"watch:{fire.fire_id}",
+                run_id=fire.run_id,
+            )
         )
+        failure = snapshot.failure_summary
+        self._fail_fire(schedule, fire, failure.message if failure else status)
 
     async def request_approval(
         self,

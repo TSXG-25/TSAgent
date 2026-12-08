@@ -173,12 +173,91 @@ class ScheduledTaskRecord:
     auto_eval: bool
     target_planet: str
     interval_seconds: int
-    status: str  # ACTIVE | PAUSED
+    status: str  # ACTIVE | PAUSED | DELETED
     next_fire_at: str
     last_fired_at: str
     last_run_id: str
     fire_count: int
     created_at: str
+    store_generation: str
+    trigger_json: str = ""
+    retry_max: int = 0
+    retry_interval_seconds: int = 60
+
+
+@dataclass(frozen=True)
+class ScheduledFireRecord:
+    """One execution of a schedule — scheduled, manual or a retry chain.
+
+    Status: RUNNING | RETRYING | SUCCEEDED | FAILED | WAITING | CANCELLED.
+    A RUNNING row without a run_id is queued for admission.
+    ``notified`` marks a final failure already surfaced to the user;
+    ``acknowledged`` clears it from the Omni pending list."""
+
+    tenant_id: str
+    fire_id: str
+    schedule_id: str
+    kind: str  # scheduled | manual
+    run_id: str
+    session_id: str
+    status: str
+    attempt: int
+    error: str
+    fired_at: str
+    finished_at: str
+    retry_due_at: str
+    notified: bool
+    acknowledged: bool
+    runs_json: str  # run_id per attempt, append-only
+    store_generation: str
+
+
+@dataclass(frozen=True)
+class PersonaVersionRecord:
+    """One immutable published persona version (core + expression layers)."""
+
+    tenant_id: str
+    user_id: str
+    version_id: str
+    core_json: str
+    expression_json: str
+    source: str  # manual | suggestion | rollback
+    suggestion_id: str
+    note: str
+    published_at: str
+    created_at: str
+    store_generation: str
+
+
+@dataclass(frozen=True)
+class PersonaDraftRecord:
+    """The unpublished working copy edited in the Earth workbench."""
+
+    tenant_id: str
+    user_id: str
+    core_json: str
+    expression_json: str
+    base_version_id: str
+    updated_at: str
+    store_generation: str
+
+
+@dataclass(frozen=True)
+class PersonaSuggestionRecord:
+    """A proposed expression-layer change awaiting the user's decision."""
+
+    tenant_id: str
+    user_id: str
+    suggestion_id: str
+    expression_json: str
+    changed_fields_json: str
+    quote: str
+    session_id: str
+    run_id: str
+    fact_id: str
+    status: str  # PENDING | ACCEPTED | REJECTED
+    created_at: str
+    resolved_at: str
     store_generation: str
 
 
@@ -532,3 +611,18 @@ __all__ = [
     "ServiceStartReservation",
     "RunHead",
 ]
+
+
+@dataclass(frozen=True)
+class ModelEntryRecord:
+    """One registered chat model (Settings → model management)."""
+
+    tenant_id: str
+    user_id: str
+    entry_id: str
+    display_name: str
+    provider: str  # deepseek | ollama
+    model_id: str
+    is_default: bool
+    created_at: str
+    store_generation: str

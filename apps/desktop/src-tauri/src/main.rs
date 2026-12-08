@@ -108,6 +108,7 @@ struct IdeProc {
     child: Child,
     port: u16,
     workspace: String,
+    open_file: Option<std::path::PathBuf>,
 }
 
 struct Ide(Mutex<Option<IdeProc>>);
@@ -156,11 +157,26 @@ fn ide_info(proc: &IdeProc) -> IdeInfo {
 /// below must never block the main (WebView) thread, and the registry
 /// lock is only held for the take/store, never across the boot wait.
 #[tauri::command(async)]
-fn ide_start(app: AppHandle, ide: State<'_, Ide>, workspace: String) -> Result<IdeInfo, String> {
+fn ide_start(
+    app: AppHandle,
+    ide: State<'_, Ide>,
+    workspace: String,
+    file: Option<String>,
+) -> Result<IdeInfo, String> {
+    let open_file = if let Some(relative) = file {
+        let root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
+        let path = std::fs::canonicalize(root.join(relative)).map_err(|e| e.to_string())?;
+        if !path.starts_with(root) || !path.is_file() {
+            return Err("source file is outside the workspace or is not a file".into());
+        }
+        Some(path)
+    } else {
+        None
+    };
     let previous = ide.0.lock().map_err(|_| "ide lock".to_string())?.take();
     if let Some(mut proc) = previous {
         let alive = proc.child.try_wait().map(|s| s.is_none()).unwrap_or(false);
-        if alive && proc.workspace == workspace {
+        if alive && proc.workspace == workspace && proc.open_file == open_file {
             let info = ide_info(&proc);
             store_ide(&ide, proc)?;
             return Ok(info);
@@ -186,6 +202,7 @@ fn ide_start(app: AppHandle, ide: State<'_, Ide>, workspace: String) -> Result<I
     seed_active_editor_extension(&ext_dir)?;
     let mut child = Command::new(code_server_program())
         .env("TSAGENT_ACTIVE_FILE", active_editor_marker(&data_dir))
+        .env("TSAGENT_IDE_OPEN_FILE", open_file.as_deref().unwrap_or_else(|| std::path::Path::new("")))
         .args([
             "--bind-addr",
             "127.0.0.1:0",
@@ -239,6 +256,7 @@ fn ide_start(app: AppHandle, ide: State<'_, Ide>, workspace: String) -> Result<I
         child,
         port,
         workspace,
+        open_file,
     };
     let info = ide_info(&proc);
     store_ide(&ide, proc)?;
@@ -296,9 +314,14 @@ function report() {
     fs.renameSync(tmp, out);
   } catch {}
 }
-exports.activate = (ctx) => {
+exports.activate = async (ctx) => {
   ctx.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(report));
   report();
+  const file = process.env.TSAGENT_IDE_OPEN_FILE;
+  if (file) {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+    await vscode.window.showTextDocument(doc);
+  }
 };
 exports.deactivate = () => {};
 "#;

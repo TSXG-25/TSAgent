@@ -77,6 +77,9 @@ def workflow_execution_context(
         ))
 
     if run_context is not None:
+        from agent.persona import ensure_persona_prompt
+
+        context.set_var("persona_text", ensure_persona_prompt(run_context))
         for name, value in (
             ("workspace", run_context.workspace),
             ("cancellation_view", run_context.cancellation_view),

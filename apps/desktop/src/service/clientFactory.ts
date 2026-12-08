@@ -16,6 +16,11 @@ import {
   type SessionSummary,
   type HandoffSummary,
   type HistoryEntry,
+  type PendingItem,
+  type ModelEntry,
+  type VenusStyleSummary,
+  type PersonaSummary,
+  type ScheduleFireSummary,
   type ScheduleSummary,
   type ProfileSummary,
   type CapabilitySummary,
@@ -329,6 +334,74 @@ export class UnavailableDesktopAgentServiceClient implements DesktopAgentService
   }
 
   async updateSchedule(): Promise<ScheduleSummary> {
+    throw this.error;
+  }
+
+  async runScheduleNow(): Promise<ScheduleFireSummary> {
+    throw this.error;
+  }
+
+  async listScheduleFires(): Promise<ScheduleFireSummary[]> {
+    throw this.error;
+  }
+
+  async acknowledgeScheduleFire(): Promise<ScheduleFireSummary> {
+    throw this.error;
+  }
+
+  async listPendingItems(): Promise<PendingItem[]> {
+    throw this.error;
+  }
+
+  async listModelEntries(): Promise<ModelEntry[]> {
+    throw this.error;
+  }
+
+  async getAnimationRenderStatus(): Promise<{ missing: string[] }> {
+    return { missing: ["local_sidecar"] };
+  }
+
+  async upsertModelEntry(): Promise<ModelEntry> {
+    throw this.error;
+  }
+
+  async setDefaultModel(): Promise<ModelEntry> {
+    throw this.error;
+  }
+
+  async getVenusStyle(): Promise<VenusStyleSummary> {
+    throw this.error;
+  }
+
+  async saveVenusStyle(): Promise<VenusStyleSummary> {
+    throw this.error;
+  }
+
+  async deleteModelEntry(): Promise<{ ok: boolean }> {
+    throw this.error;
+  }
+
+  async getPersona(): Promise<PersonaSummary> {
+    throw this.error;
+  }
+
+  async savePersonaDraft(): Promise<PersonaSummary> {
+    throw this.error;
+  }
+
+  async publishPersona(): Promise<PersonaSummary> {
+    throw this.error;
+  }
+
+  async rollbackPersona(): Promise<PersonaSummary> {
+    throw this.error;
+  }
+
+  async respondPersonaSuggestion(): Promise<PersonaSummary> {
+    throw this.error;
+  }
+
+  async trialPersona(): Promise<{ reply: string }> {
     throw this.error;
   }
 

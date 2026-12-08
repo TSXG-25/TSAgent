@@ -77,3 +77,19 @@
 }
 
 .muse-body { margin: 10px 14px; }
+
+/* ── two-layer style + editing + version diff ── */
+.ven-src { display: block; font-size: 9px; color: var(--text-faint); }
+.ven-effective { display: block; margin-top: 2px; font-size: 9px; font-weight: 400; color: var(--accent, #d1b57c); font-style: normal; }
+.ven-style-label { display: block; margin: 8px 0 4px; font-size: 10px; color: var(--text-faint); }
+.ven-style-used { font-size: 9px; color: var(--accent, #d1b57c); border: 1px solid var(--line); border-radius: 2px; padding: 1px 6px; }
+.ven-conflict { font-size: 11px; color: #e0a05a; margin: 4px 0; }
+.ven-revise { display: flex; gap: 6px; padding: 6px 14px; }
+.ven-revise input { flex: 1; background: var(--surface-1); border: 1px solid var(--line); border-radius: 3px; color: var(--text-main); padding: 5px 8px; font-size: 12px; }
+.ven-editor { width: 100%; min-height: 320px; background: rgba(8,11,16,.5); border: 1px solid var(--line); border-radius: 4px; color: var(--text-main); font-family: var(--font-mono, monospace); font-size: 12px; padding: 10px; }
+.ven-editbar { display: flex; gap: 6px; padding: 6px 0; }
+.ven-diff-head { font-size: 11px; color: var(--text-muted); margin: 0 0 8px; }
+.ven-diff-line { font-family: var(--font-mono, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; padding: 0 6px; }
+.ven-diff-line.add { background: rgba(70,160,90,.14); color: #9fd6a8; }
+.ven-diff-line.del { background: rgba(180,70,70,.14); color: #e0a3a3; }
+.ven-diff-sign { display: inline-block; width: 14px; color: var(--text-faint); }

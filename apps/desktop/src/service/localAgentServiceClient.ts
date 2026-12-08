@@ -29,8 +29,16 @@ import {
   type HandoffSummary,
   type HistoryEntry,
   type ProfileSummary,
+  type ScheduleFireSummary,
   type ScheduleSummary,
+  type ModelEntry,
+  type PendingItem,
+  type PersonaCore,
+  type PersonaExpression,
+  type PersonaSummary,
+  type PersonaVersionSummary,
   type SettingsSummary,
+  type VenusStyleSummary,
   type UpdateScheduleRequest,
   type UpdateSettingsRequest,
   type UpsertWorkspaceRequest,
@@ -125,6 +133,11 @@ import type {
   WireRunHandle,
   WireRunOutput,
   WireRunSnapshot,
+  WirePendingItemSummary,
+  WireModelEntrySummary,
+  WirePersonaSummary,
+  WirePersonaVersionSummary,
+  WireScheduleFireSummary,
   WireScheduleSummary,
   WireSessionSummary,
   WireSettingsSummary,
@@ -293,6 +306,7 @@ function mapArtifact(raw: WireArtifactSummary, fallbackRunId: string): ArtifactS
     type,
     displayName: optionalString(raw.display_name) ?? reference,
     reference,
+    workspacePath: optionalString(raw.workspace_path),
     digest: typeof raw.digest === "string" ? raw.digest : "",
     size: raw.size === null || raw.size === undefined ? 0 : numberValue(raw.size, "artifact.size"),
     exists: raw.exists === true,
@@ -404,6 +418,109 @@ function mapSchedule(raw: WireScheduleSummary): ScheduleSummary {
     lastRunId: optionalString(raw.last_run_id) ?? "",
     fireCount: Number(raw.fire_count ?? 0),
     createdAt: optionalString(raw.created_at) ?? "",
+    trigger: (raw.trigger as ScheduleSummary["trigger"]) ?? null,
+    retryMax: Number(raw.retry_max ?? 0),
+    retryIntervalSeconds: Number(raw.retry_interval_seconds ?? 60),
+  };
+}
+
+function mapScheduleFire(raw: WireScheduleFireSummary): ScheduleFireSummary {
+  return {
+    fireId: requiredString(raw.fire_id, "fire_id"),
+    scheduleId: requiredString(raw.schedule_id, "schedule_id"),
+    kind: optionalString(raw.kind) ?? "scheduled",
+    runId: optionalString(raw.run_id) ?? "",
+    sessionId: optionalString(raw.session_id) ?? "",
+    status: optionalString(raw.status) ?? "RUNNING",
+    attempt: Number(raw.attempt ?? 1),
+    error: optionalString(raw.error) ?? "",
+    firedAt: optionalString(raw.fired_at) ?? "",
+    finishedAt: optionalString(raw.finished_at) ?? "",
+    retryDueAt: optionalString(raw.retry_due_at) ?? "",
+    notified: Boolean(raw.notified),
+    acknowledged: Boolean(raw.acknowledged),
+    runs: Array.isArray(raw.runs) ? raw.runs.map(String) : [],
+  };
+}
+
+function mapPendingItem(raw: WirePendingItemSummary): PendingItem {
+  return {
+    kind: (optionalString(raw.kind) ?? "approval") as PendingItem["kind"],
+    sessionId: optionalString(raw.session_id) ?? "",
+    runId: optionalString(raw.run_id) ?? "",
+    title: optionalString(raw.title) ?? "",
+    detail: optionalString(raw.detail) ?? "",
+    approvalId: optionalString(raw.approval_id) ?? "",
+    scheduleId: optionalString(raw.schedule_id) ?? "",
+    fireId: optionalString(raw.fire_id) ?? "",
+    planet: optionalString(raw.planet) ?? "",
+    createdAt: optionalString(raw.created_at) ?? "",
+  };
+}
+
+
+
+function mapModelEntry(raw: WireModelEntrySummary): ModelEntry {
+  return {
+    entryId: optionalString(raw.entry_id) ?? "",
+    displayName: optionalString(raw.display_name) ?? "",
+    provider: optionalString(raw.provider) ?? "",
+    modelId: optionalString(raw.model_id) ?? "",
+    isDefault: Boolean(raw.is_default),
+    createdAt: optionalString(raw.created_at) ?? "",
+  };
+}
+
+function mapPersonaCore(raw: Record<string, unknown> | undefined): PersonaCore {
+  const r = raw ?? {};
+  return {
+    name: optionalString(r.name) ?? "霄（Aelia）",
+    address: optionalString(r.address) ?? "你",
+    personality: optionalString(r.personality) ?? "",
+  };
+}
+
+function mapPersonaExpression(raw: Record<string, unknown> | undefined): PersonaExpression {
+  const r = raw ?? {};
+  return {
+    verbosity: optionalString(r.verbosity) ?? "standard",
+    tone: optionalString(r.tone) ?? "",
+    emoji: optionalString(r.emoji) ?? "never",
+    proactivity: optionalString(r.proactivity) ?? "reactive",
+    avoidances: optionalString(r.avoidances) ?? "",
+  };
+}
+
+function mapPersonaVersion(raw: WirePersonaVersionSummary): PersonaVersionSummary {
+  return {
+    versionId: optionalString(raw.version_id) ?? "",
+    core: mapPersonaCore(raw.core),
+    expression: mapPersonaExpression(raw.expression),
+    source: optionalString(raw.source) ?? "",
+    suggestionId: optionalString(raw.suggestion_id) ?? "",
+    note: optionalString(raw.note) ?? "",
+    publishedAt: optionalString(raw.published_at) ?? "",
+  };
+}
+
+function mapPersona(raw: WirePersonaSummary): PersonaSummary {
+  return {
+    draftCore: mapPersonaCore(raw.draft_core),
+    draftExpression: mapPersonaExpression(raw.draft_expression),
+    draftBaseVersionId: optionalString(raw.draft_base_version_id) ?? "",
+    published: raw.published ? mapPersonaVersion(raw.published) : null,
+    versions: (raw.versions ?? []).map(mapPersonaVersion),
+    suggestions: (raw.suggestions ?? []).map((s) => ({
+      suggestionId: optionalString(s.suggestion_id) ?? "",
+      expression: (s.expression ?? {}) as Partial<PersonaExpression>,
+      changedFields: (s.changed_fields ?? []).map(String),
+      quote: optionalString(s.quote) ?? "",
+      sessionId: optionalString(s.session_id) ?? "",
+      runId: optionalString(s.run_id) ?? "",
+      factId: optionalString(s.fact_id) ?? "",
+      status: optionalString(s.status) ?? "",
+      createdAt: optionalString(s.created_at) ?? "",
+    })),
   };
 }
 
@@ -532,6 +649,26 @@ function mapSnapshot(raw: WireRunSnapshot): RunSnapshot {
     runId,
     requestId: requiredString(raw.request_id, "request_id"),
     requestText: typeof raw.request_text === "string" ? raw.request_text : "",
+    animation: raw.animation ? {
+      styleId: raw.animation.style_id,
+      styleName: raw.animation.style_name,
+      durationSeconds: raw.animation.duration_seconds,
+      width: raw.animation.width,
+      height: raw.animation.height,
+      sourcePath: raw.animation.source_path,
+      videoPath: raw.animation.video_path,
+      workspaceRoot: raw.animation.workspace_root,
+      sourceArtifactId: raw.animation.source_artifact_id,
+      videoArtifactId: raw.animation.video_artifact_id,
+    } : undefined,
+    writing: raw.writing ? {
+      basePath: raw.writing.base_path,
+      baseDigest: raw.writing.base_digest,
+      styleSource: raw.writing.style_source,
+      styleText: raw.writing.style_text,
+      workspaceRoot: raw.writing.workspace_root,
+      outputPath: raw.writing.output_path,
+    } : undefined,
     status,
     revision: numberValue(raw.revision ?? 0, "revision"),
     taskId: optionalString(raw.task_id) ?? "",
@@ -783,7 +920,10 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     return mapSchedule(await this.call("create_schedule", {
       ...this.ids(request, "create_schedule"),
       request_text: request.requestText,
-      interval_seconds: request.intervalSeconds,
+      interval_seconds: request.intervalSeconds ?? 0,
+      trigger: (request.trigger ?? null) as Record<string, unknown> | null,
+      retry_max: request.retryMax ?? 0,
+      retry_interval_seconds: request.retryIntervalSeconds ?? 60,
       target_planet: request.targetPlanet ?? "",
       auto_eval: request.autoEval ?? false,
       schedule_id: request.scheduleId ?? "",
@@ -798,8 +938,130 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     return mapSchedule(await this.call("update_schedule", {
       ...this.ids(request, "update_schedule"),
       schedule_id: request.scheduleId,
-      status: request.status,
+      status: request.status ?? "",
+      request_text: request.requestText ?? null,
+      trigger: (request.trigger ?? null) as Record<string, unknown> | null,
+      retry_max: request.retryMax ?? null,
+      retry_interval_seconds: request.retryIntervalSeconds ?? null,
+      target_planet: request.targetPlanet ?? null,
     }));
+  }
+
+  async runScheduleNow(request: { sessionId: string; requestId?: string; scheduleId: string }): Promise<ScheduleFireSummary> {
+    return mapScheduleFire(await this.call("run_schedule_now", {
+      ...this.ids(request, "run_schedule_now"),
+      schedule_id: request.scheduleId,
+    }));
+  }
+
+  async listScheduleFires(request: { sessionId: string; requestId?: string; scheduleId: string; limit?: number }): Promise<ScheduleFireSummary[]> {
+    return (await this.call("list_schedule_fires", {
+      ...this.ids(request, "list_schedule_fires"),
+      schedule_id: request.scheduleId,
+      limit: request.limit ?? 100,
+    })).map(mapScheduleFire);
+  }
+
+  async acknowledgeScheduleFire(request: { sessionId: string; requestId?: string; fireId: string }): Promise<ScheduleFireSummary> {
+    return mapScheduleFire(await this.call("acknowledge_schedule_fire", {
+      ...this.ids(request, "acknowledge_schedule_fire"),
+      fire_id: request.fireId,
+    }));
+  }
+
+  async listPendingItems(request: { sessionId: string; requestId?: string; limit?: number }): Promise<PendingItem[]> {
+    return (await this.call("list_pending_items", {
+      ...this.ids(request, "list_pending_items"),
+      limit: request.limit ?? 100,
+    })).map(mapPendingItem);
+  }
+
+  async getPersona(request: { sessionId: string; requestId?: string }): Promise<PersonaSummary> {
+    return mapPersona(await this.call("get_persona", this.ids(request, "get_persona")));
+  }
+
+  async savePersonaDraft(request: { sessionId: string; requestId?: string; core: PersonaCore; expression: PersonaExpression }): Promise<PersonaSummary> {
+    return mapPersona(await this.call("save_persona_draft", {
+      ...this.ids(request, "save_persona_draft"),
+      core: request.core as unknown as Record<string, unknown>,
+      expression: request.expression as unknown as Record<string, unknown>,
+    }));
+  }
+
+  async publishPersona(request: { sessionId: string; requestId?: string; note?: string; core?: PersonaCore; expression?: PersonaExpression }): Promise<PersonaSummary> {
+    return mapPersona(await this.call("publish_persona", {
+      ...this.ids(request, "publish_persona"), note: request.note ?? "",
+      ...(request.core ? { core: request.core as unknown as Record<string, unknown> } : {}),
+      ...(request.expression ? { expression: request.expression as unknown as Record<string, unknown> } : {}),
+    }));
+  }
+
+  async rollbackPersona(request: { sessionId: string; requestId?: string; versionId: string }): Promise<PersonaSummary> {
+    return mapPersona(await this.call("rollback_persona", {
+      ...this.ids(request, "rollback_persona"), version_id: request.versionId,
+    }));
+  }
+
+  async respondPersonaSuggestion(request: { sessionId: string; requestId?: string; suggestionId: string; accept: boolean }): Promise<PersonaSummary> {
+    return mapPersona(await this.call("respond_persona_suggestion", {
+      ...this.ids(request, "respond_persona_suggestion"),
+      suggestion_id: request.suggestionId, accept: request.accept,
+    }));
+  }
+
+  async trialPersona(request: { sessionId: string; requestId?: string; core: PersonaCore; expression: PersonaExpression; message: string; history?: { role: string; content: string }[] }): Promise<{ reply: string }> {
+    const raw = await this.call("trial_persona", {
+      ...this.ids(request, "trial_persona"),
+      core: request.core as unknown as Record<string, unknown>,
+      expression: request.expression as unknown as Record<string, unknown>,
+      message: request.message,
+      history: (request.history ?? []).map((h) => ({ role: h.role, content: h.content })),
+    });
+    return { reply: optionalString(raw.reply) ?? "" };
+  }
+
+
+  async listModelEntries(request: { sessionId: string; requestId?: string }): Promise<ModelEntry[]> {
+    return (await this.call("list_model_entries", this.ids(request, "list_model_entries"))).map(mapModelEntry);
+  }
+
+  async getAnimationRenderStatus(request: GetSettingsRequest): Promise<{ missing: string[] }> {
+    return this.call("get_animation_render_status", this.ids(request, "get_animation_render_status"));
+  }
+
+  async getVenusStyle(request: GetSettingsRequest): Promise<VenusStyleSummary> {
+    const raw = await this.call("get_venus_style", this.ids(request, "get_venus_style"));
+    return { text: raw.text, updatedAt: raw.updated_at };
+  }
+
+  async saveVenusStyle(request: GetSettingsRequest & { text: string }): Promise<VenusStyleSummary> {
+    const raw = await this.call("save_venus_style", {
+      ...this.ids(request, "save_venus_style"), text: request.text,
+    });
+    return { text: raw.text, updatedAt: raw.updated_at };
+  }
+
+  async upsertModelEntry(request: { sessionId: string; requestId?: string; displayName: string; provider: string; modelId: string; entryId?: string }): Promise<ModelEntry> {
+    return mapModelEntry(await this.call("upsert_model_entry", {
+      ...this.ids(request, "upsert_model_entry"),
+      entry_id: request.entryId ?? "",
+      display_name: request.displayName,
+      provider: request.provider,
+      model_id: request.modelId,
+    }));
+  }
+
+  async setDefaultModel(request: { sessionId: string; requestId?: string; entryId: string }): Promise<ModelEntry> {
+    return mapModelEntry(await this.call("set_default_model", {
+      ...this.ids(request, "set_default_model"), entry_id: request.entryId,
+    }));
+  }
+
+  async deleteModelEntry(request: { sessionId: string; requestId?: string; entryId: string }): Promise<{ ok: boolean }> {
+    await this.call("delete_model_entry", {
+      ...this.ids(request, "delete_model_entry"), entry_id: request.entryId,
+    });
+    return { ok: true };
   }
 
   async listCapabilities(_request: ListCapabilitiesRequest): Promise<CapabilitySummary[]> {
@@ -852,6 +1114,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       content: request.content ?? "",
       base_digest: request.baseDigest ?? "",
       workspace_root: request.workspaceRoot ?? "",
+      create_only: request.createOnly ?? false,
     }));
   }
 
@@ -1104,6 +1367,18 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       context_refs: request.contextRefs ?? [],
       view_ids: request.viewIds ?? [],
       metadata: { ...(request.metadata ?? {}), ...(request.requestDigest ? { desktop_request_digest: request.requestDigest } : {}) },
+      ...(request.userUtterance === false ? { user_utterance: false } : {}),
+      ...(request.animation ? { animation: {
+        style_id: request.animation.styleId,
+        duration_seconds: request.animation.durationSeconds,
+        width: request.animation.width,
+        height: request.animation.height,
+      } } : {}),
+      ...(request.writing ? { writing: {
+        base_path: request.writing.basePath,
+        base_digest: request.writing.baseDigest,
+        workspace_root: request.writing.workspaceRoot,
+      } } : {}),
     };
     return this.project(async () => mapRunHandle(await this.call("start_run", params)));
   }

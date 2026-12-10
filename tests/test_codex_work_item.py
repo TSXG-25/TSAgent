@@ -229,7 +229,7 @@ def test_unverified_exec_never_publishes_a_candidate(tmp_path, project, goal, co
             await confirm(dispatcher, item, goal)
             final = await stopped_run(dispatcher, await start(dispatcher, item, "reject"))
             assert final["status"] == "FAILED_TERMINAL", final
-            assert final["failure_summary"]["code"] == code
+            assert final["failure_summary"]["code"] == code, final["failure_summary"]
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
             assert not git(project, "branch", "--list", "item/*")
             assert not list((tmp_path / "work-item-attempts").iterdir())
@@ -282,3 +282,103 @@ def test_existing_work_item_store_adds_confirmation_fields(tmp_path):
         connection.close()
     with SqliteRuntimeStore.open(path) as store:
         assert store.get_work_item(TENANT, USER, old.task_id) == old
+
+
+def test_verification_reads_attempts_under_a_home_dotdir(tmp_path, project, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    base = home / ".tsagent"
+    base.mkdir(parents=True)
+
+    async def scenario():
+        service, store = service_at(base)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            final = await stopped_run(dispatcher, await start(dispatcher, item, "dotdir"))
+            assert final["status"] == "COMPLETED", final
+            assert "checked v2" in final["output"]["text"]
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project, monkeypatch):
+    from agent.sandbox import _check_seatbelt
+
+    (project / "tests" / "isolation.py").write_text(
+        "import errno, os, socket, sys\n"
+        "assert 'FIXTURE_HOST_TOKEN' not in os.environ, 'host secret reached the verifier'\n"
+        "if '--no-network' in sys.argv:\n"
+        "    probe = socket.socket()\n"
+        "    probe.settimeout(2)\n"
+        "    try:\n"
+        "        probe.connect(('192.0.2.1', 9))\n"
+        "    except OSError as error:\n"
+        "        assert error.errno == errno.EPERM, error\n"
+        "    else:\n"
+        "        raise AssertionError('outbound connection allowed')\n"
+        "print('isolated')\n"
+    )
+    git(project, "add", ".")
+    git(project, "commit", "-qm", "isolation probe")
+    monkeypatch.setenv("FIXTURE_HOST_TOKEN", "host-secret")
+    command = "python tests/isolation.py" + (" --no-network" if _check_seatbelt() else "")
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            response = await rpc(
+                dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
+                goal="produce v2", allowed_paths=("app.txt", "tests"), verification_command=command,
+            )
+            assert response["ok"], response
+            final = await stopped_run(dispatcher, await start(dispatcher, item, "isolation"))
+            assert final["status"] == "COMPLETED", final
+            assert "isolated" in final["output"]["text"]
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("goal", "command", "limit", "code"), [
+    ("wait for cancellation", "python tests/verify.py", "CODEX_TIMEOUT_SECONDS", "CODEX_TIMEOUT"),
+    ("produce v2", "sleep 30", "VERIFICATION_TIMEOUT_SECONDS", "VERIFICATION_TIMEOUT"),
+])
+def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatch, goal, command, limit, code):
+    from agent.service import codex_work_item
+
+    monkeypatch.setattr(codex_work_item, limit, 0.5)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            response = await rpc(
+                dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
+                goal=goal, allowed_paths=("app.txt", "tests"), verification_command=command,
+            )
+            assert response["ok"], response
+            final = await stopped_run(dispatcher, await start(dispatcher, item, "stall"))
+            assert final["status"] == "FAILED_TERMINAL", final
+            assert final["failure_summary"]["code"] == code, final["failure_summary"]
+            assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
+            marker = tmp_path / "codex.pid"
+            if marker.exists():
+                with pytest.raises(ProcessLookupError):
+                    os.kill(int(marker.read_text()), 0)
+            assert git(project, "worktree", "list", "--porcelain").count("worktree ") == 1
+            assert not list((tmp_path / "work-item-attempts").iterdir())
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())

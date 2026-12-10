@@ -148,10 +148,19 @@ def _check_seatbelt() -> bool:
     return _SEATBELT_AVAILABLE
 
 
+# Verification runs unreviewed candidate code: its own root stays readable even
+# under a home dotdir, and only loopback connections are allowed.
+_VERIFICATION_RULES = """(allow file-read* (subpath (param "ROOT")))
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+"""
+
+
 def verification_shell_argv(command: str, root: Path) -> tuple[str, ...]:
     """Run a user-confirmed verification with its actual subprocess exit code."""
     if _check_seatbelt():
-        return ("sandbox-exec", "-p", _seatbelt_profile(), "-D", f"ROOT={root}", "/bin/sh", "-c", command)
+        profile = _seatbelt_profile() + _VERIFICATION_RULES
+        return ("sandbox-exec", "-p", profile, "-D", f"ROOT={root}", "/bin/sh", "-c", command)
     if local_execution_allowed():
         return ("/bin/sh", "-c", command)
     raise OSError("work item verification requires Seatbelt or explicit local execution permission")

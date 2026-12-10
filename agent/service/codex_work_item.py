@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     from agent.runtime_store.view import DurableRuntimeStoreView
 
 
+CODEX_TIMEOUT_SECONDS = 30 * 60
+VERIFICATION_TIMEOUT_SECONDS = 15 * 60
+# Host variables the verifier may inherit; everything else (tokens, cloud
+# credentials) stays out of unreviewed candidate code.
+_VERIFICATION_ENV_KEYS = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")
+
+
 @dataclass(frozen=True)
 class CodexWorkItemAttempt:
     task_id: str
@@ -170,7 +177,14 @@ async def _codex(
                 stderr.cancel()
                 await asyncio.gather(stderr, return_exceptions=True)
 
-        terminal, answer, stderr = await await_interruptibly(collect(), view=cancellation)
+        try:
+            terminal, answer, stderr = await await_interruptibly(
+                collect(), view=cancellation, timeout=CODEX_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as error:
+            raise WorkItemExecutionError(
+                "CODEX_TIMEOUT", f"Codex did not finish within {CODEX_TIMEOUT_SECONDS} seconds",
+            ) from error
         _append_codex_event(view, "exit", {"type": "process.exited", "exit_code": process.returncode})
         if process.returncode != 0 or terminal != "turn.completed":
             detail = stderr.decode(errors="replace").strip()
@@ -251,11 +265,19 @@ async def _verify(
 ) -> tuple[int, str]:
     from agent.sandbox import verification_shell_argv
 
-    env = {**os.environ, **_offline_environment(root, root / ".tsagent" / "runtime.db")}
+    env = {key: os.environ[key] for key in _VERIFICATION_ENV_KEYS if key in os.environ}
+    env.update(_offline_environment(root, root / ".tsagent" / "runtime.db"))
     argv = await asyncio.to_thread(verification_shell_argv, command, root)
     cancellation.raise_if_requested(SafeCancellationBoundary.BEFORE_TOOL, CancellationSafetyClass.BOUNDARY_ONLY)
     async with _process(*argv, cwd=root, env=env) as process:
-        stdout, stderr = await await_interruptibly(process.communicate(), view=cancellation)
+        try:
+            stdout, stderr = await await_interruptibly(
+                process.communicate(), view=cancellation, timeout=VERIFICATION_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as error:
+            raise WorkItemExecutionError(
+                "VERIFICATION_TIMEOUT", f"verification did not finish within {VERIFICATION_TIMEOUT_SECONDS} seconds",
+            ) from error
         assert process.returncode is not None
         return process.returncode, redact_sensitive_text((stdout + stderr).decode(errors="replace"))[-6000:]
 

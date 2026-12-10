@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agent.runtime_store.errors import DurableStoreError, StoreErrorCode
-from agent.runtime_store import WORKER_LEASE_SECONDS
+from agent.runtime_store import SUBTASK_SESSION_MARKER, WORKER_LEASE_SECONDS
 
 from .context_factory import ServiceContextFactory
 from .contracts import (
@@ -36,10 +36,6 @@ from .contracts import (
     WorkItemVerificationSummary,
 )
 from .errors import AgentServiceError, ServiceErrorCode
-
-# Derived delegated-run sessions share this id marker — one canonical
-# convention used at construction and anywhere they must be filtered out.
-SUBTASK_SESSION_MARKER = ":subtask:"
 
 if TYPE_CHECKING:
     from agent.interruption import CancelRunRequest
@@ -1077,10 +1073,6 @@ class AgentService:
         stats = self._store.session_run_stats(request.tenant_id)
         result = []
         for head in heads:
-            if SUBTASK_SESSION_MARKER in head.session_id:
-                # Delegated child runs live under derived sessions — they are
-                # run internals, not user sessions; keep them off pickers.
-                continue
             run_count, latest = stats.get(head.session_id, (0, None))
             result.append(
                 self._session_summary(

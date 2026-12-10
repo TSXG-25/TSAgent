@@ -77,6 +77,9 @@ EVALUATION_VERDICTS = EXECUTION_EVALUATION_VERDICTS + HUMAN_EVALUATION_VERDICTS
 DEFAULT_BUSY_TIMEOUT_MS = 5_000
 DEFAULT_WAL_AUTOCHECKPOINT = 1_000
 WORKER_LEASE_SECONDS = 45
+# Derived delegated-run sessions share this id marker — one canonical
+# convention used at construction and anywhere they must be filtered out.
+SUBTASK_SESSION_MARKER = ":subtask:"
 _MAX_BUSY_TIMEOUT_MS = 60_000
 _MAX_WAL_AUTOCHECKPOINT = 100_000
 
@@ -4618,18 +4621,28 @@ class SqliteRuntimeStore:
         *,
         limit: int = 500,
     ) -> "list[SessionHead]":
+        """User-facing sessions. Delegated child sessions and work item
+        sessions are internals reached through their Task or item."""
         tenant_id = _require_text(tenant_id, "tenant_id")
         with self._lock:
             self._ensure_open()
             rows = self._connection.execute(
                 """
                 SELECT tenant_id, session_id, user_id, store_generation, created_at, workspace_id, planet
-                FROM session_heads
+                FROM session_heads AS session
                 WHERE tenant_id = ?
+                  AND instr(session_id, ?) = 0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM work_items AS item
+                      JOIN task_heads AS task
+                        ON task.tenant_id = item.tenant_id AND task.task_id = item.task_id
+                      WHERE item.tenant_id = session.tenant_id
+                        AND task.session_id = session.session_id
+                  )
                 ORDER BY created_at DESC
                 LIMIT ?
                 """,
-                (tenant_id, int(limit)),
+                (tenant_id, SUBTASK_SESSION_MARKER, int(limit)),
             ).fetchall()
             return [
                 self._session_contract(row)

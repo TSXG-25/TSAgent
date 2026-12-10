@@ -40,7 +40,7 @@ def test_capture_creates_one_task_and_session_per_item(tmp_path):
                 dispatcher, "create_work_item", request_id="second", original_text="另一件事",
             ))["result"]
             assert second["session_id"] != item["session_id"]
-            assert len(store.list_sessions(TENANT)) == 2
+            assert store.connection.execute("SELECT COUNT(*) FROM session_heads").fetchone()[0] == 2
             root = store.get_task_head(TENANT, item["task_id"])
             assert root.session_id == item["session_id"]
             assert root.origin_planet == "sun"
@@ -66,6 +66,25 @@ def test_capture_creates_one_task_and_session_per_item(tmp_path):
             rejected = await rpc(dispatcher, "delete_session", session_id=root.session_id)
             assert rejected["error"]["code"] == "INVALID_REQUEST"
             assert (await rpc(dispatcher, "get_work_item", task_id=root.task_id))["result"]["item"] == modified
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_item_and_delegated_sessions_stay_off_the_session_list(tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.ensure_session(TENANT, "chat", USER, role="owner", planet="sun")
+            item = (await rpc(dispatcher, "create_work_item", original_text="想法"))["result"]
+            store.ensure_session(
+                TENANT, f"chat:subtask:{item['task_id']}", USER, role="owner", planet="mars",
+            )
+            listed = (await rpc(dispatcher, "list_sessions", limit=1))["result"]
+            assert [entry["session_id"] for entry in listed] == ["chat"]
         finally:
             await dispatcher.close()
             store.close()

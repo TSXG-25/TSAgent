@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -224,6 +225,7 @@ class EventType(str, Enum):
     TASK_STARTED = "task_started"
     TASK_COMPLETED = "task_completed"
     ASSISTANT_DELTA = "assistant_delta"
+    CODEX_EVENT = "codex_event"
     ARTIFACT_PUBLISHED = "artifact_published"
     CHECKPOINT_COMMITTED = "checkpoint_committed"
     RESUME_DECIDED = "resume_decided"
@@ -873,6 +875,33 @@ class AdoptWorkItemVersionRequest(WorkItemLookupRequest):
 
 
 @dataclass(frozen=True)
+class ConfirmWorkItemRequest(WorkItemLookupRequest):
+    workspace_id: str
+    goal: str
+    allowed_paths: tuple[str, ...]
+    verification_command: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, "workspace_id", _required_identifier(self.workspace_id, "workspace_id"))
+        _required_identifier(self.goal, "goal")
+        _required_identifier(self.verification_command, "verification_command")
+        if not isinstance(self.allowed_paths, (tuple, list)) or not self.allowed_paths:
+            raise ValueError("allowed_paths requires at least one repository-relative path")
+        paths = tuple(PurePosixPath(_required_identifier(path, "allowed_path")) for path in self.allowed_paths)
+        if any(path.is_absolute() or ".." in path.parts or "\x00" in str(path) for path in paths):
+            raise ValueError("allowed_paths must stay inside the repository")
+        object.__setattr__(self, "allowed_paths", tuple(path.as_posix() for path in paths))
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ConfirmWorkItemRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+            value["workspace_id"], value["goal"], value["allowed_paths"], value["verification_command"],
+        )
+
+
+@dataclass(frozen=True)
 class WorkItemSummary:
     task_id: str
     session_id: str
@@ -882,6 +911,10 @@ class WorkItemSummary:
     adopted_verification_run_id: str | None
     created_at: str
     updated_at: str
+    baseline_commit: str
+    repository_root: str
+    allowed_paths: tuple[str, ...]
+    verification_command: str
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -893,6 +926,10 @@ class WorkItemSummary:
             "adopted_verification_run_id": self.adopted_verification_run_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "baseline_commit": self.baseline_commit,
+            "repository_root": self.repository_root,
+            "allowed_paths": list(self.allowed_paths),
+            "verification_command": self.verification_command,
         }
 
 

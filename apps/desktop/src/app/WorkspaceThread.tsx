@@ -17,6 +17,7 @@ interface ChangeView {
   agent_files?: string[];
   ambiguous_files?: string[];
   user_dirty_preserved?: string[];
+  verification_files?: string[];
   diff?: Record<string, string>;
   diff_truncated?: boolean;
 }
@@ -73,6 +74,9 @@ function RunEvidence({ run }: { run: RunView }) {
                   {fileStatus(path, changes)}
                 </em>
                 <code className="ev-path" title={path}>{path}</code>
+                {changes.verification_files?.includes(path) && (
+                  <em className="ev-tag warn">{t("wsthread.verification-file")}</em>
+                )}
                 {ambiguous && (
                   <em className="ev-tag warn" title={t("wsthread.ambiguous-tip")}>
                     {t("wsthread.ambiguous")}

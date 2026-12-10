@@ -44,7 +44,7 @@ item's session from its root Task.
   enforces the tenant; enforcing session equality breaks session
   switching.
 - Generate a `request_id` for each user action (`requestIdForRun(n)` or
-  `crypto.randomUUID()`). `start_run` and `create_work_item` reuse the
+  `crypto.randomUUID()`). `start_run`, `create_work_item`, and `start_work_item` reuse the
   admitted identity on replay of the same request.
 - The page-load identity session is `session-desktop-<uuid>`, generated
   once per load. "新建任务" calls `create_session`; every later call
@@ -102,7 +102,7 @@ decide_approval  { run_id, approval_id, decision }       — approve / deny
 
 ## Work items (Omni)
 
-All five methods take `tenant_id`, `user_id`, and `request_id`.
+Work item methods take `tenant_id`, `user_id`, and `request_id`.
 
 | Method | Additional params | Result |
 | --- | --- | --- |
@@ -111,15 +111,32 @@ All five methods take `tenant_id`, `user_id`, and `request_id`.
 | `get_work_item` | `task_id` | Item, Runs in its Task tree, and verification records |
 | `update_work_item` | `task_id`, `goal`, `next_step` | Updated item |
 | `adopt_work_item_version` | `task_id`, `verification_run_id` | Item pointing to the chosen passing verification |
+| `confirm_work_item` | `task_id`, `workspace_id`, `goal`, `allowed_paths`, `verification_command` | Item with the approved repository and initial Git baseline |
+| `start_work_item` | `task_id` | Durable Run under a Mars child Task |
 
 The root `task_id` identifies the item. `create_work_item` stores the
 original text, session, and Task in one transaction. Reusing its request ID
 with different text yields `IDEMPOTENCY_CONFLICT`. The item owns its session
-for as long as the item exists.
+for as long as the item exists. `list_sessions` filters work item and delegated
+sessions before its limit. Lookups use `WORK_ITEM_NOT_FOUND` for both missing and
+out-of-scope items.
 
 Each verification belongs to one Run and records the baseline and exact
 candidate Git commit, command, and exit code. Adoption references a passing
 record for the same item. The verifier writes these records internally.
+
+Confirmation binds the registered Git root to the item's session and keeps the
+first committed baseline. A changed goal needs a fresh confirmation to dispatch.
+Use `.` in `allowed_paths` to approve the whole repository. Start snapshots the
+approved scope, command, and adopted commit or initial baseline. Each start has
+its own request ID. Replaying it returns the admitted Run, including after later
+changes to the item.
+
+`read_events` carries Codex reports as `codex_event`, including its actual process
+exit. The terminal Run event carries the candidate and the verifier's exit code,
+workspace diff preview, and verification-related file names. The passing receipt
+and the completion event commit together. `get_run` returns the verification
+output and any terminal failure, and `cancel_run` stops the executing process.
 
 ## Motifs (Pluto)
 

@@ -21,6 +21,8 @@ export const LOCAL_TRANSPORT_METHODS = [
   "get_work_item",
   "update_work_item",
   "adopt_work_item_version",
+  "confirm_work_item",
+  "start_work_item",
   "list_approvals",
   "decide_approval",
   "create_session",
@@ -120,6 +122,8 @@ export interface WireMethods {
   get_work_item: { params: WireWorkItemLookupRequest; result: WireWorkItemDetail };
   update_work_item: { params: WireUpdateWorkItemRequest; result: WireWorkItemSummary };
   adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
+  confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
+  start_work_item: { params: WireWorkItemLookupRequest; result: WireRunHandle };
   list_approvals: { params: WireListApprovalsRequest; result: WireApprovalSummary[] };
   decide_approval: { params: WireDecideApprovalRequest; result: WireApprovalSummary };
   create_session: { params: WireCreateSessionRequest; result: WireSessionSummary };
@@ -350,6 +354,17 @@ export interface WireCloseWindowRequest {
 
 export interface WireClosedResult {
   closed: boolean;
+}
+
+export interface WireConfirmWorkItemRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  workspace_id: string;
+  goal: string;
+  allowed_paths: string[];
+  verification_command: string;
 }
 
 export interface WireCreateMotifRequest {
@@ -1075,7 +1090,7 @@ export interface WireRunEvent {
   workflow_id: string | null;
   stage_id: string | null;
   task_id: string | null;
-  event_type: "run_created" | "run_started" | "run_resumed" | "workflow_activated" | "workflow_started" | "workflow_completed" | "stage_started" | "stage_completed" | "task_started" | "task_completed" | "assistant_delta" | "artifact_published" | "checkpoint_committed" | "resume_decided" | "run_cancelling" | "run_completed" | "run_failed" | "run_blocked" | "run_waiting_user" | "run_cancelled" | "run_timed_out" | string;
+  event_type: "run_created" | "run_started" | "run_resumed" | "workflow_activated" | "workflow_started" | "workflow_completed" | "stage_started" | "stage_completed" | "task_started" | "task_completed" | "assistant_delta" | "codex_event" | "artifact_published" | "checkpoint_committed" | "resume_decided" | "run_cancelling" | "run_completed" | "run_failed" | "run_blocked" | "run_waiting_user" | "run_cancelled" | "run_timed_out" | string;
   timestamp: string;
   payload: Record<string, unknown>;
   run_revision: number;
@@ -1465,6 +1480,10 @@ export interface WireWorkItemSummary {
   adopted_verification_run_id: string | null;
   created_at: string;
   updated_at: string;
+  baseline_commit: string;
+  repository_root: string;
+  allowed_paths: string[];
+  verification_command: string;
 }
 
 export interface WireWorkItemVerificationSummary {

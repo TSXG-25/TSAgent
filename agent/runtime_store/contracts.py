@@ -54,6 +54,10 @@ class WorkItemRecord:
     adopted_verification_run_id: str | None
     created_at: str
     updated_at: str
+    baseline_commit: str
+    repository_root: str
+    allowed_paths: tuple[str, ...]
+    verification_command: str
 
 
 @dataclass(frozen=True)

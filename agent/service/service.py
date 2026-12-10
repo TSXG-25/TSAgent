@@ -13,6 +13,7 @@ from agent.runtime_store import SUBTASK_SESSION_MARKER, WORKER_LEASE_SECONDS
 from .context_factory import ServiceContextFactory
 from .contracts import (
     AdoptWorkItemVersionRequest,
+    ConfirmWorkItemRequest,
     CreateTaskRequest,
     CreateWorkItemRequest,
     EventStreamRequest,
@@ -34,6 +35,7 @@ from .contracts import (
     WorkItemRunSummary,
     WorkItemSummary,
     WorkItemVerificationSummary,
+    _canonical_digest,
 )
 from .errors import AgentServiceError, ServiceErrorCode
 
@@ -42,6 +44,8 @@ if TYPE_CHECKING:
     from agent.llm import LLMConfiguration
     from agent.runtime_store import SqliteRuntimeStore
     from agent.runtime_store.contracts import ScheduledFireRecord
+    from agent.runtime_store.view import DurableRuntimeStoreView
+    from .codex_work_item import CodexWorkItemAttempt
     from .event_repository import EventRepository
     from .execution_launcher import ExecutionLauncher
 
@@ -167,6 +171,7 @@ class AgentService:
     ) -> AgentServiceError:
         code_map = {
             StoreErrorCode.RUN_NOT_FOUND: ServiceErrorCode.RUN_NOT_FOUND,
+            StoreErrorCode.WORK_ITEM_NOT_FOUND: ServiceErrorCode.WORK_ITEM_NOT_FOUND,
             StoreErrorCode.IDENTITY_MISMATCH: (
                 ServiceErrorCode.RUN_NOT_FOUND if lookup else ServiceErrorCode.IDENTITY_MISMATCH
             ),
@@ -222,6 +227,12 @@ class AgentService:
             if view is None:
                 return await operation
             task = asyncio.create_task(operation)
+        return await self._await_worker_lease(view, task)
+
+    @staticmethod
+    async def _await_worker_lease(view: DurableRuntimeStoreView, task: asyncio.Task[Any]) -> Any:
+        import asyncio
+
         heartbeat_seconds = WORKER_LEASE_SECONDS / 3
         try:
             while not task.done():
@@ -873,6 +884,136 @@ class AgentService:
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
         return WorkItemSummary(**asdict(item))
+
+    async def confirm_work_item(self, request: ConfirmWorkItemRequest) -> WorkItemSummary:
+        from .codex_work_item import WorkItemExecutionError, inspect_repository
+
+        self._ensure_open()
+        try:
+            self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
+            registered_path = self._store.workspace_path(request.tenant_id, request.workspace_id)
+            if not registered_path:
+                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "choose a registered workspace")
+            root, commit = await inspect_repository(registered_path)
+            item = self._store.confirm_work_item(
+                request.tenant_id, request.user_id, request.task_id,
+                workspace_id=request.workspace_id, registered_path=registered_path,
+                repository_root=root, baseline_commit=commit, goal=request.goal,
+                allowed_paths=request.allowed_paths, verification_command=request.verification_command,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        except (OSError, WorkItemExecutionError) as error:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
+        return WorkItemSummary(**asdict(item))
+
+    async def start_work_item(self, request: WorkItemLookupRequest) -> RunHandle:
+        import asyncio
+        import uuid
+
+        from .codex_work_item import CodexWorkItemAttempt
+        from .run_projector import encode_request_reference
+
+        self._ensure_open()
+        digest = _canonical_digest({
+            "operation": "start_work_item", "tenant_id": request.tenant_id,
+            "user_id": request.user_id, "task_id": request.task_id,
+        })
+        async with self._operation_lock:
+            attempt = None
+            execution_task_id = external_reference = ""
+            try:
+                item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
+                admitted = self._store.find_idempotency(request.tenant_id, request.request_id)
+                if admitted is not None:
+                    run_id = admitted.run_id
+                else:
+                    bound = self._store.session_workspace_path(request.tenant_id, item.session_id)
+                    if not item.verification_command or not bound or str(Path(bound).expanduser().resolve()) != item.repository_root:
+                        raise AgentServiceError(
+                            ServiceErrorCode.INVALID_REQUEST, "confirm the work item repository, scope and verification first",
+                        )
+                    base_commit = item.baseline_commit
+                    if item.adopted_verification_run_id is not None:
+                        base_commit = self._store.get_work_item_verification(
+                            request.tenant_id, item.task_id, item.adopted_verification_run_id,
+                        ).candidate_commit
+                    run_id = f"run-{uuid.uuid4().hex}"
+                    execution_task_id = f"task-{run_id.removeprefix('run-')}"
+                    worktree = Path(self._store.path).resolve().parent / "work-item-attempts" / run_id
+                    attempt = CodexWorkItemAttempt(
+                        task_id=item.task_id, original_text=item.original_text, goal=item.goal,
+                        repository_root=item.repository_root, base_commit=base_commit,
+                        allowed_paths=item.allowed_paths, verification_command=item.verification_command,
+                        worktree_path=str(worktree),
+                    )
+                    recorded = StartRunRequest(
+                        tenant_id=request.tenant_id, user_id=request.user_id, session_id=item.session_id,
+                        request_id=request.request_id, request_text=item.goal, task_id=execution_task_id,
+                        workspace_root=str(worktree), metadata={"work_item_attempt": asdict(attempt)},
+                    )
+                    external_reference = encode_request_reference(
+                        recorded, run_id=run_id, workspace_root=str(worktree),
+                    )
+                reservation = self._store.reserve_service_start(
+                    request.tenant_id, item.session_id, requested_run_id=run_id, task_id=execution_task_id,
+                    request_id=request.request_id, request_digest=digest, writer_id=self._contexts.writer_id,
+                    external_reference=external_reference,
+                    work_item=(request.user_id, item) if attempt is not None else None,
+                )
+            except DurableStoreError as error:
+                raise self._store_error(error, request_id=request.request_id) from error
+
+            if reservation.created:
+                assert attempt is not None
+                task = asyncio.create_task(
+                    self._run_work_item(request, item.session_id, run_id, attempt),
+                    name=f"tsagent-codex:{run_id}",
+                )
+                self._runs[run_id] = _ManagedRun(None, task)
+            return self._handle(reservation.head, request.request_id)
+
+    async def _run_work_item(
+        self, request: WorkItemLookupRequest, session_id: str, run_id: str, attempt: CodexWorkItemAttempt,
+    ) -> None:
+        import asyncio
+
+        from agent.execution_errors import stable_error_message
+        from agent.runtime_store.view import DurableRuntimeStoreView
+
+        from .codex_work_item import execute_work_item
+
+        try:
+            view = DurableRuntimeStoreView(
+                self._store, tenant_id=request.tenant_id, session_id=session_id, run_id=run_id,
+                request_id=request.request_id, writer_id=self._contexts.writer_id, ensure_run=False,
+                worker_lease=True,
+            )
+        except DurableStoreError as error:
+            self._task_errors[run_id] = self._store_error(error, run_id=run_id, request_id=request.request_id)
+            self._persist_start_failure(
+                tenant_id=request.tenant_id, session_id=session_id, run_id=run_id,
+                request_id=request.request_id, context=None, error=error,
+            )
+            self._runs.pop(run_id, None)
+            return
+        try:
+            await self._await_worker_lease(view, asyncio.create_task(execute_work_item(view, attempt)))
+        except Exception as error:
+            self._task_errors[run_id] = self._runtime_error(error, run_id=run_id)
+            head = view.head()
+            if head.run_status in {"CREATED", "RUNNING"}:
+                view.transition_run_with_event(
+                    run_status="FAILED_TERMINAL", expected_status=head.run_status,
+                    event_id=f"run-failed:{run_id}", event_type="run_failed", timestamp=self._timestamp(),
+                    payload={
+                        "failure_code": "RUNTIME_EXCEPTION", "failure_class": "execution",
+                        "failure_detail": stable_error_message(error, fallback="work item execution failed")[:4000],
+                    },
+                )
+        finally:
+            self._runs.pop(run_id, None)
+            view.close()
 
     async def create_session(self, request: Any) -> Any:
         self._ensure_open()

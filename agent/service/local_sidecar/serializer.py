@@ -20,6 +20,7 @@ _SAFE_ERROR_MESSAGES = {
     "INVALID_REQUEST": "request is invalid",
     "IDENTITY_MISMATCH": "request identity is not valid for this scope",
     "RUN_NOT_FOUND": "run was not found",
+    "WORK_ITEM_NOT_FOUND": "work item was not found",
     "RUN_ALREADY_ACTIVE": "run is already active",
     "RUN_ALREADY_CANCELLING": "run is already cancelling",
     "ALREADY_CANCELLED": "run is already cancelled",

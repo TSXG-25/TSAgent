@@ -21,6 +21,7 @@ from .contracts import (
     FinalizationBundle,
     FinalizationResult,
     PreparedOperation,
+    WorkItemVerificationRecord,
 )
 from .errors import DurableStoreError, StoreErrorCode
 from .sqlite import SqliteRuntimeStore
@@ -237,6 +238,7 @@ class DurableRuntimeStoreView:
         expected_status: str | None = None,
         run_output: dict[str, Any] | None = None,
         artifacts: tuple[ArtifactCommitFact, ...] | None = None,
+        work_item_verification: tuple[str, WorkItemVerificationRecord] | None = None,
     ):
         """Atomically publish a Service-visible Run state and event."""
 
@@ -257,6 +259,7 @@ class DurableRuntimeStoreView:
             expected_store_generation=self.store_generation,
             run_output=run_output,
             artifacts=artifacts,
+            work_item_verification=work_item_verification,
         )
 
     def session_summary(self) -> dict[str, str] | None:

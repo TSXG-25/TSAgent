@@ -148,6 +148,15 @@ def _check_seatbelt() -> bool:
     return _SEATBELT_AVAILABLE
 
 
+def verification_shell_argv(command: str, root: Path) -> tuple[str, ...]:
+    """Run a user-confirmed verification with its actual subprocess exit code."""
+    if _check_seatbelt():
+        return ("sandbox-exec", "-p", _seatbelt_profile(), "-D", f"ROOT={root}", "/bin/sh", "-c", command)
+    if local_execution_allowed():
+        return ("/bin/sh", "-c", command)
+    raise OSError("work item verification requires Seatbelt or explicit local execution permission")
+
+
 def _run_seatbelt(
     cmd: str,
     timeout: int,

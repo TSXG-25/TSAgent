@@ -57,11 +57,11 @@ def test_capture_creates_one_task_and_session_per_item(tmp_path):
             for scope in ({"user_id": "another-user"}, {"tenant_id": "another-tenant"}):
                 assert (await rpc(dispatcher, "list_work_items", **scope))["result"] == []
                 error = await rpc(dispatcher, "get_work_item", task_id=root.task_id, **scope)
-                assert error["error"]["code"] == "INVALID_REQUEST"
+                assert error["error"]["code"] == "WORK_ITEM_NOT_FOUND"
                 error = await rpc(
                     dispatcher, "update_work_item", task_id=root.task_id, goal="改掉", next_step="", **scope,
                 )
-                assert error["error"]["code"] == "INVALID_REQUEST"
+                assert error["error"]["code"] == "WORK_ITEM_NOT_FOUND"
             assert (await rpc(dispatcher, "list_work_items"))["result"] == [modified, second]
             rejected = await rpc(dispatcher, "delete_session", session_id=root.session_id)
             assert rejected["error"]["code"] == "INVALID_REQUEST"
@@ -156,7 +156,13 @@ def test_adoption_keeps_the_exact_passing_receipt_after_restart(tmp_path):
                 dispatcher, "adopt_work_item_version", task_id=task_id,
                 verification_run_id="v2", user_id="another-user",
             )
-            assert unauthorized["error"]["code"] == "INVALID_REQUEST"
+            assert unauthorized["error"]["code"] == "WORK_ITEM_NOT_FOUND"
+            with pytest.raises(DurableStoreError) as duplicate:
+                store.record_work_item_verification(
+                    TENANT, task_id, "v2", base_commit="1" * 40, candidate_commit="9" * 40,
+                    command="pytest -q", exit_code=0,
+                )
+            assert duplicate.value.code is StoreErrorCode.INVALID_ARGUMENT
             with pytest.raises(DurableStoreError) as mismatch:
                 store.record_work_item_verification(
                     TENANT, task_id, "other", base_commit="4" * 40, candidate_commit="5" * 40,

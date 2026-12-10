@@ -1,6 +1,6 @@
 # 霄的事项工作方案
 
-已确认实施 · 2026-12-10。清理批已提交（`f86602603`），事项存储和 Service 接口已通过定向离线验收。下一批接 Codex 执行和独立核验。
+第一轮实施中。清理批和事项存储已提交，事项专属会话已从普通会话列表隐藏（`b1e23b755`）。Codex 执行与独立核验已接入 Service，下一批接 Omni 事项界面。
 
 ## 你会怎么用
 
@@ -45,7 +45,7 @@
 | --- | --- |
 | a · 已提交 | 合并过时文档的有效记录，更新引用，删除已废弃的会话互斥错误分支。 |
 | b · 已实施 | 支持记下和读取事项、修改目标和下一步、采用已通过的版本。离线回归验证创建回滚、用户归属和重启后的采用记录。 [Service 接口](../contracts/service-wire.md#work-items-omni) |
-| c | 通过 `codex exec --json` 执行、管理临时代码副本、独立核验候选提交。用脚本化的 Codex 事件和真实临时 worktree 测通成功与失败。 |
+| c · 已实施 | 确认项目和范围时保存基线，通过 `codex exec --json` 执行，在干净的候选提交副本独立核验。离线测试用真实 Git worktree 和脚本化的 Codex 回执覆盖通过、失败、取消和重启后续做。 [执行回归](../../tests/test_codex_work_item.py) |
 | d | Omni 加事项卡、详情和续做入口。沿用 `PendingPanel` 显示「等你确认范围」和「等你看结果」。详情展示原始目标、各次尝试、当前采用版本和下一步，成果链接直接落到对应工作台。 |
 | e | 用已提交的 d 批版本派发首单，走完复现、修复、核验、采用和续做。 |
 
@@ -58,7 +58,7 @@
 ### 事项与版本怎么存
 
 - `work_items` 按租户和用户读写，与根 `task_id` 一对一。创建事项时会话、根 Task 和事项记录一次写入。事项可先保存原话，再选项目和确认目标。跨台委派沿用子 Task 和 Handoff。
-- 绑定仓库时记下基线提交。每次派发记录当次起点、工作目录和确认的核验命令，执行期间沿用这份记录。第一次从初始基线执行，已有采用版本时从该提交执行。
+- c 批的 `confirm_work_item` 在同一事务绑定事项会话的工作区并保存初始基线。再次确认同一仓库可以改范围和核验命令，基线仍指向第一次确认的提交。派发快照记录工作目录和命令，已有采用版本时从对应核验记录的提交开始。
 - 事项会话保存上下文和默认目录，同时接纳的 Run 各用自己的 worktree。宿主用固定 Git 身份在事项分支保存候选提交，提交信息带事项 ID 和 Run ID。Mars 核验固定下来的候选提交，将 Run、提交号和核验结果写入同一条记录。事项采用时直接引用该提交的通过记录，Omni 从这条记录回看改动和测试，下一次执行从其中的提交开始。 [并行回归](../../tests/test_v23c_service_e2e.py)
 - `SunWorkspace` 承载 Omni 事项入口。`LocalAgentServiceClient` 调用 Service 的事项读写和派发接口。`create_task`、`get_task`、`list_runs_for_task` 和 `delegate_run` 提供现有任务树和执行历史。Service 据事项 ID 读取持久身份与采用版本，Omni 和 Mars 回看同一批执行证据。
 
@@ -71,7 +71,7 @@ c 批实现一个 Codex 执行器。Worktree 确定代码起点和改动目录�
 派发前确认可改范围、工作目录和验收命令。c 批由 Mars 在本次 worktree 启动 `codex exec`，通过标准输入传任务，通过 JSONL 收执行记录。已核对本机 `codex-cli 0.146.0` 支持所用参数。将来遇到需要接续 Codex 对话上下文的场景时，再评估 `app-server`。 [Codex 非交互模式](https://learn.chatgpt.com/docs/non-interactive-mode)
 
 ```sh
-codex --ask-for-approval never exec --json --sandbox workspace-write \
+codex --ask-for-approval never exec --json --ignore-user-config --sandbox workspace-write \
   --cd "$attempt_dir" -
 ```
 
@@ -82,9 +82,11 @@ codex --ask-for-approval never exec --json --sandbox workspace-write \
 | 核验通过或失败 | Mars 读取实际 diff，独立执行已确认的命令。新增、删除、修改的文件和验收相关改动都可见。独立核验通过后 Run 才进入完成状态。 |
 | 已采用 | 用户所选候选 Git 提交对应的通过核验记录。 |
 
-开发 TSAgent 自身时，宿主运行固定版本。修改和核验在尝试副本中进行，部署通过单独动作更新运行版本。Python 尝试可用主仓库 `.venv`，前端尝试按锁文件执行 `npm ci` 并共享 npm 缓存。候选提交和证据落盘后删除临时 worktree，保留能取回提交的引用。
+Codex 的工具写入范围是编辑 worktree 和这次尝试的临时目录，工具的网络访问关闭。由宿主按已确认路径检查实际改动，再以固定 Git 身份保存候选。Mars 另开干净的 worktree，从这个提交跑核验。核验记录、测试输出和 Run 终态在 SQLite 同一事务发布。候选保存在 `item/<task_id>/<run_id>`，临时目录在结束时清理。 [Codex 沙箱配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Git worktree](https://git-scm.com/docs/git-worktree)
 
-核验拉起 sidecar 时显式使用临时数据库和工作区。可沿用桌面 LC16 的 `--database`，Python 门面使用 `database_path`。首单使用仓库离线测试配置，全量沿用 CI 分组。 [Sidecar 参数](../../agent/service/local_sidecar/lifecycle.py) · [LC16 启动](../../apps/desktop/tests/localAgentServiceClient.test.ts) · [Python 门面](../../agent/api.py)
+开发 TSAgent 自身时，宿主运行固定版本，部署通过单独动作更新运行版本。Python 测试用宿主的虚拟环境，从候选副本导入源码。前端依赖按确认的范围准备，可按锁文件安装并共享 npm 缓存。
+
+Codex 工具和 Mars 核验分别拿到当前副本的工作区、临时数据库和离线模型配置。Codex 登录凭据由 CLI 自己读取。macOS 核验使用现有 Seatbelt 配置，离线 CI 使用明确允许的本地执行。首单使用仓库离线测试配置，全量沿用 CI 分组。 [Sidecar 参数](../../agent/service/local_sidecar/lifecycle.py) · [Python 门面](../../agent/api.py)
 
 ```sh
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= \
@@ -92,7 +94,7 @@ OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= \
   python -m pytest -q tests/test_task_entity.py
 ```
 
-脚本化回归验证回执、退出、测试失败和候选保存。首单验证链路，真实试用再选一项涉及多个文件的改动看核验结果。实际 Codex 派发、Mini 重连和手机录入各自在对应轮次记录试用结果。
+离线回归覆盖初始基线后主分支继续变化、用户本地未提交内容、采用 v2 后 v3 核验失败、重启后从 v2 派发 v4。另有越出确认路径、CLI 缺终态回执、取消和旧数据库升级用例。实际 Codex 派发、Mini 重连和手机录入各自在对应轮次记录试用结果。 [执行回归](../../tests/test_codex_work_item.py)
 
 ### 后续轮次的实现约束
 

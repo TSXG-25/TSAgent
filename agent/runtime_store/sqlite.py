@@ -479,6 +479,10 @@ class SqliteRuntimeStore:
                     adopted_verification_run_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
+                    baseline_commit TEXT NOT NULL DEFAULT '',
+                    repository_root TEXT NOT NULL DEFAULT '',
+                    allowed_paths_json TEXT NOT NULL DEFAULT '[]',
+                    verification_command TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (tenant_id, task_id),
                     UNIQUE (tenant_id, user_id, request_id),
                     FOREIGN KEY (tenant_id, task_id)
@@ -1075,6 +1079,15 @@ class SqliteRuntimeStore:
                 connection.execute(
                     "ALTER TABLE session_heads ADD COLUMN planet TEXT NOT NULL DEFAULT ''"
                 )
+            item_columns = {row["name"] for row in connection.execute("PRAGMA table_info(work_items)")}
+            for name, default in (
+                ("baseline_commit", "''"),
+                ("repository_root", "''"),
+                ("allowed_paths_json", "'[]'"),
+                ("verification_command", "''"),
+            ):
+                if name not in item_columns:
+                    connection.execute(f"ALTER TABLE work_items ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
             now = _now()
             if row is None:
                 generation = expected_store_generation or uuid.uuid4().hex
@@ -1334,6 +1347,7 @@ class SqliteRuntimeStore:
         task_id: str = "",
         expected_store_generation: str | None = None,
         schedule_fire: ScheduledFireRecord | None = None,
+        work_item: tuple[str, WorkItemRecord] | None = None,
     ) -> ServiceStartReservation:
         """Atomically reserve a public ``start_run`` request.
 
@@ -1423,6 +1437,17 @@ class SqliteRuntimeStore:
                 tenant_id,
                 session_id,
             )
+
+            if work_item is not None:
+                user_id, approved = work_item
+                if self._read_work_item(connection, tenant_id, user_id, approved.task_id) != approved:
+                    raise DurableStoreError(
+                        StoreErrorCode.INVALID_ARGUMENT, "work item changed before dispatch",
+                    )
+                self._insert_task_head_tx(
+                    connection, tenant_id, session_id, task_id,
+                    parent_task_id=approved.task_id, origin_planet="mars",
+                )
 
             now = _now()
             connection.execute(
@@ -1907,10 +1932,48 @@ class SqliteRuntimeStore:
         with self._write_transaction() as connection:
             connection.execute(
                 """
-                UPDATE work_items SET goal = ?, next_step = ?, updated_at = ?
+                UPDATE work_items SET
+                    verification_command = CASE WHEN goal = ? THEN verification_command ELSE '' END,
+                    goal = ?, next_step = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
-                (goal, next_step, _now(), tenant_id, user_id, task_id),
+                (goal, goal, next_step, _now(), tenant_id, user_id, task_id),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def confirm_work_item(
+        self,
+        tenant_id: str,
+        user_id: str,
+        task_id: str,
+        *,
+        workspace_id: str,
+        registered_path: str,
+        repository_root: str,
+        baseline_commit: str,
+        goal: str,
+        allowed_paths: tuple[str, ...],
+        verification_command: str,
+    ) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            workspace = connection.execute(
+                "SELECT path FROM workspace_registry WHERE tenant_id = ? AND workspace_id = ?",
+                (tenant_id, workspace_id),
+            ).fetchone()
+            if workspace is None or workspace["path"] != registered_path:
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "workspace changed during confirmation")
+            if item.repository_root and item.repository_root != repository_root:
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "work item already belongs to a repository")
+            self._assign_session_workspace_tx(connection, tenant_id, item.session_id, workspace_id)
+            connection.execute(
+                """
+                UPDATE work_items SET repository_root = ?, baseline_commit = ?, goal = ?,
+                    allowed_paths_json = ?, verification_command = ?, updated_at = ?
+                WHERE tenant_id = ? AND user_id = ? AND task_id = ?
+                """,
+                (repository_root, item.baseline_commit or baseline_commit, goal,
+                 _canonical_json(allowed_paths), verification_command, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
@@ -1950,25 +2013,51 @@ class SqliteRuntimeStore:
         )
         with self._write_transaction() as connection:
             head = self._fetch_head_tx(connection, tenant_id, run_id)
-            member = connection.execute(
-                _WORK_ITEM_TASKS + " SELECT 1 FROM item_tasks WHERE task_id = :run_task_id",
-                {"tenant_id": tenant_id, "task_id": task_id, "run_task_id": head["task_id"]},
-            ).fetchone()
-            if member is None:
-                raise DurableStoreError(
-                    StoreErrorCode.IDENTITY_MISMATCH, "Run belongs to a different work item",
-                )
-            connection.execute(
-                """
-                INSERT INTO work_item_verifications
-                    (tenant_id, task_id, run_id, base_commit, candidate_commit,
-                     command, exit_code, checked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (tenant_id, task_id, run_id, receipt.base_commit, receipt.candidate_commit,
-                 receipt.command, receipt.exit_code, receipt.checked_at),
-            )
+            self._insert_work_item_verification_tx(connection, tenant_id, task_id, head, receipt)
         return receipt
+
+    @staticmethod
+    def _insert_work_item_verification_tx(
+        connection: sqlite3.Connection,
+        tenant_id: str,
+        task_id: str,
+        head: sqlite3.Row,
+        receipt: WorkItemVerificationRecord,
+    ) -> None:
+        member = connection.execute(
+            _WORK_ITEM_TASKS + " SELECT 1 FROM item_tasks WHERE task_id = :run_task_id",
+            {"tenant_id": tenant_id, "task_id": task_id, "run_task_id": head["task_id"]},
+        ).fetchone()
+        if member is None or receipt.run_id != head["run_id"]:
+            raise DurableStoreError(
+                StoreErrorCode.IDENTITY_MISMATCH, "verification is for a different work item Run",
+            )
+        connection.execute(
+            """
+            INSERT INTO work_item_verifications
+                (tenant_id, task_id, run_id, base_commit, candidate_commit,
+                 command, exit_code, checked_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (tenant_id, task_id, receipt.run_id, receipt.base_commit, receipt.candidate_commit,
+             receipt.command, receipt.exit_code, receipt.checked_at),
+        )
+
+    def get_work_item_verification(
+        self, tenant_id: str, task_id: str, run_id: str
+    ) -> WorkItemVerificationRecord:
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """
+                SELECT run_id, base_commit, candidate_commit, command, exit_code, checked_at
+                FROM work_item_verifications WHERE tenant_id = ? AND task_id = ? AND run_id = ?
+                """,
+                (tenant_id, task_id, run_id),
+            ).fetchone()
+            if row is None:
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "work item verification not found")
+            return WorkItemVerificationRecord(**dict(row))
 
     def list_work_item_verifications(
         self, tenant_id: str, task_id: str
@@ -2021,7 +2110,7 @@ class SqliteRuntimeStore:
             (tenant_id, user_id, task_id),
         ).fetchone()
         if row is None:
-            raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "work item not found")
+            raise DurableStoreError(StoreErrorCode.WORK_ITEM_NOT_FOUND, "work item not found")
         return self._work_item_contract(row)
 
     @staticmethod
@@ -2035,6 +2124,10 @@ class SqliteRuntimeStore:
             adopted_verification_run_id=row["adopted_verification_run_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            baseline_commit=row["baseline_commit"],
+            repository_root=row["repository_root"],
+            allowed_paths=tuple(json.loads(row["allowed_paths_json"])),
+            verification_command=row["verification_command"],
         )
 
     def list_task_heads(
@@ -3898,10 +3991,25 @@ class SqliteRuntimeStore:
         tenant_id = _require_text(tenant_id, "tenant_id")
         session_id = _require_text(session_id, "session_id")
         with self._write_transaction() as connection:
-            connection.execute(
-                "UPDATE session_heads SET workspace_id = ? WHERE tenant_id = ? AND session_id = ?",
-                (str(workspace_id), tenant_id, session_id),
-            )
+            self._assign_session_workspace_tx(connection, tenant_id, session_id, str(workspace_id))
+
+    @staticmethod
+    def _assign_session_workspace_tx(
+        connection: sqlite3.Connection, tenant_id: str, session_id: str, workspace_id: str,
+    ) -> None:
+        connection.execute(
+            "UPDATE session_heads SET workspace_id = ? WHERE tenant_id = ? AND session_id = ?",
+            (workspace_id, tenant_id, session_id),
+        )
+
+    def workspace_path(self, tenant_id: str, workspace_id: str) -> str:
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT path FROM workspace_registry WHERE tenant_id = ? AND workspace_id = ?",
+                (tenant_id, workspace_id),
+            ).fetchone()
+            return str(row["path"]) if row is not None else ""
 
     def session_workspace_path(self, tenant_id: str, session_id: str) -> str:
         tenant_id = _require_text(tenant_id, "tenant_id")
@@ -8388,6 +8496,7 @@ class SqliteRuntimeStore:
         expected_store_generation: str | None = None,
         run_output: Mapping[str, Any] | None = None,
         artifacts: Sequence[ArtifactCommitFact] | None = None,
+        work_item_verification: tuple[str, WorkItemVerificationRecord] | None = None,
     ) -> RunHead:
         """Commit a Run status change and its state event atomically."""
 
@@ -8497,6 +8606,14 @@ class SqliteRuntimeStore:
                     StoreErrorCode.REVISION_CONFLICT,
                     "Run status changed before the requested transition",
                 )
+            if work_item_verification is not None:
+                task_id, receipt = work_item_verification
+                verified_status = "COMPLETED" if receipt.exit_code == 0 else "FAILED_TERMINAL"
+                if run_status != verified_status:
+                    raise DurableStoreError(
+                        StoreErrorCode.INVALID_ARGUMENT, "work item verification and Run outcome differ",
+                    )
+                self._insert_work_item_verification_tx(connection, tenant_id, task_id, row, receipt)
             if run_output is not None:
                 self._insert_run_output_tx(
                     connection,

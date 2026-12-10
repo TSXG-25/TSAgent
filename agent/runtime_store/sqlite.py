@@ -49,6 +49,8 @@ from .contracts import (
     RunReadSnapshot,
     RunOutputRecord,
     TaskHead,
+    WorkItemRecord,
+    WorkItemVerificationRecord,
 )
 from .errors import DurableStoreError, StoreErrorCode
 
@@ -77,6 +79,23 @@ DEFAULT_WAL_AUTOCHECKPOINT = 1_000
 WORKER_LEASE_SECONDS = 45
 _MAX_BUSY_TIMEOUT_MS = 60_000
 _MAX_WAL_AUTOCHECKPOINT = 100_000
+
+_WORK_ITEM_ROWS = """
+    SELECT item.*, task.session_id
+    FROM work_items AS item
+    JOIN task_heads AS task
+      ON task.tenant_id = item.tenant_id AND task.task_id = item.task_id
+"""
+
+_WORK_ITEM_TASKS = """
+    WITH RECURSIVE item_tasks(task_id) AS (
+        SELECT task_id FROM work_items WHERE tenant_id = :tenant_id AND task_id = :task_id
+        UNION ALL
+        SELECT child.task_id FROM task_heads AS child
+        JOIN item_tasks AS parent ON child.parent_task_id = parent.task_id
+        WHERE child.tenant_id = :tenant_id
+    )
+"""
 
 
 def _now() -> str:
@@ -444,6 +463,41 @@ class SqliteRuntimeStore:
                     run_status TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (tenant_id, run_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS work_items (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    original_text TEXT NOT NULL,
+                    goal TEXT NOT NULL DEFAULT '',
+                    next_step TEXT NOT NULL DEFAULT '',
+                    adopted_verification_run_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, task_id),
+                    UNIQUE (tenant_id, user_id, request_id),
+                    FOREIGN KEY (tenant_id, task_id)
+                        REFERENCES task_heads (tenant_id, task_id),
+                    FOREIGN KEY (tenant_id, task_id, adopted_verification_run_id)
+                        REFERENCES work_item_verifications (tenant_id, task_id, run_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS work_item_verifications (
+                    tenant_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    base_commit TEXT NOT NULL,
+                    candidate_commit TEXT NOT NULL,
+                    command TEXT NOT NULL,
+                    exit_code INTEGER NOT NULL,
+                    checked_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, task_id, run_id),
+                    FOREIGN KEY (tenant_id, task_id)
+                        REFERENCES work_items (tenant_id, task_id),
+                    FOREIGN KEY (tenant_id, run_id)
+                        REFERENCES run_heads (tenant_id, run_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS session_summaries (
@@ -1723,34 +1777,45 @@ class SqliteRuntimeStore:
             ).fetchone()
             if existing is not None:
                 return self._task_contract(existing)
-            connection.execute(
-                """
-                INSERT INTO task_heads
-                    (tenant_id, session_id, task_id, parent_task_id,
-                     origin_planet, owner_profile_id, store_generation, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    tenant_id,
-                    session_id,
-                    task_id,
-                    str(parent_task_id),
-                    str(origin_planet),
-                    str(owner_profile_id),
-                    self.store_generation,
-                    _now(),
-                ),
-            )
-            return TaskHead(
-                tenant_id=tenant_id,
-                session_id=session_id,
-                task_id=task_id,
+            return self._insert_task_head_tx(
+                connection, tenant_id, session_id, task_id,
                 parent_task_id=str(parent_task_id),
                 origin_planet=str(origin_planet),
                 owner_profile_id=str(owner_profile_id),
-                store_generation=self.store_generation,
-                created_at=_now(),
             )
+
+    def _insert_task_head_tx(
+        self,
+        connection: sqlite3.Connection,
+        tenant_id: str,
+        session_id: str,
+        task_id: str,
+        *,
+        parent_task_id: str = "",
+        origin_planet: str = "",
+        owner_profile_id: str = "",
+    ) -> TaskHead:
+        created_at = _now()
+        connection.execute(
+            """
+            INSERT INTO task_heads
+                (tenant_id, session_id, task_id, parent_task_id, origin_planet,
+                 owner_profile_id, store_generation, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (tenant_id, session_id, task_id, parent_task_id, origin_planet,
+             owner_profile_id, self.store_generation, created_at),
+        )
+        return TaskHead(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            task_id=task_id,
+            parent_task_id=parent_task_id,
+            origin_planet=origin_planet,
+            owner_profile_id=owner_profile_id,
+            store_generation=self.store_generation,
+            created_at=created_at,
+        )
 
     def get_task_head(
         self,
@@ -1779,6 +1844,195 @@ class SqliteRuntimeStore:
             if str(row["store_generation"]) != self.store_generation:
                 return None
             return self._task_contract(row)
+
+    def create_work_item(
+        self, tenant_id: str, user_id: str, request_id: str, original_text: str
+    ) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            existing = connection.execute(
+                _WORK_ITEM_ROWS + " WHERE item.tenant_id = ? AND item.user_id = ?"
+                " AND item.request_id = ?",
+                (tenant_id, user_id, request_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["original_text"] != original_text:
+                    raise DurableStoreError(
+                        StoreErrorCode.IDEMPOTENCY_CONFLICT,
+                        "work item request was already used with different text",
+                    )
+                return self._work_item_contract(existing)
+
+            suffix = uuid.uuid4().hex
+            session_id, task_id = f"item-{suffix}", f"task-{suffix}"
+            self._insert_session_tx(
+                connection, tenant_id, session_id, user_id, role="owner", planet="sun",
+            )
+            self._insert_task_head_tx(
+                connection, tenant_id, session_id, task_id, origin_planet="sun",
+            )
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO work_items
+                    (tenant_id, user_id, task_id, request_id, original_text, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (tenant_id, user_id, task_id, request_id, original_text, now, now),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def list_work_items(
+        self, tenant_id: str, user_id: str, *, limit: int = 100
+    ) -> list[WorkItemRecord]:
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                _WORK_ITEM_ROWS + " WHERE item.tenant_id = ? AND item.user_id = ?"
+                " ORDER BY item.updated_at DESC, item.task_id LIMIT ?",
+                (tenant_id, user_id, limit),
+            ).fetchall()
+            return [self._work_item_contract(row) for row in rows]
+
+    def get_work_item(self, tenant_id: str, user_id: str, task_id: str) -> WorkItemRecord:
+        with self._lock:
+            self._ensure_open()
+            return self._read_work_item(self._connection, tenant_id, user_id, task_id)
+
+    def update_work_item(
+        self, tenant_id: str, user_id: str, task_id: str, *, goal: str, next_step: str
+    ) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                UPDATE work_items SET goal = ?, next_step = ?, updated_at = ?
+                WHERE tenant_id = ? AND user_id = ? AND task_id = ?
+                """,
+                (goal, next_step, _now(), tenant_id, user_id, task_id),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def list_work_item_runs(self, tenant_id: str, task_id: str) -> list[RunHead]:
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                _WORK_ITEM_TASKS + """
+                SELECT run.* FROM run_heads AS run
+                JOIN item_tasks AS task ON run.task_id = task.task_id
+                WHERE run.tenant_id = :tenant_id AND run.store_generation = :generation
+                ORDER BY run.updated_at DESC, run.run_id
+                """,
+                {"tenant_id": tenant_id, "task_id": task_id, "generation": self.store_generation},
+            ).fetchall()
+            return [self._head_contract(row) for row in rows]
+
+    def record_work_item_verification(
+        self,
+        tenant_id: str,
+        task_id: str,
+        run_id: str,
+        *,
+        base_commit: str,
+        candidate_commit: str,
+        command: str,
+        exit_code: int,
+    ) -> WorkItemVerificationRecord:
+        """Persist the verifier's receipt. One Run checks one fixed candidate."""
+        receipt = WorkItemVerificationRecord(
+            run_id=run_id,
+            base_commit=_require_text(base_commit, "base_commit"),
+            candidate_commit=_require_text(candidate_commit, "candidate_commit"),
+            command=command,
+            exit_code=exit_code,
+            checked_at=_now(),
+        )
+        with self._write_transaction() as connection:
+            head = self._fetch_head_tx(connection, tenant_id, run_id)
+            member = connection.execute(
+                _WORK_ITEM_TASKS + " SELECT 1 FROM item_tasks WHERE task_id = :run_task_id",
+                {"tenant_id": tenant_id, "task_id": task_id, "run_task_id": head["task_id"]},
+            ).fetchone()
+            if member is None:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH, "Run belongs to a different work item",
+                )
+            connection.execute(
+                """
+                INSERT INTO work_item_verifications
+                    (tenant_id, task_id, run_id, base_commit, candidate_commit,
+                     command, exit_code, checked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (tenant_id, task_id, run_id, receipt.base_commit, receipt.candidate_commit,
+                 receipt.command, receipt.exit_code, receipt.checked_at),
+            )
+        return receipt
+
+    def list_work_item_verifications(
+        self, tenant_id: str, task_id: str
+    ) -> list[WorkItemVerificationRecord]:
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT run_id, base_commit, candidate_commit, command, exit_code, checked_at
+                FROM work_item_verifications WHERE tenant_id = ? AND task_id = ?
+                ORDER BY checked_at DESC, run_id
+                """,
+                (tenant_id, task_id),
+            ).fetchall()
+            return [WorkItemVerificationRecord(**dict(row)) for row in rows]
+
+    def adopt_work_item_version(
+        self, tenant_id: str, user_id: str, task_id: str, run_id: str
+    ) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            current = self._read_work_item(connection, tenant_id, user_id, task_id)
+            receipt = connection.execute(
+                """
+                SELECT exit_code FROM work_item_verifications
+                WHERE tenant_id = ? AND task_id = ? AND run_id = ?
+                """,
+                (tenant_id, task_id, run_id),
+            ).fetchone()
+            if receipt is None or receipt["exit_code"] != 0:
+                raise DurableStoreError(
+                    StoreErrorCode.INVALID_ARGUMENT,
+                    "choose a verification that passed for this work item",
+                )
+            if current.adopted_verification_run_id == run_id:
+                return current
+            connection.execute(
+                """
+                UPDATE work_items SET adopted_verification_run_id = ?, updated_at = ?
+                WHERE tenant_id = ? AND user_id = ? AND task_id = ?
+                """,
+                (run_id, _now(), tenant_id, user_id, task_id),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def _read_work_item(
+        self, connection: sqlite3.Connection, tenant_id: str, user_id: str, task_id: str
+    ) -> WorkItemRecord:
+        row = connection.execute(
+            _WORK_ITEM_ROWS + " WHERE item.tenant_id = ? AND item.user_id = ? AND item.task_id = ?",
+            (tenant_id, user_id, task_id),
+        ).fetchone()
+        if row is None:
+            raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "work item not found")
+        return self._work_item_contract(row)
+
+    @staticmethod
+    def _work_item_contract(row: sqlite3.Row) -> WorkItemRecord:
+        return WorkItemRecord(
+            task_id=row["task_id"],
+            session_id=row["session_id"],
+            original_text=row["original_text"],
+            goal=row["goal"],
+            next_step=row["next_step"],
+            adopted_verification_run_id=row["adopted_verification_run_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
 
     def list_task_heads(
         self,
@@ -4299,40 +4553,59 @@ class SqliteRuntimeStore:
                         ).fetchone()
                     )
                 return self._session_contract(row)
+            return self._insert_session_tx(
+                connection, tenant_id, session_id, str(user_id), role=str(role), planet=planet,
+            )
+
+    def _insert_session_tx(
+        self,
+        connection: sqlite3.Connection,
+        tenant_id: str,
+        session_id: str,
+        user_id: str,
+        *,
+        role: str,
+        planet: str,
+    ) -> SessionHead:
+        created_at = _now()
+        connection.execute(
+            """
+            INSERT INTO session_heads
+                (tenant_id, session_id, user_id, store_generation, created_at, planet)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (tenant_id, session_id, user_id, self.store_generation, created_at, planet),
+        )
+        if user_id:
             connection.execute(
                 """
-                INSERT INTO session_heads
-                    (tenant_id, session_id, user_id, store_generation, created_at, planet)
+                INSERT OR IGNORE INTO session_participants
+                    (tenant_id, session_id, participant_id, role, joined_at, store_generation)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (tenant_id, session_id, str(user_id), self.store_generation, _now(), planet),
+                (tenant_id, session_id, user_id, role, created_at, self.store_generation),
             )
-            if user_id:
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO session_participants
-                        (tenant_id, session_id, participant_id, role,
-                         joined_at, store_generation)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        tenant_id, session_id, str(user_id), str(role),
-                        _now(), self.store_generation,
-                    ),
-                )
-            return SessionHead(
-                tenant_id=tenant_id,
-                session_id=session_id,
-                user_id=str(user_id),
-                store_generation=self.store_generation,
-                created_at=_now(),
-                planet=planet,
-            )
+        return SessionHead(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            user_id=user_id,
+            store_generation=self.store_generation,
+            created_at=created_at,
+            planet=planet,
+        )
 
     def delete_session(self, tenant_id: str, session_id: str) -> bool:
         """Remove a session from the registry. Runs/tasks keep their session
         locator but the session head no longer exists."""
         with self._write_transaction() as connection:
+            linked = connection.execute(
+                _WORK_ITEM_ROWS + " WHERE item.tenant_id = ? AND task.session_id = ? LIMIT 1",
+                (tenant_id, session_id),
+            ).fetchone()
+            if linked is not None:
+                raise DurableStoreError(
+                    StoreErrorCode.INVALID_ARGUMENT, "session belongs to a work item",
+                )
             cursor = connection.execute(
                 "DELETE FROM session_heads WHERE tenant_id = ? AND session_id = ?",
                 (tenant_id, session_id),

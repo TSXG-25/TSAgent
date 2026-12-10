@@ -16,6 +16,11 @@ export const LOCAL_TRANSPORT_METHODS = [
   "create_task",
   "list_tasks",
   "get_task",
+  "create_work_item",
+  "list_work_items",
+  "get_work_item",
+  "update_work_item",
+  "adopt_work_item_version",
   "list_approvals",
   "decide_approval",
   "create_session",
@@ -110,6 +115,11 @@ export interface WireMethods {
   create_task: { params: WireCreateTaskRequest; result: WireTaskHandle };
   list_tasks: { params: WireListTasksRequest; result: WireTaskSnapshot[] };
   get_task: { params: WireTaskLookupRequest; result: WireTaskSnapshot };
+  create_work_item: { params: WireCreateWorkItemRequest; result: WireWorkItemSummary };
+  list_work_items: { params: WireListWorkItemsRequest; result: WireWorkItemSummary[] };
+  get_work_item: { params: WireWorkItemLookupRequest; result: WireWorkItemDetail };
+  update_work_item: { params: WireUpdateWorkItemRequest; result: WireWorkItemSummary };
+  adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
   list_approvals: { params: WireListApprovalsRequest; result: WireApprovalSummary[] };
   decide_approval: { params: WireDecideApprovalRequest; result: WireApprovalSummary };
   create_session: { params: WireCreateSessionRequest; result: WireSessionSummary };
@@ -197,6 +207,14 @@ export interface WireAcknowledgeScheduleFireRequest {
   session_id: string;
   request_id: string;
   fire_id: string;
+}
+
+export interface WireAdoptWorkItemVersionRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  verification_run_id: string;
 }
 
 export interface WireAnimationRenderStatus {
@@ -376,6 +394,13 @@ export interface WireCreateTaskRequest {
   origin_planet?: string;
   owner_profile_id?: string;
   task_id?: string;
+}
+
+export interface WireCreateWorkItemRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  original_text: string;
 }
 
 export interface WireDecideApprovalRequest {
@@ -749,6 +774,13 @@ export interface WireListWindowsRequest {
   user_id: string;
   session_id: string;
   request_id: string;
+}
+
+export interface WireListWorkItemsRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  limit?: number;
 }
 
 export interface WireListWorkflowGraphsRequest {
@@ -1308,6 +1340,15 @@ export interface WireUpdateSettingsRequest {
   ollama_model?: string;
 }
 
+export interface WireUpdateWorkItemRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  goal: string;
+  next_step: string;
+}
+
 export interface WireUpsertModelEntryRequest {
   tenant_id: string;
   user_id: string;
@@ -1393,6 +1434,46 @@ export interface WireWindowSummaryDict {
   run_id: string;
   owner: string;
   doc_generation: number;
+}
+
+export interface WireWorkItemDetail {
+  item: WireWorkItemSummary;
+  runs: WireWorkItemRunSummary[];
+  verifications: WireWorkItemVerificationSummary[];
+}
+
+export interface WireWorkItemLookupRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+}
+
+export interface WireWorkItemRunSummary {
+  run_id: string;
+  session_id: string;
+  status: "CREATED" | "RUNNING" | "CANCELLING" | "SUSPENDED" | "WAITING_USER" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "BLOCKED" | "COMPLETED" | "CANCELLED" | "TIMED_OUT";
+  updated_at: string;
+}
+
+export interface WireWorkItemSummary {
+  task_id: string;
+  session_id: string;
+  original_text: string;
+  goal: string;
+  next_step: string;
+  adopted_verification_run_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WireWorkItemVerificationSummary {
+  run_id: string;
+  base_commit: string;
+  candidate_commit: string;
+  command: string;
+  exit_code: number;
+  checked_at: string;
 }
 
 export interface WireWorkflowEntry {

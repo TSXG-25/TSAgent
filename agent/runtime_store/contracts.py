@@ -45,6 +45,30 @@ class TaskHead:
 
 
 @dataclass(frozen=True)
+class WorkItemRecord:
+    task_id: str
+    session_id: str
+    original_text: str
+    goal: str
+    next_step: str
+    adopted_verification_run_id: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class WorkItemVerificationRecord:
+    """One attempt's independent check of a specific Git candidate."""
+
+    run_id: str
+    base_commit: str
+    candidate_commit: str
+    command: str
+    exit_code: int
+    checked_at: str
+
+
+@dataclass(frozen=True)
 class MotifRecord:
     """Pluto exploration motif — a given theme the agent explores until
     it can report genuine understanding back to the user."""

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,18 +12,28 @@ from agent.runtime_store import WORKER_LEASE_SECONDS
 
 from .context_factory import ServiceContextFactory
 from .contracts import (
+    AdoptWorkItemVersionRequest,
     CreateTaskRequest,
+    CreateWorkItemRequest,
     EventStreamRequest,
     ListRunsRequest,
     ListTasksRequest,
+    ListWorkItemsRequest,
     ResumeRunRequest,
     RunHandle,
     RunLookupRequest,
     RunSnapshot,
+    RunStatus,
     StartRunRequest,
     TaskHandle,
     TaskLookupRequest,
     TaskSnapshot,
+    UpdateWorkItemRequest,
+    WorkItemDetail,
+    WorkItemLookupRequest,
+    WorkItemRunSummary,
+    WorkItemSummary,
+    WorkItemVerificationSummary,
 )
 from .errors import AgentServiceError, ServiceErrorCode
 
@@ -810,6 +820,64 @@ class AgentService:
         )
         return next(s for s in snapshots if s.task_id == head.task_id)
 
+    async def create_work_item(self, request: CreateWorkItemRequest) -> WorkItemSummary:
+        self._ensure_open()
+        try:
+            item = self._store.create_work_item(
+                request.tenant_id, request.user_id, request.request_id, request.original_text,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemSummary(**asdict(item))
+
+    async def list_work_items(self, request: ListWorkItemsRequest) -> list[WorkItemSummary]:
+        self._ensure_open()
+        return [
+            WorkItemSummary(**asdict(item))
+            for item in self._store.list_work_items(
+                request.tenant_id, request.user_id, limit=request.limit,
+            )
+        ]
+
+    async def get_work_item(self, request: WorkItemLookupRequest) -> WorkItemDetail:
+        self._ensure_open()
+        try:
+            item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemDetail(
+            item=WorkItemSummary(**asdict(item)),
+            runs=tuple(
+                WorkItemRunSummary(head.run_id, head.session_id, RunStatus(head.run_status), head.updated_at)
+                for head in self._store.list_work_item_runs(request.tenant_id, item.task_id)
+            ),
+            verifications=tuple(
+                WorkItemVerificationSummary(**asdict(receipt))
+                for receipt in self._store.list_work_item_verifications(request.tenant_id, item.task_id)
+            ),
+        )
+
+    async def update_work_item(self, request: UpdateWorkItemRequest) -> WorkItemSummary:
+        self._ensure_open()
+        try:
+            item = self._store.update_work_item(
+                request.tenant_id, request.user_id, request.task_id,
+                goal=request.goal, next_step=request.next_step,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemSummary(**asdict(item))
+
+    async def adopt_work_item_version(self, request: AdoptWorkItemVersionRequest) -> WorkItemSummary:
+        self._ensure_open()
+        try:
+            item = self._store.adopt_work_item_version(
+                request.tenant_id, request.user_id, request.task_id, request.verification_run_id,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemSummary(**asdict(item))
+
     async def create_session(self, request: Any) -> Any:
         self._ensure_open()
         head = self._store.ensure_session(
@@ -821,7 +889,10 @@ class AgentService:
 
     async def delete_session(self, request: Any) -> Any:
         self._ensure_open()
-        removed = self._store.delete_session(request.tenant_id, request.session_id)
+        try:
+            removed = self._store.delete_session(request.tenant_id, request.session_id)
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
         if not removed:
             raise AgentServiceError(
                 ServiceErrorCode.SESSION_NOT_FOUND,

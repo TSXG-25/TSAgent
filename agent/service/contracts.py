@@ -785,6 +785,168 @@ class TaskSnapshot(TaskHandle):
 
 
 @dataclass(frozen=True)
+class _WorkItemRequest:
+    tenant_id: str
+    user_id: str
+    request_id: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "tenant_id", _required_identifier(self.tenant_id, "tenant_id"))
+        object.__setattr__(self, "user_id", _required_identifier(self.user_id, "user_id"))
+        object.__setattr__(self, "request_id", _required_identifier(self.request_id, "request_id"))
+
+
+@dataclass(frozen=True)
+class CreateWorkItemRequest(_WorkItemRequest):
+    original_text: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _required_identifier(self.original_text, "original_text")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "CreateWorkItemRequest":
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["original_text"])
+
+
+@dataclass(frozen=True)
+class ListWorkItemsRequest(_WorkItemRequest):
+    limit: int = 100
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _positive_integer(self.limit, "limit")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ListWorkItemsRequest":
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value.get("limit", 100))
+
+
+@dataclass(frozen=True)
+class WorkItemLookupRequest(_WorkItemRequest):
+    task_id: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, "task_id", _required_identifier(self.task_id, "task_id"))
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "WorkItemLookupRequest":
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["task_id"])
+
+
+@dataclass(frozen=True)
+class UpdateWorkItemRequest(WorkItemLookupRequest):
+    goal: str
+    next_step: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.goal, str) or not isinstance(self.next_step, str):
+            raise TypeError("goal and next_step must be strings")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "UpdateWorkItemRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+            value["goal"], value["next_step"],
+        )
+
+
+@dataclass(frozen=True)
+class AdoptWorkItemVersionRequest(WorkItemLookupRequest):
+    verification_run_id: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(
+            self, "verification_run_id",
+            _required_identifier(self.verification_run_id, "verification_run_id"),
+        )
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "AdoptWorkItemVersionRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+            value["verification_run_id"],
+        )
+
+
+@dataclass(frozen=True)
+class WorkItemSummary:
+    task_id: str
+    session_id: str
+    original_text: str
+    goal: str
+    next_step: str
+    adopted_verification_run_id: str | None
+    created_at: str
+    updated_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "task_id": self.task_id,
+            "session_id": self.session_id,
+            "original_text": self.original_text,
+            "goal": self.goal,
+            "next_step": self.next_step,
+            "adopted_verification_run_id": self.adopted_verification_run_id,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
+class WorkItemVerificationSummary:
+    run_id: str
+    base_commit: str
+    candidate_commit: str
+    command: str
+    exit_code: int
+    checked_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "run_id": self.run_id,
+            "base_commit": self.base_commit,
+            "candidate_commit": self.candidate_commit,
+            "command": self.command,
+            "exit_code": self.exit_code,
+            "checked_at": self.checked_at,
+        }
+
+
+@dataclass(frozen=True)
+class WorkItemRunSummary:
+    run_id: str
+    session_id: str
+    status: RunStatus
+    updated_at: str
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "status": self.status.value,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
+class WorkItemDetail:
+    item: WorkItemSummary
+    runs: tuple[WorkItemRunSummary, ...]
+    verifications: tuple[WorkItemVerificationSummary, ...]
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "item": self.item.to_dict(),
+            "runs": [run.to_dict() for run in self.runs],
+            "verifications": [receipt.to_dict() for receipt in self.verifications],
+        }
+
+
+@dataclass(frozen=True)
 class CreateSessionRequest:
     """Request to register a session explicitly (auto-created on first run)."""
 

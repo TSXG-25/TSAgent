@@ -189,6 +189,13 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.CREATE_TASK: _plain(c.CreateTaskRequest, c.TaskHandle, "create_task"),
     M.LIST_TASKS: _plain(c.ListTasksRequest, list[c.TaskSnapshot], "list_tasks"),
     M.GET_TASK: _plain(c.TaskLookupRequest, c.TaskSnapshot, "get_task"),
+    M.CREATE_WORK_ITEM: _plain(c.CreateWorkItemRequest, c.WorkItemSummary, "create_work_item"),
+    M.LIST_WORK_ITEMS: _plain(c.ListWorkItemsRequest, list[c.WorkItemSummary], "list_work_items"),
+    M.GET_WORK_ITEM: _plain(c.WorkItemLookupRequest, c.WorkItemDetail, "get_work_item"),
+    M.UPDATE_WORK_ITEM: _plain(c.UpdateWorkItemRequest, c.WorkItemSummary, "update_work_item"),
+    M.ADOPT_WORK_ITEM_VERSION: _plain(
+        c.AdoptWorkItemVersionRequest, c.WorkItemSummary, "adopt_work_item_version"
+    ),
     M.LIST_APPROVALS: _plain(c.ListApprovalsRequest, list[c.ApprovalSummary], "list_approvals"),
     M.DECIDE_APPROVAL: _plain(c.DecideApprovalRequest, c.ApprovalSummary, "decide_approval"),
     M.CREATE_SESSION: _plain(c.CreateSessionRequest, c.SessionSummary, "create_session"),

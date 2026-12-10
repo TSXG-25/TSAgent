@@ -1,0 +1,168 @@
+"""Work item persistence and adoption through the local service contract."""
+
+import asyncio
+import io
+import json
+
+import pytest
+
+from agent.runtime_store import DurableStoreError, SqliteRuntimeStore, StoreErrorCode
+from agent.service.local_protocol import LocalRpcRequest, encode_response
+from agent.service.local_sidecar.dispatcher import SidecarDispatcher
+from tests.test_ha_r1_harness import service_at
+
+
+TENANT = "ha-tenant"
+USER = "ha-user"
+
+
+async def rpc(dispatcher, method, **params):
+    request = LocalRpcRequest.from_dict({
+        "id": method,
+        "method": method,
+        "params": {"tenant_id": TENANT, "user_id": USER, "request_id": method, **params},
+    })
+    return json.loads(encode_response(await dispatcher.dispatch(request)))
+
+
+def test_capture_creates_one_task_and_session_per_item(tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            first = await rpc(dispatcher, "create_work_item", original_text=" 记下原话\n")
+            item = first["result"]
+            assert item["original_text"] == " 记下原话\n"
+            assert await rpc(dispatcher, "create_work_item", original_text=" 记下原话\n") == first
+            conflict = await rpc(dispatcher, "create_work_item", original_text="另一件事")
+            assert conflict["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+            second = (await rpc(
+                dispatcher, "create_work_item", request_id="second", original_text="另一件事",
+            ))["result"]
+            assert second["session_id"] != item["session_id"]
+            assert len(store.list_sessions(TENANT)) == 2
+            root = store.get_task_head(TENANT, item["task_id"])
+            assert root.session_id == item["session_id"]
+            assert root.origin_planet == "sun"
+            assert not root.parent_task_id
+            assert store.list_participants(TENANT, root.session_id)[0].role == "owner"
+
+            modified = (await rpc(
+                dispatcher, "update_work_item", task_id=root.task_id,
+                goal="修复任务详情", next_step="加离线回归",
+            ))["result"]
+            assert modified["goal"] == "修复任务详情"
+            assert modified["next_step"] == "加离线回归"
+            assert modified["original_text"] == item["original_text"]
+            for scope in ({"user_id": "another-user"}, {"tenant_id": "another-tenant"}):
+                assert (await rpc(dispatcher, "list_work_items", **scope))["result"] == []
+                error = await rpc(dispatcher, "get_work_item", task_id=root.task_id, **scope)
+                assert error["error"]["code"] == "INVALID_REQUEST"
+                error = await rpc(
+                    dispatcher, "update_work_item", task_id=root.task_id, goal="改掉", next_step="", **scope,
+                )
+                assert error["error"]["code"] == "INVALID_REQUEST"
+            assert (await rpc(dispatcher, "list_work_items"))["result"] == [modified, second]
+            rejected = await rpc(dispatcher, "delete_session", session_id=root.session_id)
+            assert rejected["error"]["code"] == "INVALID_REQUEST"
+            assert (await rpc(dispatcher, "get_work_item", task_id=root.task_id))["result"]["item"] == modified
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_failed_item_insert_rolls_back_the_task_session_and_owner(tmp_path):
+    with SqliteRuntimeStore.open(tmp_path / "runtime.sqlite") as store:
+        store.connection.execute("""
+            CREATE TRIGGER fail_work_item BEFORE INSERT ON work_items
+            BEGIN SELECT RAISE(ABORT, 'injected work item insert failure'); END;
+        """)
+        with pytest.raises(DurableStoreError) as error:
+            store.create_work_item(TENANT, USER, "capture", "想法")
+        assert error.value.code is StoreErrorCode.INVALID_ARGUMENT
+        for table in ("work_items", "task_heads", "session_heads", "session_participants"):
+            assert store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+        store.connection.execute("DROP TRIGGER fail_work_item")
+        item = store.create_work_item(TENANT, USER, "capture", "想法")
+        assert store.get_work_item(TENANT, USER, item.task_id) == item
+
+
+def test_adoption_keeps_the_exact_passing_receipt_after_restart(tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            item = (await rpc(dispatcher, "create_work_item", original_text="修复"))["result"]
+            other = (await rpc(
+                dispatcher, "create_work_item", request_id="other-item", original_text="另一件事",
+            ))["result"]
+            mars = (await rpc(
+                dispatcher, "create_task", session_id=item["session_id"],
+                parent_task_id=item["task_id"], origin_planet="mars",
+            ))["result"]
+            mars_session = f"{item['session_id']}:subtask:{mars['task_id']}"
+            for run_id, session_id, owner_task, status in (
+                ("v2", mars_session, mars["task_id"], "COMPLETED"),
+                ("v3", item["session_id"], item["task_id"], "FAILED_TERMINAL"),
+                ("other", other["session_id"], other["task_id"], "COMPLETED"),
+            ):
+                store.initialize_run(
+                    TENANT, session_id, run_id, request_id=run_id, task_id=owner_task, run_status=status,
+                )
+            task_id = item["task_id"]
+            v2 = store.record_work_item_verification(
+                TENANT, task_id, "v2", base_commit="1" * 40, candidate_commit="2" * 40,
+                command="pytest -q", exit_code=0,
+            )
+            approved = (await rpc(
+                dispatcher, "adopt_work_item_version", task_id=task_id, verification_run_id="v2",
+            ))["result"]
+            assert approved["adopted_verification_run_id"] == v2.run_id
+            store.record_work_item_verification(
+                TENANT, task_id, "v3", base_commit=v2.candidate_commit, candidate_commit="3" * 40,
+                command="pytest -q", exit_code=1,
+            )
+            store.record_work_item_verification(
+                TENANT, other["task_id"], "other", base_commit="4" * 40, candidate_commit="5" * 40,
+                command="pytest -q", exit_code=0,
+            )
+            for rejected_run in ("v3", "other"):
+                result = await rpc(
+                    dispatcher, "adopt_work_item_version", task_id=task_id, verification_run_id=rejected_run,
+                )
+                assert result["error"]["code"] == "INVALID_REQUEST"
+            unauthorized = await rpc(
+                dispatcher, "adopt_work_item_version", task_id=task_id,
+                verification_run_id="v2", user_id="another-user",
+            )
+            assert unauthorized["error"]["code"] == "INVALID_REQUEST"
+            with pytest.raises(DurableStoreError) as mismatch:
+                store.record_work_item_verification(
+                    TENANT, task_id, "other", base_commit="4" * 40, candidate_commit="5" * 40,
+                    command="pytest -q", exit_code=0,
+                )
+            assert mismatch.value.code is StoreErrorCode.IDENTITY_MISMATCH
+        finally:
+            await dispatcher.close()
+            store.close()
+
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            detail = (await rpc(dispatcher, "get_work_item", task_id=task_id))["result"]
+            assert detail["item"] == approved
+            assert {run["run_id"]: run["session_id"] for run in detail["runs"]} == {
+                "v2": mars_session, "v3": item["session_id"],
+            }
+            receipts = {entry["run_id"]: entry for entry in detail["verifications"]}
+            adopted = receipts[detail["item"]["adopted_verification_run_id"]]
+            assert adopted["candidate_commit"] == v2.candidate_commit
+            assert adopted["exit_code"] == 0
+            assert receipts["v3"]["exit_code"] == 1
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())

@@ -32,7 +32,9 @@ is not a boolean is a transport bug — the client surfaces it as a
 
 ## Identity & sessions
 
-Every params object carries `tenant_id`/`user_id`/`session_id`/`request_id`.
+Session-scoped methods carry `tenant_id`, `user_id`, `session_id`, and
+`request_id`. Work item methods use tenant and user scope and resolve the
+item's session from its root Task.
 
 - `tenant_id`/`user_id` are the real identity scope. The desktop uses
   `tenant-local`/`user-local` (env-driven).
@@ -41,9 +43,9 @@ Every params object carries `tenant_id`/`user_id`/`session_id`/`request_id`.
   client may read runs/events from any session. `assertIdentity` only
   enforces the tenant; enforcing session equality breaks session
   switching.
-- `request_id` is the idempotency key — same `request_id` + params
-  replays the stored response without re-executing. Generate one per
-  user action (`requestIdForRun(n)` or `crypto.randomUUID()`).
+- Generate a `request_id` for each user action (`requestIdForRun(n)` or
+  `crypto.randomUUID()`). `start_run` and `create_work_item` reuse the
+  admitted identity on replay of the same request.
 - The page-load identity session is `session-desktop-<uuid>`, generated
   once per load. "新建任务" calls `create_session`; every later call
   passes that `session_id` explicitly in its request.
@@ -98,6 +100,27 @@ decide_approval  { run_id, approval_id, decision }       — approve / deny
 - Every risk-2 tool call (`browser_click`, `browser_type`, …) stops at
   `WAITING_USER` with a `PENDING` approval — `decide_approval` unblocks it.
 
+## Work items (Omni)
+
+All five methods take `tenant_id`, `user_id`, and `request_id`.
+
+| Method | Additional params | Result |
+| --- | --- | --- |
+| `create_work_item` | `original_text` | An item with its own session and root `task_id` |
+| `list_work_items` | `limit?` | The user's items ordered by most recently updated |
+| `get_work_item` | `task_id` | Item, Runs in its Task tree, and verification records |
+| `update_work_item` | `task_id`, `goal`, `next_step` | Updated item |
+| `adopt_work_item_version` | `task_id`, `verification_run_id` | Item pointing to the chosen passing verification |
+
+The root `task_id` identifies the item. `create_work_item` stores the
+original text, session, and Task in one transaction. Reusing its request ID
+with different text yields `IDEMPOTENCY_CONFLICT`. The item owns its session
+for as long as the item exists.
+
+Each verification belongs to one Run and records the baseline and exact
+candidate Git commit, command, and exit code. Adoption references a passing
+record for the same item. The verifier writes these records internally.
+
 ## Motifs (Pluto)
 
 ```
@@ -139,8 +162,8 @@ get_settings / update_settings           — provider/model config
 
 1. **`session_id` is a locator.** `assertIdentity` rejecting runs in other
    sessions killed refresh loops — only `tenant_id` is an identity check.
-2. **One ACTIVE run per session.** Composer guards before sending; the
-   service enforces it too — surface the message, don't send anyway.
+2. **An active lease is scoped to a Run.** Separate Runs can execute in
+   the same session.
 3. **`parent_run_id` must be real.** Delegation anchors to a live run;
    empty string is INVALID_REQUEST, stale ids hit `RUN_NOT_FOUND` (the
    service now maps cross-session parents to a clean error, not 500).

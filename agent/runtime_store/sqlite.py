@@ -2236,6 +2236,33 @@ class SqliteRuntimeStore:
                 if str(row["store_generation"]) == self.store_generation
             ]
 
+    def list_child_task_heads(
+        self,
+        tenant_id: str,
+        session_id: str,
+        parent_task_id: str,
+    ) -> "list[TaskHead]":
+        tenant_id = _require_text(tenant_id, "tenant_id")
+        session_id = _require_text(session_id, "session_id")
+        parent_task_id = _require_text(parent_task_id, "parent_task_id")
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(
+                """
+                SELECT tenant_id, session_id, task_id, parent_task_id,
+                       origin_planet, owner_profile_id, store_generation, created_at
+                FROM task_heads
+                WHERE tenant_id = ? AND session_id = ? AND parent_task_id = ?
+                ORDER BY created_at ASC
+                """,
+                (tenant_id, session_id, parent_task_id),
+            ).fetchall()
+            return [
+                self._task_contract(row)
+                for row in rows
+                if str(row["store_generation"]) == self.store_generation
+            ]
+
     def create_approval(
         self,
         tenant_id: str,

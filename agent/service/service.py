@@ -818,15 +818,24 @@ class AgentService:
                 ServiceErrorCode.RUN_NOT_FOUND,
                 "task not found in the requested session scope",
             )
-        snapshots = await self.list_tasks(
-            ListTasksRequest(
-                tenant_id=request.tenant_id,
-                user_id=request.user_id,
-                session_id=request.session_id,
-                request_id=request.request_id,
-            )
+        runs = self._store.list_runs_for_task(
+            request.tenant_id, head.task_id
         )
-        return next(s for s in snapshots if s.task_id == head.task_id)
+        children = self._store.list_child_task_heads(
+            request.tenant_id, request.session_id, head.task_id
+        )
+        return TaskSnapshot(
+            tenant_id=head.tenant_id,
+            session_id=head.session_id,
+            task_id=head.task_id,
+            parent_task_id=head.parent_task_id,
+            origin_planet=head.origin_planet,
+            owner_profile_id=head.owner_profile_id,
+            created_at=head.created_at,
+            status=runs[0].run_status if runs else "CREATED",
+            run_ids=tuple(run.run_id for run in runs),
+            child_task_ids=tuple(child.task_id for child in children),
+        )
 
     async def create_work_item(self, request: CreateWorkItemRequest) -> WorkItemSummary:
         self._ensure_open()

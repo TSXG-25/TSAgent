@@ -5,13 +5,15 @@ import asyncio
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from agent.runtime_store.sqlite import SqliteRuntimeStore
 from agent.service.contracts import (
     CreateTaskRequest,
     ListTasksRequest,
     TaskLookupRequest,
 )
-from agent.service.errors import AgentServiceError
+from agent.service.errors import AgentServiceError, ServiceErrorCode
 
 
 def test_task_store_crud_and_run_linkage() -> None:
@@ -82,6 +84,35 @@ def test_service_task_projection() -> None:
                 assert one.task_id == handle.task_id
             finally:
                 await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_get_task_beyond_first_page_projects_its_own_run_and_children(tmp_path) -> None:
+    from tests.test_ha_r1_harness import service_at
+
+    async def scenario() -> None:
+        service, store = service_at(tmp_path)
+        try:
+            for index in range(501):
+                store.create_task_head("t", "s", f"task-{index:03}")
+            target = "task-500"
+            store.create_task_head("t", "s", "child", parent_task_id=target)
+            store.initialize_run("t", "s", "own", request_id="r1", task_id=target, run_status="COMPLETED")
+            store.initialize_run("t", "s", "unrelated", request_id="r2", task_id="task-000")
+            page = await service.list_tasks(ListTasksRequest("t", "u", "s", "list"))
+            assert len(page) == 500 and target not in {row.task_id for row in page}
+
+            with pytest.raises(AgentServiceError) as denied:
+                await service.get_task(TaskLookupRequest("t", "u", "other", "wrong", target))
+            assert denied.value.code == ServiceErrorCode.RUN_NOT_FOUND
+            result = await service.get_task(TaskLookupRequest("t", "u", "s", "lookup", target))
+            assert result.task_id == target and result.session_id == "s"
+            assert result.run_ids == ("own",) and result.status == "COMPLETED"
+            assert result.child_task_ids == ("child",)
+        finally:
+            await service.close()
+            store.close()
 
     asyncio.run(scenario())
 

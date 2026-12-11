@@ -40,6 +40,34 @@ function client(transport: SpyTransport) {
   });
 }
 
+test("Omni scopes work item requests to their owner and selects a verification by its Run", async () => {
+  const transport = new SpyTransport();
+  const service = client(transport);
+  const item = { task_id: "item", session_id: "private", original_text: "idea", goal: "goal", next_step: "",
+    adopted_verification_run_id: "v2", created_at: "a", updated_at: "b", baseline_commit: "base",
+    repository_root: "/repo", workspace_id: "project", allowed_paths: ["src"], verification_command: "make test" };
+  transport.responses.get_work_item = {
+    item, runs: [{ run_id: "v3", session_id: "attempt", status: "FAILED_TERMINAL", updated_at: "c" }],
+    verifications: [{ run_id: "v2", base_commit: "base", candidate_commit: "passed-sha", command: "make test", exit_code: 0, checked_at: "b" }],
+  };
+  transport.responses.adopt_work_item_version = item;
+  transport.responses.review_work_item_result = item;
+  const scope = { taskId: "item", requestId: "request" };
+  const detail = await service.getWorkItem(scope);
+  assert.equal(detail.item.workspaceId, "project");
+  assert.equal(detail.runs[0].status, "failed");
+  assert.equal(detail.runs[0].sessionId, "attempt");
+  assert.equal(detail.verifications[0].candidateCommit, "passed-sha");
+  await service.reviewWorkItemResult({ ...scope, runId: "v3" });
+  await service.adoptWorkItemVersion({ ...scope, verificationRunId: "v2" });
+  const common = { tenant_id: "t", user_id: "u", request_id: "request", task_id: "item" };
+  assert.deepEqual(transport.calls, [
+    { method: "get_work_item", params: common },
+    { method: "review_work_item_result", params: { ...common, run_id: "v3" } },
+    { method: "adopt_work_item_version", params: { ...common, verification_run_id: "v2" } },
+  ]);
+});
+
 test("start_run params match the wire fixture", async () => {
   const t = new SpyTransport();
   t.responses.start_run = {

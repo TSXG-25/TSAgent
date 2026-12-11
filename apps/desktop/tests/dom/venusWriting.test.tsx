@@ -91,6 +91,20 @@ const waitDocs = () => waitFor(() => {
 });
 
 describe("Venus writing workspace", () => {
+  test("an explicit item link opens the named artifact from its producer, even if another Run has the same filename", async () => {
+    const service = new MockAgentServiceClient();
+    seedDraft(service, "original");
+    const normal = runFixture();
+    const foreign = runFixture({ runId: "code-attempt", originPlanet: "mars", writing: undefined,
+      artifacts: [{ ...normal.artifacts[0]!, artifactId: "other-draft" }] });
+    const read = vi.spyOn(service, "readArtifact").mockResolvedValue({ artifactId: "other-draft", reference: "",
+      text: "exact delivered document", stale: false, result: "ok" });
+    render(<MemoryRouter initialEntries={["/w/venus?run=code-attempt&artifact=other-draft"]}>
+      <VenusWorkspace ctx={ctxFor(service, [normal, foreign])} /></MemoryRouter>);
+    await screen.findByText("exact delivered document");
+    expect(read).toHaveBeenCalledWith({ runId: "code-attempt", sessionId: SESSION, artifactId: "other-draft" });
+    expect(read).not.toHaveBeenCalledWith(expect.objectContaining({ artifactId: "art-draft" }));
+  });
   test("lists agent artifacts and project files with sources, loads content", async () => {
     const service = new MockAgentServiceClient();
     seedDraft(service, "# 草稿\n\n第一版内容");

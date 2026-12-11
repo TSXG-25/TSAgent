@@ -36,7 +36,7 @@ export interface RunCtx {
   selectRun: (runId: string) => void;
   /** Open the Sun thread by default; an explicit destination selects the
    *  Run in that workstation's session and can open its approval tray. */
-  openRun: (runId: string, sessionId?: string, destination?: { planet: string; showApprovals?: boolean }) => void;
+  openRun: (runId: string, sessionId?: string, destination?: { planet: string; showApprovals?: boolean; artifactId?: string }) => void;
   openNewTask: () => void;
   /** Surface a failed service call in the app-wide error banner. */
   reportError: (error: unknown) => void;

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { DOCUMENT_FILE as DOC_RE } from "../../app/artifactLinks";
 import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
@@ -32,7 +34,6 @@ type Draft = {
 type Revision = { runId: string; base: WorkspaceFileContent };
 type DiffState = { basePath: string; newPath: string; lines: DiffLine[] };
 
-const DOC_RE = /\.(md|txt)$/i;
 const STYLE_PATH = "style.md";
 
 function newDraft(file: WorkspaceFileContent, text = file.text): Draft {
@@ -275,14 +276,18 @@ function DocumentPane({ ctx, doc, filesRevision, onSaved }: {
 }
 
 export default function VenusWorkspace({ ctx }: { ctx: RunCtx }) {
+  const [query] = useSearchParams();
+  const run = query.get("run");
+  const artifact = query.get("artifact");
   return (
     <WorkspaceFrame scene={SCENES[2]} ctx={ctx}>
-      <VenusSession key={JSON.stringify([ctx.service.identity.tenantId, ctx.sessionId, ctx.workspacePath])} ctx={ctx} />
+      <VenusSession key={JSON.stringify([ctx.service.identity.tenantId, ctx.sessionId, ctx.workspacePath, run, artifact])}
+        ctx={ctx} linkedRun={run} linkedArtifact={artifact} />
     </WorkspaceFrame>
   );
 }
 
-function VenusSession({ ctx }: { ctx: RunCtx }) {
+function VenusSession({ ctx, linkedRun, linkedArtifact }: { ctx: RunCtx; linkedRun: string | null; linkedArtifact: string | null }) {
   const { service, sessionId, workspacePath } = ctx;
   const currentRun = useWorkspaceCurrentRun(ctx, "venus");
   const [sel, setSel] = useState<string | null>(null);
@@ -339,8 +344,16 @@ function VenusSession({ ctx }: { ctx: RunCtx }) {
 
   const docs = useMemo(() => {
     const entries = new Map<string, DocEntry>();
+    const target = ctx.runs.find((r) => r.runId === linkedRun && r.sessionId === sessionId);
+    const linked = target?.artifacts.find((a) => a.artifactId === linkedArtifact);
+    if (target && linked) {
+      const key = `${target.runId}:${linked.artifactId}`;
+      entries.set(key, { key, run: target, artifact: linked, path: linked.workspacePath ?? "",
+        name: linked.workspacePath || linked.path, workspaceRoot: target.writing?.workspaceRoot });
+    }
     for (const run of workspaceRuns(ctx, "venus")) {
       for (const artifact of run.artifacts) {
+        if (run.runId === linkedRun && artifact.artifactId === linkedArtifact) continue;
         const path = artifact.workspacePath ?? "";
         const name = path || artifact.path;
         if (!DOC_RE.test(name)) continue;
@@ -356,8 +369,9 @@ function VenusSession({ ctx }: { ctx: RunCtx }) {
       }
     }
     return [...entries.values()];
-  }, [ctx.runs, sessionId, workspacePath, wsFiles]);
-  const cur = docs.find((doc) => doc.key === sel) ?? docs[0];
+  }, [ctx.runs, sessionId, workspacePath, wsFiles, linkedRun, linkedArtifact]);
+  const cur = docs.find((doc) => doc.key === sel)
+    ?? (linkedArtifact ? docs.find((doc) => doc.run?.runId === linkedRun && doc.artifact?.artifactId === linkedArtifact) : docs[0]);
   // Keep the open base selected when a newer revision enters the list.
   if (cur && cur.key !== sel) setSel(cur.key);
   const projectDraft = project && project !== "missing" ? project : null;

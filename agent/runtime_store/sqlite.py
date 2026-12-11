@@ -84,10 +84,12 @@ _MAX_BUSY_TIMEOUT_MS = 60_000
 _MAX_WAL_AUTOCHECKPOINT = 100_000
 
 _WORK_ITEM_ROWS = """
-    SELECT item.*, task.session_id
+    SELECT item.*, task.session_id, session.workspace_id
     FROM work_items AS item
     JOIN task_heads AS task
       ON task.tenant_id = item.tenant_id AND task.task_id = item.task_id
+    JOIN session_heads AS session
+      ON session.tenant_id = task.tenant_id AND session.session_id = task.session_id
 """
 
 _WORK_ITEM_TASKS = """
@@ -99,6 +101,8 @@ _WORK_ITEM_TASKS = """
         WHERE child.tenant_id = :tenant_id
     )
 """
+
+_FINISHED_ITEM_RUN = "run.run_status IN ('COMPLETED','FAILED_TERMINAL','TIMED_OUT','CANCELLED')"
 
 
 def _now() -> str:
@@ -505,6 +509,13 @@ class SqliteRuntimeStore:
                         REFERENCES work_items (tenant_id, task_id),
                     FOREIGN KEY (tenant_id, run_id)
                         REFERENCES run_heads (tenant_id, run_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS work_item_result_reviews (
+                    tenant_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, run_id),
+                    FOREIGN KEY (tenant_id, run_id) REFERENCES run_heads (tenant_id, run_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS session_summaries (
@@ -2094,6 +2105,12 @@ class SqliteRuntimeStore:
             if current.adopted_verification_run_id == run_id:
                 return current
             connection.execute(
+                """INSERT OR IGNORE INTO work_item_result_reviews (tenant_id, run_id)
+                   SELECT tenant_id, run_id FROM work_item_verifications
+                   WHERE tenant_id = ? AND task_id = ? AND run_id IN (?, ?)""",
+                (tenant_id, task_id, run_id, current.adopted_verification_run_id),
+            )
+            connection.execute(
                 """
                 UPDATE work_items SET adopted_verification_run_id = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
@@ -2101,6 +2118,52 @@ class SqliteRuntimeStore:
                 (run_id, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def review_work_item_result(self, tenant_id: str, user_id: str, task_id: str, run_id: str) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            run = connection.execute(
+                _WORK_ITEM_TASKS + f"""
+                SELECT 1 FROM run_heads AS run JOIN item_tasks USING (task_id)
+                WHERE run.tenant_id = :tenant_id AND run.run_id = :run_id AND {_FINISHED_ITEM_RUN}
+                """, {"tenant_id": tenant_id, "task_id": task_id, "run_id": run_id},
+            ).fetchone()
+            if run is None:
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "choose a finished run of this work item")
+            connection.execute(
+                "INSERT OR IGNORE INTO work_item_result_reviews VALUES (?, ?)", (tenant_id, run_id),
+            )
+            return item
+
+    def list_pending_work_item_actions(self, tenant_id: str, user_id: str, limit: int) -> list[dict[str, Any]]:
+        with self._lock:
+            self._ensure_open()
+            rows = self._connection.execute(f"""
+                WITH RECURSIVE owned AS (
+                    SELECT * FROM work_items WHERE tenant_id = :tenant AND user_id = :user
+                ), tree(root, task_id) AS (
+                    SELECT task_id, task_id FROM owned
+                    UNION ALL
+                    SELECT tree.root, child.task_id FROM tree JOIN task_heads AS child
+                      ON child.parent_task_id = tree.task_id AND child.tenant_id = :tenant
+                )
+                SELECT 'work_item_scope' AS kind, item.task_id AS task_id, task.session_id AS session_id, '' AS run_id,
+                       item.original_text AS title, item.updated_at AS created_at
+                FROM owned AS item JOIN task_heads AS task
+                  ON task.tenant_id = :tenant AND task.task_id = item.task_id
+                WHERE item.verification_command = ''
+                UNION ALL
+                SELECT 'work_item_result', item.task_id, run.session_id, run.run_id,
+                       item.original_text, run.updated_at
+                FROM owned AS item JOIN tree ON tree.root = item.task_id
+                JOIN run_heads AS run ON run.tenant_id = :tenant AND run.task_id = tree.task_id
+                LEFT JOIN work_item_result_reviews AS seen
+                  ON seen.tenant_id = :tenant AND seen.run_id = run.run_id
+                WHERE {_FINISHED_ITEM_RUN} AND seen.run_id IS NULL
+                  AND run.run_id IS NOT item.adopted_verification_run_id
+                ORDER BY created_at DESC, task_id, run_id LIMIT :limit
+                """, {"tenant": tenant_id, "user": user_id, "limit": limit})
+            return [dict(row) for row in rows]
 
     def _read_work_item(
         self, connection: sqlite3.Connection, tenant_id: str, user_id: str, task_id: str
@@ -2126,6 +2189,7 @@ class SqliteRuntimeStore:
             updated_at=row["updated_at"],
             baseline_commit=row["baseline_commit"],
             repository_root=row["repository_root"],
+            workspace_id=row["workspace_id"],
             allowed_paths=tuple(json.loads(row["allowed_paths_json"])),
             verification_command=row["verification_command"],
         )

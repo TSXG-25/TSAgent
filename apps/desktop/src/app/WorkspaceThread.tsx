@@ -51,7 +51,7 @@ function fileStatus(path: string, c: ChangeView): string {
 /** Task-level change preview + verification evidence for one run — the
  *  actual files touched, attribution vs pre-existing user edits, and the
  *  commands that ran with their real outcomes. */
-function RunEvidence({ run }: { run: RunView }) {
+export function RunEvidence({ run }: { run: RunView }) {
   const cont = continuationOf(run);
   const changes = cont?.workspace_changes;
   const verifications = (cont?.observations ?? []).filter(
@@ -109,7 +109,7 @@ function RunEvidence({ run }: { run: RunView }) {
                   {o.result?.ok ? t("wsthread.pass") : t("wsthread.fail")}
                 </em>
                 <code className="ev-path">{o.input?.cmd ?? o.tool}</code>
-                {!!o.result?.content && !o.result?.ok && (
+                {!!o.result?.content && (
                   <pre className="ev-out">{o.result.content.slice(-1200)}</pre>
                 )}
               </li>

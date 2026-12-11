@@ -56,6 +56,7 @@ class WorkItemRecord:
     updated_at: str
     baseline_commit: str
     repository_root: str
+    workspace_id: str
     allowed_paths: tuple[str, ...]
     verification_command: str
 

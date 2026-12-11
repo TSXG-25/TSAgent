@@ -13,6 +13,7 @@ from agent.runtime_store import SUBTASK_SESSION_MARKER, WORKER_LEASE_SECONDS
 from .context_factory import ServiceContextFactory
 from .contracts import (
     AdoptWorkItemVersionRequest,
+    ReviewWorkItemResultRequest,
     ConfirmWorkItemRequest,
     CreateTaskRequest,
     CreateWorkItemRequest,
@@ -880,6 +881,16 @@ class AgentService:
         try:
             item = self._store.adopt_work_item_version(
                 request.tenant_id, request.user_id, request.task_id, request.verification_run_id,
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemSummary(**asdict(item))
+
+    async def review_work_item_result(self, request: ReviewWorkItemResultRequest) -> WorkItemSummary:
+        self._ensure_open()
+        try:
+            item = self._store.review_work_item_result(
+                request.tenant_id, request.user_id, request.task_id, request.run_id,
             )
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
@@ -3171,8 +3182,7 @@ class AgentService:
         return self._fire_summary(record)
 
     async def list_pending_items(self, request: Any) -> list[Any]:
-        """Omni pending overview: the requesting user's pending approvals
-        plus unacknowledged final schedule failures."""
+        """Approvals, final schedule failures and work item decisions for the requesting user."""
         self._ensure_open()
         from .contracts import PendingItemSummary
 
@@ -3218,6 +3228,10 @@ class AgentService:
                     created_at=fire.fired_at,
                 )
             )
+        items.extend(
+            PendingItemSummary(**action, planet="sun", detail="")
+            for action in self._store.list_pending_work_item_actions(request.tenant_id, request.user_id, request.limit)
+        )
         return items
 
     # ---------- persona (Earth workbench) ----------

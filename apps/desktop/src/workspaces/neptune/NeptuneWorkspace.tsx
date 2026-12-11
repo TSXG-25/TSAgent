@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { MEDIA_FILE as MEDIA } from "../../app/artifactLinks";
 import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
@@ -16,7 +17,6 @@ import { StatusBadge } from "../../app/ui";
 /** Media Studio per hand-drawn spec §10 — type tabs | media canvas | ops.
  *  Previews come from the service's guarded, size-capped binary read
  *  (base64 over the transport) — real pixels/playback, not placeholders. */
-const MEDIA = /\.(svg|png|jpe?g|gif|webp|mp4|webm|wav|mp3|glb)$/i;
 const KINDS = { image: /\.(svg|png|jpe?g|gif|webp)$/i, video: /\.(mp4|webm)$/i, audio: /\.(wav|mp3)$/i, "3d": /\.glb$/i, all: /.*/ } as const;
 const TABS: Record<keyof typeof KINDS, I18nKey> = { image: "nep.tab-image", video: "nep.tab-video", audio: "nep.tab-audio", "3d": "nep.tab-3d", all: "nep.tab-all" };
 
@@ -42,31 +42,39 @@ function PreviewBody({ preview, name }: { preview: ArtifactPreview; name: string
 }
 
 export default function NeptuneWorkspace({ ctx }: { ctx: RunCtx }) {
-  return <NeptuneStudio key={ctx.sessionId} ctx={ctx} />;
+  const [query] = useSearchParams();
+  const run = query.get("run");
+  const artifact = query.get("artifact");
+  return <NeptuneStudio key={JSON.stringify([ctx.sessionId, run, artifact])} ctx={ctx}
+    linked={run && artifact ? { runId: run, artifactId: artifact } : null} />;
 }
 
-function NeptuneStudio({ ctx }: { ctx: RunCtx }) {
+type MediaSelection = { runId: string; artifactId: string };
+
+function NeptuneStudio({ ctx, linked }: { ctx: RunCtx; linked: MediaSelection | null }) {
   const { runs, service } = ctx;
   const navigate = useNavigate();
   const scene = SCENES[8];
-  const [mode, setMode] = useState<"generate" | "works">("generate");
+  const [mode, setMode] = useState<"generate" | "works">(linked ? "works" : "generate");
   const [tab, setTab] = useState<keyof typeof KINDS>("all");
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<MediaSelection | null>(linked);
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   const [op, setOp] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 本台产物为默认范围 —— 其他工作台的媒体只有明确勾选才进入列表。
   const [allRuns, setAllRuns] = useState(false);
-  const scope = allRuns ? runs : workspaceRuns(ctx, "neptune");
+  const own = new Set(workspaceRuns(ctx, "neptune"));
+  const scope = allRuns ? runs : runs.filter((r) => own.has(r) || (r.runId === linked?.runId && r.sessionId === ctx.sessionId));
   const visible = scope.flatMap((run) => run.artifacts
-    .filter((artifact) => MEDIA.test(artifact.path) && KINDS[tab].test(artifact.path))
+    .filter((a) => (allRuns || own.has(run) || a.artifactId === linked?.artifactId)
+      && MEDIA.test(a.workspacePath || a.path) && KINDS[tab].test(a.workspacePath || a.path))
     .map((artifact) => ({ run, artifact })));
   const focusedRun = runs.find((run) => run.runId === focusedRunId);
   const cur = focusedRun
     ? visible.find((m) => m.run.runId === focusedRun.runId && m.artifact.artifactId === focusedRun.animation?.videoArtifactId)
-    : visible.find((m) => m.artifact.artifactId === sel) ?? visible[0];
+    : sel ? visible.find((m) => m.run.runId === sel.runId && m.artifact.artifactId === sel.artifactId) : visible[0];
   const work = cur?.run.animation;
-  const isSvg = cur?.artifact.path.endsWith(".svg") ?? false;
+  const isSvg = /\.svg$/i.test(cur?.artifact.workspacePath || cur?.artifact.path || "");
   const [content, setContent] = useState<
     | { kind: "svg"; text: string; stale: boolean; result: string }
     | { kind: "bin"; preview: ArtifactPreview }
@@ -171,7 +179,7 @@ function NeptuneStudio({ ctx }: { ctx: RunCtx }) {
                 </button>
               </h4>
               {visible.map(({ artifact: a, run }) => (
-                <button className={`nep-thumb ${cur?.artifact.artifactId === a.artifactId ? "on" : ""}`} key={a.artifactId} onClick={() => { setFocusedRunId(null); setSel(a.artifactId); setOp(null); }} type="button">
+                <button className={`nep-thumb ${cur?.run.runId === run.runId && cur.artifact.artifactId === a.artifactId ? "on" : ""}`} key={`${run.runId}:${a.artifactId}`} onClick={() => { setFocusedRunId(null); setSel({ runId: run.runId, artifactId: a.artifactId }); setOp(null); }} type="button">
                   <span className="nep-thumb-kind">{a.path.split(".").pop()?.toUpperCase()}</span>
                   <span className="nep-thumb-title" title={a.path}>{run.animation?.styleName ?? a.path.split("/").pop()}</span>
                 </button>

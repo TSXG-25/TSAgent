@@ -23,6 +23,7 @@ export const LOCAL_TRANSPORT_METHODS = [
   "adopt_work_item_version",
   "confirm_work_item",
   "start_work_item",
+  "review_work_item_result",
   "list_approvals",
   "decide_approval",
   "create_session",
@@ -124,6 +125,7 @@ export interface WireMethods {
   adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
   confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
   start_work_item: { params: WireWorkItemLookupRequest; result: WireRunHandle };
+  review_work_item_result: { params: WireReviewWorkItemResultRequest; result: WireWorkItemSummary };
   list_approvals: { params: WireListApprovalsRequest; result: WireApprovalSummary[] };
   decide_approval: { params: WireDecideApprovalRequest; result: WireApprovalSummary };
   create_session: { params: WireCreateSessionRequest; result: WireSessionSummary };
@@ -899,6 +901,7 @@ export interface WirePendingItemSummary {
   fire_id: string;
   planet: string;
   created_at: string;
+  task_id: string;
 }
 
 export interface WirePersonaSuggestionSummary {
@@ -1071,6 +1074,14 @@ export interface WireResumeSummary {
 
 export interface WireRevealResult {
   revealed: boolean;
+}
+
+export interface WireReviewWorkItemResultRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  run_id: string;
 }
 
 export interface WireRollbackPersonaRequest {
@@ -1482,6 +1493,7 @@ export interface WireWorkItemSummary {
   updated_at: string;
   baseline_commit: string;
   repository_root: string;
+  workspace_id: string;
   allowed_paths: string[];
   verification_command: string;
 }

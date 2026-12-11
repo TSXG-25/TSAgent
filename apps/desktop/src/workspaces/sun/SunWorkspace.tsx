@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { SCENES } from "../../app/scenes";
 import { setSidecarPicker } from "../../service/tauriBridge";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
@@ -11,6 +12,7 @@ import SessionRail from "./SessionRail";
 import RunThread from "./RunThread";
 import ApprovalCards from "./ApprovalCards";
 import PendingPanel from "./PendingPanel";
+import { WorkItemList, WorkItemPage } from "./WorkItems";
 import { useSunSessions } from "./useSunSessions";
 import { useSunDialogs } from "./SunDialogs";
 
@@ -23,6 +25,12 @@ import { useSunDialogs } from "./SunDialogs";
 export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
   const { service, sessionId, runs } = ctx;
   const scene = SCENES[0];
+  const [query, setQuery] = useSearchParams();
+  const taskId = query.get("item");
+  const chat = !taskId && query.get("tab") === "chat";
+  const [inboxRevision, setInboxRevision] = useState(0);
+  const itemChanged = () => setInboxRevision((n) => n + 1);
+  const showChat = () => setQuery({ tab: "chat" });
   const { sessions, participants, refresh, newSession, titleOf, viewRun } = useSunSessions(ctx);
   // single shared approval store — same state + decide entrypoint as TaskTray
   const approvals = useSessionApprovals(service, sessionId);
@@ -67,11 +75,11 @@ export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
     <WorkspaceFrame scene={scene} ctx={ctx}>
       <div className="omni3">
         <SessionRail
-          ctx={ctx}
+          ctx={{ ...ctx, selectSession: (sid) => { ctx.selectSession(sid); showChat(); } }}
           sessions={sessions}
           titleOf={titleOf}
           wsList={wsList}
-          onNewSession={newSession}
+          onNewSession={async () => { const session = await newSession(); showChat(); return session; }}
           onSetFolder={setFolder}
           onSessionsChanged={() => void refresh()}
           openPrompt={dialogs.openPrompt}
@@ -83,11 +91,19 @@ export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
 
         {/* ── Main column ── */}
         <main className="omni-col">
-          <PendingPanel ctx={ctx} />
+          <nav className="wi-tabs" aria-label={t("wi.omni-views")}>
+            <Link to="/w/sun" aria-current={!chat ? "page" : undefined}>{t("wi.items")}</Link>
+            <Link to="/w/sun?tab=chat" aria-current={chat ? "page" : undefined}>{t("wi.chat")}</Link>
+          </nav>
+          <PendingPanel ctx={ctx} revision={inboxRevision} />
+          {chat ? <>
           {approvals.length > 0 && <ApprovalCards approvals={approvals} ctx={ctx} />}
           <RunThread approvals={approvals} ctx={ctx} curPhase={curPhase} viewRun={viewRun} wfSteps={wfSteps} />
 
           {workspaceOf(sessionId) && <div className="ws-bound" title={workspaceOf(sessionId)}>📁 {t("sun.bound-to")}: {workspaceOf(sessionId).split("/").pop()}<i onClick={() => setFolder(sessionId, "")}>✕</i></div>}<AgentComposer ctx={{ ...ctx, workspacePath: workspaceOf(sessionId) }} planet="sun" placeholder={t("sun.composer-placeholder")} />
+
+          </> : taskId ? <WorkItemPage key={taskId} ctx={ctx} taskId={taskId} linkedRun={query.get("attempt")}
+            workspaces={wsList} onChange={itemChanged} /> : <WorkItemList ctx={ctx} onChange={itemChanged} />}
 
           {/* status footer — real counts */}
           <footer className="omni-statusbar">

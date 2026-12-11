@@ -42,6 +42,7 @@ class LocalTransportMethod(str, Enum):
     ADOPT_WORK_ITEM_VERSION = "adopt_work_item_version"
     CONFIRM_WORK_ITEM = "confirm_work_item"
     START_WORK_ITEM = "start_work_item"
+    REVIEW_WORK_ITEM_RESULT = "review_work_item_result"
     LIST_APPROVALS = "list_approvals"
     DECIDE_APPROVAL = "decide_approval"
     CREATE_SESSION = "create_session"

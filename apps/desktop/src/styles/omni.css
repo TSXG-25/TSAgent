@@ -521,3 +521,45 @@
 .omni-pending-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .omni-pending-info strong { font-size: 12px; color: var(--text-main); }
 .omni-pending-info small { font-size: 11px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Work items share Omni's reading column. Git evidence stays attached to its attempt. */
+.wi-tabs { display: flex; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--border-base); }
+.wi-tabs a { padding: 11px 0 8px; color: var(--text-muted); text-decoration: none; font-size: 13px; }
+.wi-tabs a[aria-current] { border-bottom: 2px solid var(--planet-accent); color: var(--text-main); }
+.omni-pending { max-height: 24vh; flex-shrink: 0; overflow: auto; }
+.wi-page { overflow: auto; flex: 1; min-height: 0; padding: clamp(14px,3vw,36px); color: var(--text-main); }
+.wi-page > * { max-width: 780px; margin-inline: auto; }
+.wi-page h2 { margin-block: 12px; line-height: 1.35; font-size: clamp(19px,2.2vw,27px); overflow-wrap: anywhere; }
+.wi-page h3 { font-size: 15px; }
+.wi-page h4 { font-size: 13px; }
+.wi-page h3 small, .wi-page small { color: var(--text-muted); font-weight: normal; }
+.wi-capture, .wi-fields { display: grid; gap: 10px; }
+.wi-capture .btn { justify-self: end; display: inline-flex; gap: 5px; align-items: center; }
+.wi-page :is(input,textarea,select) { box-sizing: border-box; width: 100%; background: var(--bg-panel, #121b29); color: var(--text-main); font: inherit; padding: 8px 10px; border: 1px solid var(--border-base); border-radius: 5px; }
+.wi-page textarea { resize: vertical; }
+.wi-page :is(button,a,textarea,select,input):focus-visible, .wi-tabs a:focus-visible { outline: 2px solid var(--planet-accent); outline-offset: 2px; }
+.wi-page blockquote { border-inline-start: 2px solid var(--planet-accent); padding-inline-start: 12px; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wi-cards { list-style: none; padding: 0; }
+.wi-cards a, .wi-history a { display: flex; align-items: center; gap: 10px; padding: 12px 6px; color: var(--text-main); text-decoration: none; border-bottom: 1px solid var(--border-base); }
+.wi-cards a:hover, .wi-history a:hover { background: var(--accent-fill); }
+.wi-cards a > div { display: grid; gap: 4px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.wi-cards em, .wi-history span, .wi-next { font-size: 12px; color: var(--text-muted); }
+.wi-fields { min-width: 0; padding: 12px; border: 1px solid var(--border-base); border-radius: 6px; }
+.wi-fields legend, .wi-next label { color: var(--text-muted); font-size: 12px; }
+.wi-fields label { display: grid; gap: 5px; font-size: 13px; }
+.wi-fields > .ven-link { justify-self: start; }
+.wi-actions, .wi-next, .wi-next form, .wi-version { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+.wi-next, .wi-version { padding-block: 12px; }
+.wi-next form { flex: 1; }
+.wi-next input { width: auto; flex: 1; }
+.wi-version { border-block: 1px solid var(--border-base); margin-block: 16px; }
+.wi-version > div { display: grid; gap: 3px; min-width: 0; }
+.wi-version a { color: var(--planet-accent); }
+.wi-page code, .wi-page dd, .wi-next span { overflow-wrap: anywhere; }
+.wi-facts { display: grid; grid-template-columns: minmax(80px, 28%) minmax(0,1fr); gap: 6px 12px; font-size: 12px; }
+.wi-facts dt { color: var(--text-muted); }
+.wi-facts dd { margin: 0; white-space: pre-wrap; }
+.wi-history a { flex-wrap: wrap; font-size: 12px; }
+.wi-history [aria-current] { box-shadow: inset 2px 0 var(--planet-accent); padding-inline-start: 12px; background: var(--accent-fill); }
+.wi-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22em; overflow: auto; }
+.wi-page [role=alert] { color: var(--st-danger); }

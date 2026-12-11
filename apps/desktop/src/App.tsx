@@ -228,7 +228,10 @@ function App() {
           selectWorkspaceRun(service.identity.tenantId, view.sessionId, planet, runId);
           setIsTaskTrayOpen(Boolean(destination.showApprovals));
         }
-        navigate(`/w/${planet}`);
+        const search = destination?.artifactId
+          ? new URLSearchParams({ run: runId, artifact: destination.artifactId }).toString()
+          : planet === "sun" ? "tab=chat" : "";
+        navigate({ pathname: `/w/${planet}`, search });
       })
       .catch((error) => setServiceError(toServiceError(error)));
   };
@@ -271,7 +274,7 @@ function App() {
       });
       clearDraftIfUnchanged(requestDraftKey, submitted);
       setIsCreateOpen(false);
-      navigate("/w/sun");
+      navigate("/w/sun?tab=chat");
     } catch (error) {
       setServiceError(toServiceError(error));
     }

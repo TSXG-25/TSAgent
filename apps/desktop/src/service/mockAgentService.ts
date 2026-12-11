@@ -23,6 +23,9 @@ import {
   type HistoryEntry,
   type ModelEntry,
   type PendingItem,
+  type WorkItemDetail,
+  type WorkItemLookup,
+  type WorkItemScope,
   type PersonaCore,
   type PersonaExpression,
   type PersonaSuggestionSummary,
@@ -173,6 +176,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   identity: DesktopIdentity;
 
   private readonly snapshots = new Map<string, RunSnapshot>();
+  private readonly workItems = new Map<string, WorkItemDetail>();
+  private readonly workItemRequests = new Map<string, string>();
+  private readonly reviewedResults = new Set<string>();
   private readonly artifacts = new Map<string, ArtifactSummary[]>();
   private readonly artifactText = new Map<string, string>();
   private readonly events = new Map<string, RunEvent[]>();
@@ -352,7 +358,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
 
   async listSessions(): Promise<SessionSummary[]> {
     const bySession = new Map<string, SessionSummary>();
+    const itemSessions = new Set([...this.workItems.values()].map(({ item }) => item.sessionId));
     for (const run of this.snapshots.values()) {
+      if (itemSessions.has(run.sessionId)) continue;
       if (!this.extraSessions.some((s) => s.sessionId === run.sessionId) && this.removedSessions.has(run.sessionId)) continue;
       const existing = bySession.get(run.sessionId);
       bySession.set(run.sessionId, {
@@ -494,6 +502,96 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       ...w,
       memberCount: [...this.sessionWorkspaces.values()].filter((id) => id === w.workspaceId).length,
     }));
+  }
+
+  private workItem(taskId: string): WorkItemDetail {
+    const detail = this.workItems.get(taskId);
+    if (!detail) throw clientError("WORK_ITEM_NOT_FOUND", "Work item not found");
+    return detail;
+  }
+
+  async createWorkItem({ originalText, requestId }: { originalText: string; requestId?: string }) {
+    const existing = requestId && this.workItemRequests.get(requestId);
+    if (existing) {
+      const { item } = this.workItem(existing);
+      if (item.originalText !== originalText) throw clientError("IDEMPOTENCY_CONFLICT", "Request already used");
+      return clone(item);
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const item = {
+      taskId: `task-${id}`, sessionId: `item-${id}`, originalText, createdAt: now, updatedAt: now,
+      goal: "", nextStep: "", adoptedVerificationRunId: null, baselineCommit: "", repositoryRoot: "", workspaceId: "",
+      allowedPaths: [], verificationCommand: "",
+    };
+    this.workItems.set(item.taskId, { item, runs: [], verifications: [] });
+    if (requestId) this.workItemRequests.set(requestId, item.taskId);
+    return clone(item);
+  }
+
+  async listWorkItems({ limit = 100 }: { limit?: number; requestId?: string } = {}) {
+    return clone([...this.workItems.values()].map((d) => d.item)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit));
+  }
+
+  async getWorkItem({ taskId }: WorkItemLookup) { return clone(this.workItem(taskId)); }
+
+  async updateWorkItem({ taskId, goal, nextStep }: WorkItemLookup & { goal: string; nextStep: string }) {
+    const { item } = this.workItem(taskId);
+    if (goal !== item.goal) item.verificationCommand = "";
+    Object.assign(item, { goal, nextStep, updatedAt: new Date().toISOString() });
+    return clone(item);
+  }
+
+  async confirmWorkItem(request: WorkItemScope) {
+    const { item } = this.workItem(request.taskId);
+    const path = this.workspaces.find((w) => w.workspaceId === request.workspaceId)?.path;
+    if (!path || (item.repositoryRoot && item.repositoryRoot !== path)) throw clientError("INVALID_REQUEST", "Choose the item's repository");
+    this.sessionWorkspaces.set(item.sessionId, request.workspaceId);
+    Object.assign(item, {
+      repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
+      allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand, updatedAt: new Date().toISOString(),
+    });
+    return clone(item);
+  }
+
+  async startWorkItem({ taskId, requestId }: WorkItemLookup) {
+    const { item, runs, verifications } = this.workItem(taskId);
+    if (!item.verificationCommand) throw clientError("INVALID_REQUEST", "Confirm scope first");
+    const handle = await this.startRun({ sessionId: item.sessionId, originPlanet: "mars", requestText: item.goal, requestId });
+    const snapshot = this.snapshots.get(handle.runId)!;
+    if (runs.some((r) => r.runId === handle.runId)) return toHandle(clone(snapshot));
+    const now = new Date().toISOString();
+    const adopted = verifications.find((v) => v.runId === item.adoptedVerificationRunId);
+    const candidateCommit = `mock-${handle.runId}`;
+    const output = "Mock verification";
+    snapshot.status = "completed";
+    snapshot.updatedAt = now;
+    snapshot.output = { runId: handle.runId, revision: 1, text: output, evidenceIds: [], artifactIds: [], createdAt: now };
+    this.artifacts.set(handle.runId, []);
+    this.events.set(handle.runId, [event(snapshot, 1, `${handle.runId}-checked`, "run_completed", output, "", "success")]);
+    runs.unshift({ runId: handle.runId, sessionId: item.sessionId, status: snapshot.status, updatedAt: now });
+    verifications.unshift({ runId: handle.runId, baseCommit: adopted?.candidateCommit ?? item.baselineCommit,
+      candidateCommit, command: item.verificationCommand, exitCode: 0, checkedAt: now });
+    return toHandle(clone(snapshot));
+  }
+
+  async adoptWorkItemVersion({ taskId, verificationRunId }: WorkItemLookup & { verificationRunId: string }) {
+    const { item, verifications } = this.workItem(taskId);
+    if (!verifications.some((v) => v.runId === verificationRunId && v.exitCode === 0)) throw clientError("INVALID_REQUEST", "Choose a passing verification");
+    item.adoptedVerificationRunId = verificationRunId;
+    item.updatedAt = new Date().toISOString();
+    this.reviewedResults.add(verificationRunId);
+    return clone(item);
+  }
+
+  async reviewWorkItemResult({ taskId, runId }: WorkItemLookup & { runId: string }) {
+    const { item, runs } = this.workItem(taskId);
+    if (!runs.some((r) => r.runId === runId && ["completed", "failed", "timed_out", "cancelled"].includes(r.status))) {
+      throw clientError("INVALID_REQUEST", "Choose a finished run");
+    }
+    this.reviewedResults.add(runId);
+    return clone(item);
   }
 
   private settings = {
@@ -993,7 +1091,18 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
         planet: "",
         createdAt: a.createdAt,
       }));
-    return [...approvals, ...failures];
+    const decisions: PendingItem[] = [];
+    for (const { item, runs } of this.workItems.values()) {
+      const base = { taskId: item.taskId, sessionId: item.sessionId, runId: "", title: item.originalText,
+        detail: "", approvalId: "", scheduleId: "", fireId: "", planet: "sun", createdAt: item.updatedAt };
+      if (!item.verificationCommand) decisions.push({ ...base, kind: "work_item_scope" });
+      for (const run of runs) {
+        if (["completed", "failed", "timed_out", "cancelled"].includes(run.status) && !this.reviewedResults.has(run.runId)) {
+          decisions.push({ ...base, kind: "work_item_result", runId: run.runId, sessionId: run.sessionId, createdAt: run.updatedAt });
+        }
+      }
+    }
+    return [...approvals, ...failures, ...decisions];
   }
 
   async listModelEntries(): Promise<ModelEntry[]> {

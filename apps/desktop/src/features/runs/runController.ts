@@ -1,3 +1,4 @@
+import { readAllEvents } from "./runHistory";
 import {
   AgentServiceClientError,
   type DesktopAgentServiceClient,
@@ -376,7 +377,7 @@ export class RunController {
     const request = locator(snapshot);
     const [artifacts, events] = await Promise.all([
       this.client.listArtifacts(request),
-      this.readAllEvents(request, afterSequence),
+      readAllEvents(this.client, request, afterSequence),
     ]);
     const view = toRunView(snapshot, artifacts, events);
     this.projectRuntimeWorkflowIfMissing(view);
@@ -386,23 +387,6 @@ export class RunController {
       eventIds,
     });
     return view;
-  }
-
-  /** Drains the event stream — the sidecar may end a batch at a terminal
-   *  event (run_blocked) even when history continues, so a short page is not
-   *  end-of-stream.  Page until an empty batch or no cursor progress. */
-  private async readAllEvents(request: Omit<EventStreamRequest, "afterSequence">, afterSequence: number): Promise<RunEvent[]> {
-    const pageSize = request.limit ?? 100;
-    const events: RunEvent[] = [];
-    let cursor = afterSequence;
-    for (;;) {
-      const batch = await this.client.readEvents({ ...request, afterSequence: cursor, limit: pageSize });
-      if (batch.length === 0) return events;
-      events.push(...batch);
-      const last = batch[batch.length - 1].sequenceNumber;
-      if (last <= cursor) return events;
-      cursor = last;
-    }
   }
 
   /** Local snapshots carry no workflow records — the durable stage events

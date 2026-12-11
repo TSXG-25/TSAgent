@@ -18,7 +18,7 @@ function Location() {
   return <output aria-label="location">{JSON.stringify({ path: location.pathname, state: location.state })}</output>;
 }
 
-function mount(service: MockAgentServiceClient, runs: RunView[] = []) {
+function mount(service: MockAgentServiceClient, runs: RunView[] = [], entry = "/") {
   const startRun = vi.fn(async () => createNewRun("animation", 1));
   const selectSessionFor = vi.fn();
   const openRun = vi.fn();
@@ -26,9 +26,24 @@ function mount(service: MockAgentServiceClient, runs: RunView[] = []) {
     service, sessionId: SESSION, runs, activeRun: null,
     controller: { startRun, loadTenantCatalog: vi.fn() }, openRun, selectSessionFor, reportError: vi.fn(),
   } as unknown as RunCtx;
-  const { container } = render(<MemoryRouter><NeptuneWorkspace ctx={ctx} /><Location /></MemoryRouter>);
+  const { container } = render(<MemoryRouter initialEntries={[entry]}><NeptuneWorkspace ctx={ctx} /><Location /></MemoryRouter>);
   return { startRun, selectSessionFor, openRun, container };
 }
+
+test("an Omni result link opens the selected Run's movie even when another Run has the same artifact id", async () => {
+  const service = new MockAgentServiceClient();
+  const read = vi.spyOn(service, "readArtifactPreview").mockResolvedValue({
+    artifactId: "movie", result: "ok", mime: "video/mp4", dataB64: "AAAA", size: 3, stale: false,
+  });
+  const runs = ["neptune", "mars"].map((originPlanet): RunView => ({
+    ...createNewRun("render", 1), runId: originPlanet, originPlanet, sessionId: SESSION,
+    artifacts: [{ artifactId: "movie", path: "clip.mp4", reference: "clip.mp4",
+      kind: "text", size: "3", updatedAt: "", status: "verified" }],
+  }));
+  const { container } = mount(service, runs, "/w/neptune?run=mars&artifact=movie");
+  await waitFor(() => expect(container.querySelector("video")?.src).toBe("data:video/mp4;base64,AAAA"));
+  expect(read.mock.calls.map(([req]) => req.runId)).toEqual(["mars"]);
+});
 
 test("Neptune filters styles and admits the selected animation with the default dimensions", async () => {
   const service = new MockAgentServiceClient();

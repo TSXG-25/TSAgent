@@ -875,6 +875,19 @@ class AdoptWorkItemVersionRequest(WorkItemLookupRequest):
 
 
 @dataclass(frozen=True)
+class ReviewWorkItemResultRequest(WorkItemLookupRequest):
+    run_id: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, "run_id", _required_identifier(self.run_id, "run_id"))
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ReviewWorkItemResultRequest":
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["task_id"], value["run_id"])
+
+
+@dataclass(frozen=True)
 class ConfirmWorkItemRequest(WorkItemLookupRequest):
     workspace_id: str
     goal: str
@@ -913,6 +926,7 @@ class WorkItemSummary:
     updated_at: str
     baseline_commit: str
     repository_root: str
+    workspace_id: str
     allowed_paths: tuple[str, ...]
     verification_command: str
 
@@ -928,6 +942,7 @@ class WorkItemSummary:
             "updated_at": self.updated_at,
             "baseline_commit": self.baseline_commit,
             "repository_root": self.repository_root,
+            "workspace_id": self.workspace_id,
             "allowed_paths": list(self.allowed_paths),
             "verification_command": self.verification_command,
         }
@@ -1247,10 +1262,9 @@ class ScheduleFireSummary:
 
 @dataclass(frozen=True)
 class PendingItemSummary:
-    """One Omni pending entry — approval waiting across sessions, or a
-    final schedule failure not yet acknowledged."""
+    """An action in the current user's Omni inbox."""
 
-    kind: str  # approval | schedule_failure
+    kind: str
     session_id: str
     run_id: str
     title: str
@@ -1260,6 +1274,7 @@ class PendingItemSummary:
     fire_id: str = ""
     planet: str = ""
     created_at: str = ""
+    task_id: str = ""
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -1273,6 +1288,7 @@ class PendingItemSummary:
             "fire_id": self.fire_id,
             "planet": self.planet,
             "created_at": self.created_at,
+            "task_id": self.task_id,
         }
 
 

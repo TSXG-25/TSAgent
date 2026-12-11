@@ -33,6 +33,10 @@ import {
   type ScheduleSummary,
   type ModelEntry,
   type PendingItem,
+  type WorkItemSummary,
+  type WorkItemDetail,
+  type WorkItemLookup,
+  type WorkItemScope,
   type PersonaCore,
   type PersonaExpression,
   type PersonaSummary,
@@ -134,6 +138,7 @@ import type {
   WireRunOutput,
   WireRunSnapshot,
   WirePendingItemSummary,
+  WireWorkItemSummary,
   WireModelEntrySummary,
   WirePersonaSummary,
   WirePersonaVersionSummary,
@@ -445,6 +450,7 @@ function mapScheduleFire(raw: WireScheduleFireSummary): ScheduleFireSummary {
 
 function mapPendingItem(raw: WirePendingItemSummary): PendingItem {
   return {
+    taskId: raw.task_id,
     kind: (optionalString(raw.kind) ?? "approval") as PendingItem["kind"],
     sessionId: optionalString(raw.session_id) ?? "",
     runId: optionalString(raw.run_id) ?? "",
@@ -458,6 +464,15 @@ function mapPendingItem(raw: WirePendingItemSummary): PendingItem {
   };
 }
 
+function mapWorkItem(raw: WireWorkItemSummary): WorkItemSummary {
+  return {
+    taskId: raw.task_id, sessionId: raw.session_id, originalText: raw.original_text,
+    goal: raw.goal, nextStep: raw.next_step, adoptedVerificationRunId: raw.adopted_verification_run_id,
+    createdAt: raw.created_at, updatedAt: raw.updated_at, baselineCommit: raw.baseline_commit,
+    repositoryRoot: raw.repository_root, workspaceId: raw.workspace_id, allowedPaths: raw.allowed_paths,
+    verificationCommand: raw.verification_command,
+  };
+}
 
 
 function mapModelEntry(raw: WireModelEntrySummary): ModelEntry {
@@ -845,6 +860,63 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
 
   async listTasks(scope: SessionScope): Promise<TaskRecord[]> {
     return (await this.call("list_tasks", this.ids(scope, "get_task"))).map(mapTaskRecord);
+  }
+
+  async createWorkItem(request: { originalText: string; requestId?: string }) {
+    return mapWorkItem(await this.call("create_work_item", {
+      ...this.userIds(request, "create_work_item"), original_text: request.originalText,
+    }));
+  }
+
+  async listWorkItems(request: { limit?: number; requestId?: string } = {}) {
+    return (await this.call("list_work_items", {
+      ...this.userIds(request, "list_work_items"), limit: request.limit,
+    })).map(mapWorkItem);
+  }
+
+  async getWorkItem(request: WorkItemLookup): Promise<WorkItemDetail> {
+    const raw = await this.call("get_work_item", {
+      ...this.userIds(request, "get_work_item"), task_id: request.taskId,
+    });
+    return {
+      item: mapWorkItem(raw.item),
+      runs: raw.runs.map((r) => ({ runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at })),
+      verifications: raw.verifications.map((v) => ({
+        runId: v.run_id, baseCommit: v.base_commit, candidateCommit: v.candidate_commit,
+        command: v.command, exitCode: v.exit_code, checkedAt: v.checked_at,
+      })),
+    };
+  }
+
+  async updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }) {
+    return mapWorkItem(await this.call("update_work_item", {
+      ...this.userIds(request, "update_work_item"), task_id: request.taskId, goal: request.goal, next_step: request.nextStep,
+    }));
+  }
+
+  async confirmWorkItem(request: WorkItemScope) {
+    return mapWorkItem(await this.call("confirm_work_item", {
+      ...this.userIds(request, "confirm_work_item"), task_id: request.taskId, workspace_id: request.workspaceId,
+      goal: request.goal, allowed_paths: request.allowedPaths, verification_command: request.verificationCommand,
+    }));
+  }
+
+  async startWorkItem(request: WorkItemLookup) {
+    return mapRunHandle(await this.call("start_work_item", {
+      ...this.userIds(request, "start_work_item"), task_id: request.taskId,
+    }));
+  }
+
+  async adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }) {
+    return mapWorkItem(await this.call("adopt_work_item_version", {
+      ...this.userIds(request, "adopt_work_item_version"), task_id: request.taskId, verification_run_id: request.verificationRunId,
+    }));
+  }
+
+  async reviewWorkItemResult(request: WorkItemLookup & { runId: string }) {
+    return mapWorkItem(await this.call("review_work_item_result", {
+      ...this.userIds(request, "review_work_item_result"), task_id: request.taskId, run_id: request.runId,
+    }));
   }
 
   async getTask(request: TaskLookupRequest): Promise<TaskRecord> {
@@ -1492,10 +1564,12 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     request: { sessionId: string; requestId?: string },
     operation: LocalClientOperation,
   ): { tenant_id: string; user_id: string; session_id: string; request_id: string } {
+    return { ...this.userIds(request, operation), session_id: request.sessionId };
+  }
+
+  private userIds(request: { requestId?: string }, operation: LocalClientOperation) {
     return {
-      tenant_id: this.identity.tenantId,
-      user_id: this.identity.userId,
-      session_id: request.sessionId,
+      tenant_id: this.identity.tenantId, user_id: this.identity.userId,
       request_id: request.requestId ?? this.nextRequestId(operation),
     };
   }

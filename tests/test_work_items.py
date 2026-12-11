@@ -92,6 +92,58 @@ def test_item_and_delegated_sessions_stay_off_the_session_list(tmp_path):
     asyncio.run(scenario())
 
 
+def test_inbox_separates_reading_a_result_from_adopting_its_commit(tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+
+        async def pending(**scope):
+            reply = await rpc(dispatcher, "list_pending_items", session_id="omni", **scope)
+            assert reply["ok"], reply
+            return [(x["kind"], x["task_id"], x["run_id"]) for x in reply["result"]]
+
+        try:
+            item = (await rpc(dispatcher, "create_work_item", original_text="Investigate the parser"))["result"]
+            task = item["task_id"]
+            assert await pending() == [("work_item_scope", task, "")]
+            store.upsert_workspace(TENANT, "repo", path=str(tmp_path))
+            store.confirm_work_item(TENANT, USER, task, workspace_id="repo", registered_path=str(tmp_path),
+                                    repository_root=str(tmp_path), baseline_commit="1" * 40, goal="Fix parsing",
+                                    allowed_paths=("parser.py",), verification_command="pytest")
+            assert (await rpc(dispatcher, "get_work_item", task_id=task))["result"]["item"]["workspace_id"] == "repo"
+            assert await pending() == []
+            child = (await rpc(dispatcher, "create_task", session_id=item["session_id"], parent_task_id=task, origin_planet="mars"))["result"]
+            for run, status in [("v2", "COMPLETED"), ("v3", "FAILED_TERMINAL"), ("v4", "RUNNING")]:
+                store.initialize_run(TENANT, "child-session", run, request_id=run, task_id=child["task_id"], run_status=status)
+            store.record_work_item_verification(TENANT, task, "v2", base_commit="1" * 40,
+                                                candidate_commit="2" * 40, command="pytest", exit_code=0)
+            assert set(await pending()) == {("work_item_result", task, "v2"), ("work_item_result", task, "v3")}
+            assert await pending(user_id="someone-else") == []
+            assert await pending(tenant_id="other-tenant") == []
+            wrong_owner = await rpc(dispatcher, "review_work_item_result", task_id=task, run_id="v3", user_id="someone-else")
+            assert wrong_owner["error"]["code"] == "WORK_ITEM_NOT_FOUND"
+            active = await rpc(dispatcher, "review_work_item_result", task_id=task, run_id="v4")
+            assert active["error"]["code"] == "INVALID_REQUEST"
+            other = (await rpc(dispatcher, "create_work_item", original_text="Different target", request_id="other"))["result"]
+            misplaced = await rpc(dispatcher, "review_work_item_result", task_id=other["task_id"], run_id="v3")
+            assert misplaced["error"]["code"] == "INVALID_REQUEST"
+            assert (await rpc(dispatcher, "adopt_work_item_version", task_id=task, verification_run_id="v2"))["ok"]
+            reviewed = await rpc(dispatcher, "review_work_item_result", task_id=task, run_id="v3")
+            assert reviewed["result"]["adopted_verification_run_id"] == "v2"
+        finally:
+            await dispatcher.close()
+            store.close()
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            assert await pending() == [("work_item_scope", other["task_id"], "")]
+            assert (await rpc(dispatcher, "get_work_item", task_id=task))["result"]["item"]["adopted_verification_run_id"] == "v2"
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
 def test_failed_item_insert_rolls_back_the_task_session_and_owner(tmp_path):
     with SqliteRuntimeStore.open(tmp_path / "runtime.sqlite") as store:
         store.connection.execute("""

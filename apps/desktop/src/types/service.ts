@@ -580,6 +580,7 @@ export interface PendingItem {
   fireId: string;
   planet: string;
   createdAt: string;
+  taskId?: string;
 }
 
 export interface CreateScheduleRequest {
@@ -1270,6 +1271,63 @@ export interface SessionCatalogClient {
   listSessions(request: ListSessionsRequest): Promise<SessionSummary[]>;
 }
 
+export interface WorkItemSummary {
+  taskId: string;
+  sessionId: string;
+  originalText: string;
+  goal: string;
+  nextStep: string;
+  adoptedVerificationRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  baselineCommit: string;
+  repositoryRoot: string;
+  workspaceId: string;
+  allowedPaths: string[];
+  verificationCommand: string;
+}
+
+export interface WorkItemVerification {
+  runId: string;
+  baseCommit: string;
+  candidateCommit: string;
+  command: string;
+  exitCode: number;
+  checkedAt: string;
+}
+
+export interface WorkItemAttempt {
+  runId: string;
+  sessionId: string;
+  status: RunStatus;
+  updatedAt: string;
+}
+
+export interface WorkItemDetail {
+  item: WorkItemSummary;
+  runs: WorkItemAttempt[];
+  verifications: WorkItemVerification[];
+}
+
+export interface WorkItemLookup { taskId: string; requestId?: string }
+export interface WorkItemScope extends WorkItemLookup {
+  workspaceId: string;
+  goal: string;
+  allowedPaths: string[];
+  verificationCommand: string;
+}
+
+export interface WorkItemClient {
+  createWorkItem(request: { originalText: string; requestId?: string }): Promise<WorkItemSummary>;
+  listWorkItems(request?: { limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
+  getWorkItem(request: WorkItemLookup): Promise<WorkItemDetail>;
+  updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }): Promise<WorkItemSummary>;
+  confirmWorkItem(request: WorkItemScope): Promise<WorkItemSummary>;
+  startWorkItem(request: WorkItemLookup): Promise<RunHandle>;
+  adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }): Promise<WorkItemSummary>;
+  reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
+}
+
 /** Task tree catalog — delegation units that Runs attach to. */
 export interface TaskCatalogClient {
   createTask(request: CreateTaskRequest): Promise<TaskHandle>;
@@ -1309,7 +1367,7 @@ export interface WindowClient {
   displayTicket(scope: SessionScope): Promise<DisplayTicket>;
 }
 
-export interface DesktopAgentServiceClient extends AgentServiceClient, RunCatalogClient, TaskCatalogClient, ApprovalClient, SessionCatalogClient, HandoffClient, HistoryClient, ScheduleClient, ProfileClient, SettingsClient, WorkspaceClient, CapabilityClient, WebSearchClient, SkillClient, DelegationClient, MemoryClient, ParticipantClient, JupiterClient, WorkspaceFilesClient, EvaluationClient, WorkflowCatalogClient, WorkflowGraphClient, MotifClient, WindowClient, PersonaClient {
+export interface DesktopAgentServiceClient extends AgentServiceClient, RunCatalogClient, TaskCatalogClient, WorkItemClient, ApprovalClient, SessionCatalogClient, HandoffClient, HistoryClient, ScheduleClient, ProfileClient, SettingsClient, WorkspaceClient, CapabilityClient, WebSearchClient, SkillClient, DelegationClient, MemoryClient, ParticipantClient, JupiterClient, WorkspaceFilesClient, EvaluationClient, WorkflowCatalogClient, WorkflowGraphClient, MotifClient, WindowClient, PersonaClient {
   readonly mode: DesktopAgentServiceMode;
   readonly identity: DesktopIdentity;
   /** Resolve the backend health before the UI begins using the client. */

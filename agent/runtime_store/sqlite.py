@@ -485,6 +485,7 @@ class SqliteRuntimeStore:
                     updated_at TEXT NOT NULL,
                     baseline_commit TEXT NOT NULL DEFAULT '',
                     repository_root TEXT NOT NULL DEFAULT '',
+                    scope_requested INTEGER NOT NULL DEFAULT 0,
                     allowed_paths_json TEXT NOT NULL DEFAULT '[]',
                     verification_command TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (tenant_id, task_id),
@@ -1099,6 +1100,9 @@ class SqliteRuntimeStore:
             ):
                 if name not in item_columns:
                     connection.execute(f"ALTER TABLE work_items ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
+            if "scope_requested" not in item_columns:
+                connection.execute("ALTER TABLE work_items ADD COLUMN scope_requested INTEGER NOT NULL DEFAULT 0")
+                connection.execute("UPDATE work_items SET scope_requested = 1 WHERE baseline_commit <> ''")
             now = _now()
             if row is None:
                 generation = expected_store_generation or uuid.uuid4().hex
@@ -1937,6 +1941,15 @@ class SqliteRuntimeStore:
             self._ensure_open()
             return self._read_work_item(self._connection, tenant_id, user_id, task_id)
 
+    def request_work_item_scope(self, tenant_id: str, user_id: str, task_id: str) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            connection.execute(
+                """UPDATE work_items SET scope_requested = 1, updated_at = ?
+                   WHERE tenant_id = ? AND user_id = ? AND task_id = ? AND scope_requested = 0""",
+                (_now(), tenant_id, user_id, task_id),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
     def update_work_item(
         self, tenant_id: str, user_id: str, task_id: str, *, goal: str, next_step: str
     ) -> WorkItemRecord:
@@ -1979,7 +1992,7 @@ class SqliteRuntimeStore:
             self._assign_session_workspace_tx(connection, tenant_id, item.session_id, workspace_id)
             connection.execute(
                 """
-                UPDATE work_items SET repository_root = ?, baseline_commit = ?, goal = ?,
+                UPDATE work_items SET scope_requested = 1, repository_root = ?, baseline_commit = ?, goal = ?,
                     allowed_paths_json = ?, verification_command = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
@@ -2151,7 +2164,7 @@ class SqliteRuntimeStore:
                        item.original_text AS title, item.updated_at AS created_at
                 FROM owned AS item JOIN task_heads AS task
                   ON task.tenant_id = :tenant AND task.task_id = item.task_id
-                WHERE item.verification_command = ''
+                WHERE item.scope_requested = 1 AND item.verification_command = ''
                 UNION ALL
                 SELECT 'work_item_result', item.task_id, run.session_id, run.run_id,
                        item.original_text, run.updated_at
@@ -2191,6 +2204,7 @@ class SqliteRuntimeStore:
             repository_root=row["repository_root"],
             workspace_id=row["workspace_id"],
             allowed_paths=tuple(json.loads(row["allowed_paths_json"])),
+            scope_requested=bool(row["scope_requested"]),
             verification_command=row["verification_command"],
         )
 

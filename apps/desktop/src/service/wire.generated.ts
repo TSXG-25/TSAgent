@@ -21,6 +21,7 @@ export const LOCAL_TRANSPORT_METHODS = [
   "get_work_item",
   "update_work_item",
   "adopt_work_item_version",
+  "request_work_item_scope",
   "confirm_work_item",
   "start_work_item",
   "review_work_item_result",
@@ -123,6 +124,7 @@ export interface WireMethods {
   get_work_item: { params: WireWorkItemLookupRequest; result: WireWorkItemDetail };
   update_work_item: { params: WireUpdateWorkItemRequest; result: WireWorkItemSummary };
   adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
+  request_work_item_scope: { params: WireWorkItemLookupRequest; result: WireWorkItemSummary };
   confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
   start_work_item: { params: WireWorkItemLookupRequest; result: WireRunHandle };
   review_work_item_result: { params: WireReviewWorkItemResultRequest; result: WireWorkItemSummary };
@@ -1495,6 +1497,7 @@ export interface WireWorkItemSummary {
   repository_root: string;
   workspace_id: string;
   allowed_paths: string[];
+  scope_requested: boolean;
   verification_command: string;
 }
 

@@ -59,7 +59,7 @@ d 批离线联调用 Chromium 操作 Omni，通过 HTTP Sidecar、临时 SQLite 
 
 ### 事项与版本怎么存
 
-- `work_items` 按租户和用户读写，与根 `task_id` 一对一。创建事项时会话、根 Task 和事项记录一次写入。事项可先保存原话，再选项目和确认目标。跨台委派沿用子 Task 和 Handoff。
+- `work_items` 按租户和用户读写，与根 `task_id` 一对一。创建事项时会话、根 Task 和事项记录一次写入。随手记下只进入事项列表。点「开始」才进入待确认范围，确认后点「交给 Mars 执行」才创建 Run。已开始的事项更改目标后需要重新确认。跨台委派沿用子 Task 和 Handoff。
 - c 批的 `confirm_work_item` 在同一事务绑定事项会话的工作区并保存初始基线。再次确认同一仓库可以改范围和核验命令，基线仍指向第一次确认的提交。派发快照记录工作目录和命令，已有采用版本时从对应核验记录的提交开始。
 - 事项会话保存上下文和默认目录，同时接纳的 Run 各用自己的 worktree。宿主用固定 Git 身份在事项分支保存候选提交，提交信息带事项 ID 和 Run ID。Mars 核验固定下来的候选提交，将 Run、提交号和核验结果写入同一条记录。事项采用时直接引用该提交的通过记录，Omni 从这条记录回看改动和测试，下一次执行从其中的提交开始。 [并行回归](../../tests/test_v23c_service_e2e.py)
 - `SunWorkspace` 承载 Omni 事项入口。`LocalAgentServiceClient` 调用 Service 的事项读写和派发接口。`create_task`、`get_task`、`list_runs_for_task` 和 `delegate_run` 提供现有任务树和执行历史。Service 据事项 ID 读取持久身份与采用版本，Omni 和 Mars 回看同一批执行证据。

@@ -196,6 +196,7 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.ADOPT_WORK_ITEM_VERSION: _plain(
         c.AdoptWorkItemVersionRequest, c.WorkItemSummary, "adopt_work_item_version"
     ),
+    M.REQUEST_WORK_ITEM_SCOPE: _plain(c.WorkItemLookupRequest, c.WorkItemSummary, "request_work_item_scope"),
     M.CONFIRM_WORK_ITEM: _plain(c.ConfirmWorkItemRequest, c.WorkItemSummary, "confirm_work_item"),
     M.START_WORK_ITEM: _plain(c.WorkItemLookupRequest, c.RunHandle, "start_work_item"),
     M.REVIEW_WORK_ITEM_RESULT: _plain(c.ReviewWorkItemResultRequest, c.WorkItemSummary, "review_work_item_result"),

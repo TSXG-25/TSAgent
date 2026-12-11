@@ -112,6 +112,7 @@ Work item methods take `tenant_id`, `user_id`, and `request_id`.
 | `update_work_item` | `task_id`, `goal`, `next_step` | Updated item |
 | `adopt_work_item_version` | `task_id`, `verification_run_id` | Item pointing to the chosen passing verification |
 | `review_work_item_result` | `task_id`, `run_id` | Acknowledges one terminal attempt in the user's item tree |
+| `request_work_item_scope` | `task_id` | Adds the captured idea to the scope inbox, without creating a Run |
 | `confirm_work_item` | `task_id`, `workspace_id`, `goal`, `allowed_paths`, `verification_command` | Item with the approved repository and initial Git baseline |
 | `start_work_item` | `task_id` | Durable Run under a Mars child Task |
 
@@ -126,7 +127,7 @@ Each verification belongs to one Run and records the baseline and exact
 candidate Git commit, command, and exit code. Adoption references a passing
 record for the same item. The verifier writes these records internally.
 
-`list_pending_items` includes `work_item_scope` while an item awaits scope
+`list_pending_items` includes `work_item_scope` after an explicit start while the item awaits scope
 confirmation and `work_item_result` for a terminal attempt awaiting review.
 Each row identifies its item by `task_id`. Result rows also carry the attempt's
 own session and Run IDs. Reviewing a result preserves the adoption choice.

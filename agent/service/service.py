@@ -896,6 +896,14 @@ class AgentService:
             raise self._store_error(error, request_id=request.request_id) from error
         return WorkItemSummary(**asdict(item))
 
+    async def request_work_item_scope(self, request: WorkItemLookupRequest) -> WorkItemSummary:
+        self._ensure_open()
+        try:
+            item = self._store.request_work_item_scope(request.tenant_id, request.user_id, request.task_id)
+        except DurableStoreError as error:
+            raise self._store_error(error, request_id=request.request_id) from error
+        return WorkItemSummary(**asdict(item))
+
     async def confirm_work_item(self, request: ConfirmWorkItemRequest) -> WorkItemSummary:
         from .codex_work_item import WorkItemExecutionError, inspect_repository
 

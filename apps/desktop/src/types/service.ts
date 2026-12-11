@@ -1284,6 +1284,7 @@ export interface WorkItemSummary {
   repositoryRoot: string;
   workspaceId: string;
   allowedPaths: string[];
+  scopeRequested: boolean;
   verificationCommand: string;
 }
 
@@ -1322,6 +1323,7 @@ export interface WorkItemClient {
   listWorkItems(request?: { limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
   getWorkItem(request: WorkItemLookup): Promise<WorkItemDetail>;
   updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }): Promise<WorkItemSummary>;
+  requestWorkItemScope(request: WorkItemLookup): Promise<WorkItemSummary>;
   confirmWorkItem(request: WorkItemScope): Promise<WorkItemSummary>;
   startWorkItem(request: WorkItemLookup): Promise<RunHandle>;
   adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }): Promise<WorkItemSummary>;

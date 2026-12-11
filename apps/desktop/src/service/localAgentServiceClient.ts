@@ -470,7 +470,7 @@ function mapWorkItem(raw: WireWorkItemSummary): WorkItemSummary {
     goal: raw.goal, nextStep: raw.next_step, adoptedVerificationRunId: raw.adopted_verification_run_id,
     createdAt: raw.created_at, updatedAt: raw.updated_at, baselineCommit: raw.baseline_commit,
     repositoryRoot: raw.repository_root, workspaceId: raw.workspace_id, allowedPaths: raw.allowed_paths,
-    verificationCommand: raw.verification_command,
+    scopeRequested: raw.scope_requested, verificationCommand: raw.verification_command,
   };
 }
 
@@ -891,6 +891,12 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   async updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }) {
     return mapWorkItem(await this.call("update_work_item", {
       ...this.userIds(request, "update_work_item"), task_id: request.taskId, goal: request.goal, next_step: request.nextStep,
+    }));
+  }
+
+  async requestWorkItemScope(request: WorkItemLookup) {
+    return mapWorkItem(await this.call("request_work_item_scope", {
+      ...this.userIds(request, "request_work_item_scope"), task_id: request.taskId,
     }));
   }
 

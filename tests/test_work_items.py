@@ -105,6 +105,9 @@ def test_inbox_separates_reading_a_result_from_adopting_its_commit(tmp_path):
         try:
             item = (await rpc(dispatcher, "create_work_item", original_text="Investigate the parser"))["result"]
             task = item["task_id"]
+            assert await pending() == []
+            begun = await rpc(dispatcher, "request_work_item_scope", task_id=task)
+            assert begun["result"]["scope_requested"] and not store.list_work_item_runs(TENANT, task)
             assert await pending() == [("work_item_scope", task, "")]
             store.upsert_workspace(TENANT, "repo", path=str(tmp_path))
             store.confirm_work_item(TENANT, USER, task, workspace_id="repo", registered_path=str(tmp_path),
@@ -136,7 +139,7 @@ def test_inbox_separates_reading_a_result_from_adopting_its_commit(tmp_path):
         service, store = service_at(tmp_path)
         dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
         try:
-            assert await pending() == [("work_item_scope", other["task_id"], "")]
+            assert await pending() == []
             assert (await rpc(dispatcher, "get_work_item", task_id=task))["result"]["item"]["adopted_verification_run_id"] == "v2"
         finally:
             await dispatcher.close()

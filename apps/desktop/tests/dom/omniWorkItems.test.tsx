@@ -34,7 +34,10 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   fireEvent.click(button(t("wi.capture")));
   await screen.findByRole("region", { name: t("wi.detail") });
   await waitFor(() => expect(document.querySelector("blockquote")?.textContent).toBe("  Repair search  "));
-  fireEvent.click(button(t("wi.confirm")));
+  expect(pending("Another idea")).toBeUndefined();
+  expect(dispatch).not.toHaveBeenCalled();
+  fireEvent.click(button(t("wi.begin")));
+  await screen.findByLabelText(t("wi.repo"));
   fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
   fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Fix the index" } });
   fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "src/index.py\ntests/test_index.py" } });
@@ -111,6 +114,7 @@ test("a late detail response cannot replace a different item opened from Pending
   const { service, mount } = await setup();
   const a = await service.createWorkItem({ originalText: "A idea" });
   const b = await service.createWorkItem({ originalText: "B idea" });
+  await service.requestWorkItemScope(b);
   const original = service.getWorkItem.bind(service);
   const da = await original(a);
   let resolve!: (d: WorkItemDetail) => void;

@@ -928,6 +928,7 @@ class WorkItemSummary:
     repository_root: str
     workspace_id: str
     allowed_paths: tuple[str, ...]
+    scope_requested: bool
     verification_command: str
 
     def to_dict(self) -> dict[str, JSONValue]:
@@ -943,6 +944,7 @@ class WorkItemSummary:
             "baseline_commit": self.baseline_commit,
             "repository_root": self.repository_root,
             "workspace_id": self.workspace_id,
+            "scope_requested": self.scope_requested,
             "allowed_paths": list(self.allowed_paths),
             "verification_command": self.verification_command,
         }

@@ -522,7 +522,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const item = {
       taskId: `task-${id}`, sessionId: `item-${id}`, originalText, createdAt: now, updatedAt: now,
       goal: "", nextStep: "", adoptedVerificationRunId: null, baselineCommit: "", repositoryRoot: "", workspaceId: "",
-      allowedPaths: [], verificationCommand: "",
+      allowedPaths: [], scopeRequested: false, verificationCommand: "",
     };
     this.workItems.set(item.taskId, { item, runs: [], verifications: [] });
     if (requestId) this.workItemRequests.set(requestId, item.taskId);
@@ -543,13 +543,19 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return clone(item);
   }
 
+  async requestWorkItemScope({ taskId }: WorkItemLookup) {
+    const { item } = this.workItem(taskId);
+    item.scopeRequested = true;
+    return clone(item);
+  }
+
   async confirmWorkItem(request: WorkItemScope) {
     const { item } = this.workItem(request.taskId);
     const path = this.workspaces.find((w) => w.workspaceId === request.workspaceId)?.path;
     if (!path || (item.repositoryRoot && item.repositoryRoot !== path)) throw clientError("INVALID_REQUEST", "Choose the item's repository");
     this.sessionWorkspaces.set(item.sessionId, request.workspaceId);
     Object.assign(item, {
-      repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
+      scopeRequested: true, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
       allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand, updatedAt: new Date().toISOString(),
     });
     return clone(item);
@@ -1095,7 +1101,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     for (const { item, runs } of this.workItems.values()) {
       const base = { taskId: item.taskId, sessionId: item.sessionId, runId: "", title: item.originalText,
         detail: "", approvalId: "", scheduleId: "", fireId: "", planet: "sun", createdAt: item.updatedAt };
-      if (!item.verificationCommand) decisions.push({ ...base, kind: "work_item_scope" });
+      if (item.scopeRequested && !item.verificationCommand) decisions.push({ ...base, kind: "work_item_scope" });
       for (const run of runs) {
         if (["completed", "failed", "timed_out", "cancelled"].includes(run.status) && !this.reviewedResults.has(run.runId)) {
           decisions.push({ ...base, kind: "work_item_result", runId: run.runId, sessionId: run.sessionId, createdAt: run.updatedAt });

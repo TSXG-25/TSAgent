@@ -59,7 +59,7 @@ export function WorkItemList({ ctx, onChange }: Props) {
             {item.repositoryRoot && <small>{item.repositoryRoot}</small>}
             {item.nextStep && <span>{t("wi.next")} · {item.nextStep}</span>}
           </div>
-          <em>{t(!item.verificationCommand ? "wi.await-scope" : item.adoptedVerificationRunId ? "wi.adopted" : "wi.confirmed")}</em>
+          <em>{t(!item.scopeRequested ? "wi.captured" : !item.verificationCommand ? "wi.await-scope" : item.adoptedVerificationRunId ? "wi.adopted" : "wi.confirmed")}</em>
           <Icon name="chevron-right" size={14} />
         </Link>
       </li>)}
@@ -185,7 +185,9 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
           <dt>{t("wi.command")}</dt><dd><code>{item.verificationCommand || t("wi.await-scope")}</code></dd>
         </dl>}
         <div className="wi-actions">
-          <button className="btn secondary" disabled={busy} onClick={() => setEditing(true)} type="button">{t(item.verificationCommand ? "wi.edit-scope" : "wi.confirm")}</button>
+          <button className="btn secondary" disabled={busy} onClick={async () => {
+            if (item.scopeRequested || await perform(() => service.requestWorkItemScope({ taskId }))) setEditing(true);
+          }} type="button">{t(!item.scopeRequested ? "wi.begin" : item.verificationCommand ? "wi.edit-scope" : "wi.confirm")}</button>
           {item.verificationCommand && <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
             startRequest.current ||= crypto.randomUUID();
             const run = await service.startWorkItem({ taskId, requestId: startRequest.current });

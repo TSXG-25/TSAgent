@@ -58,6 +58,7 @@ class WorkItemRecord:
     repository_root: str
     workspace_id: str
     allowed_paths: tuple[str, ...]
+    scope_requested: bool
     verification_command: str
 
 

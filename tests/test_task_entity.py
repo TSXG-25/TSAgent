@@ -117,6 +117,31 @@ def test_get_task_beyond_first_page_projects_its_own_run_and_children(tmp_path) 
     asyncio.run(scenario())
 
 
+def test_list_tasks_reports_children_beyond_the_page(tmp_path) -> None:
+    from tests.test_ha_r1_harness import service_at
+
+    async def scenario() -> None:
+        service, store = service_at(tmp_path)
+        try:
+            store.create_task_head("t", "s", "parent")
+            store.create_task_head("t", "s", "child-in-page", parent_task_id="parent")
+            for index in range(500):
+                store.create_task_head("t", "s", f"filler-{index:03}")
+            store.create_task_head("t", "s", "child-off-page", parent_task_id="parent")
+            page = {row.task_id: row for row in await service.list_tasks(ListTasksRequest("t", "u", "s", "list"))}
+            assert len(page) == 500
+            assert "parent" in page and "child-in-page" in page and "child-off-page" not in page
+
+            detail = await service.get_task(TaskLookupRequest("t", "u", "s", "lookup", "parent"))
+            assert detail.child_task_ids == ("child-in-page", "child-off-page")
+            assert page["parent"].child_task_ids == detail.child_task_ids
+        finally:
+            await service.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 def test_start_run_rejects_unknown_task() -> None:
     import tests.test_ha_r1_harness as harness
 

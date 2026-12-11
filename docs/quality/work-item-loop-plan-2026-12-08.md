@@ -47,7 +47,7 @@
 | b · 已实施 | 支持记下和读取事项、修改目标和下一步、采用已通过的版本。离线回归验证创建回滚、用户归属和重启后的采用记录。 [Service 接口](../contracts/service-wire.md#work-items-omni) |
 | c · 已实施 | 确认项目和范围时保存基线，通过 `codex exec --json` 执行，在干净的候选提交副本独立核验。离线测试用真实 Git worktree 和脚本化的 Codex 回执覆盖通过、失败、取消和重启后续做。 [执行回归](../../tests/test_codex_work_item.py) |
 | d · 已实施 | Omni 首页分为事项和对话。事项详情保存原话、项目、目标和下一步，每次尝试关联自己的 diff、核验与成果入口。待处理区支持确认范围和逐次标记已看，采用版本另行选择。 [界面回归](../../apps/desktop/tests/dom/omniWorkItems.test.tsx) |
-| e | 用已提交的 d 批版本派发首单，走完复现、修复、核验、采用和续做。 |
+| e · 部分通过 | 首单（2026-12-11）：`7b983fe7` 先提交失败回归（1 失败 7 通过），真实 Codex 产出候选 `8ffe53693`（只改 `service.py`、`sqlite.py`），Mars 在干净副本重跑 8 项通过、退出码 0；集成分支已快进到该提交。运行在 `/private/tmp` 的验收库，Omni 中的采用与续做尚未在正式数据库验证。**待验最后一项**：第二单修 `list_tasks` 的 `child_task_ids` 只统计当前页的问题（父任务在页内、直属子任务在页外时列表漏掉）。① 先提交失败回归；② 在日常 Omni 记下 → 开始 → 确认范围 → 派发 → 核验通过后点「采用」，记下 `candidate_commit`；③ 重开应用，从同一事项派发一次小修改，第二次回执的 `base_commit` 等于刚采用的 `candidate_commit` 才算通过。 |
 
 d 批离线联调用 Chromium 操作 Omni，通过 HTTP Sidecar、临时 SQLite 库和 Git 仓库完成三次尝试。采用 v2 后刷新，v3 核验失败且界面无法采用，v4 的起点仍是 v2 的提交。点击 v4 的 Mars 入口可进入执行工作台。Codex 在本轮由输出 JSONL 的脚本代替，真实派发归 e 批。
 

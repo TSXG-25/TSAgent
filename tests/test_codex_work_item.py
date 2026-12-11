@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -309,10 +310,19 @@ def test_verification_reads_attempts_under_a_home_dotdir(tmp_path, project, monk
 def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project, monkeypatch):
     from agent.sandbox import _check_seatbelt
 
+    (project / ".env").write_text("SYNTHETIC_TEST_VALUE=fixture\n")
+    monkeypatch.setenv("TSAGENT_SANDBOX_DOTFILES", "deny")
     (project / "tests" / "isolation.py").write_text(
         "import errno, os, socket, sys\n"
+        "from pathlib import Path\n"
         "assert 'FIXTURE_HOST_TOKEN' not in os.environ, 'host secret reached the verifier'\n"
-        "if '--no-network' in sys.argv:\n"
+        "if '--seatbelt' in sys.argv:\n"
+        "    try:\n"
+        "        Path('.env').read_bytes()\n"
+        "    except PermissionError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise AssertionError('candidate .env was readable')\n"
         "    probe = socket.socket()\n"
         "    probe.settimeout(2)\n"
         "    try:\n"
@@ -323,10 +333,11 @@ def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project
         "        raise AssertionError('outbound connection allowed')\n"
         "print('isolated')\n"
     )
+    git(project, "add", "-f", ".env")
     git(project, "add", ".")
     git(project, "commit", "-qm", "isolation probe")
     monkeypatch.setenv("FIXTURE_HOST_TOKEN", "host-secret")
-    command = "python tests/isolation.py" + (" --no-network" if _check_seatbelt() else "")
+    command = "python tests/isolation.py" + (" --seatbelt" if _check_seatbelt() else "")
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -348,14 +359,19 @@ def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(("goal", "command", "limit", "code"), [
-    ("wait for cancellation", "python tests/verify.py", "CODEX_TIMEOUT_SECONDS", "CODEX_TIMEOUT"),
-    ("produce v2", "sleep 30", "VERIFICATION_TIMEOUT_SECONDS", "VERIFICATION_TIMEOUT"),
+@pytest.mark.parametrize(("goal", "limit", "code"), [
+    ("wait for cancellation", "CODEX_TIMEOUT_SECONDS", "CODEX_TIMEOUT"),
+    ("produce v2", "VERIFICATION_TIMEOUT_SECONDS", "VERIFICATION_TIMEOUT"),
 ])
-def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatch, goal, command, limit, code):
+def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatch, goal, limit, code):
     from agent.service import codex_work_item
 
     monkeypatch.setattr(codex_work_item, limit, 0.5)
+    marker = tmp_path / "codex.pid"
+    command = "python tests/verify.py"
+    if code == "VERIFICATION_TIMEOUT":
+        marker = tmp_path / "verifier.pids"
+        command = f'sleep 30 & echo "$$ $!" > {shlex.quote(str(marker))}; wait'
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -372,10 +388,9 @@ def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatc
             assert final["status"] == "FAILED_TERMINAL", final
             assert final["failure_summary"]["code"] == code, final["failure_summary"]
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
-            marker = tmp_path / "codex.pid"
-            if marker.exists():
+            for pid in marker.read_text().split():
                 with pytest.raises(ProcessLookupError):
-                    os.kill(int(marker.read_text()), 0)
+                    os.kill(int(pid), 0)
             assert git(project, "worktree", "list", "--porcelain").count("worktree ") == 1
             assert not list((tmp_path / "work-item-attempts").iterdir())
         finally:

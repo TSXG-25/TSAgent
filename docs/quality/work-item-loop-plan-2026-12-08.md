@@ -82,7 +82,7 @@ codex --ask-for-approval never exec --json --ignore-user-config --sandbox worksp
 | 核验通过或失败 | Mars 读取实际 diff，独立执行已确认的命令。新增、删除、修改的文件和验收相关改动都可见。独立核验通过后 Run 才进入完成状态。 |
 | 已采用 | 用户所选候选 Git 提交对应的通过核验记录。 |
 
-Codex 的工具写入范围是编辑 worktree 和这次尝试的临时目录，工具的网络访问关闭。由宿主按已确认路径检查实际改动，再以固定 Git 身份保存候选。Mars 另开干净的 worktree，从这个提交跑核验。核验记录、测试输出和 Run 终态在 SQLite 同一事务发布。候选保存在 `item/<task_id>/<run_id>`，临时目录在结束时清理。核验在 Seatbelt 下运行：放行读取本次核验目录（尝试目录可能位于 `~/.tsagent`），只允许本机回环连接，环境变量只继承 `HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 和离线变量。Codex 和核验各有超时（30 分钟 / 15 分钟），超时记为 `CODEX_TIMEOUT` / `VERIFICATION_TIMEOUT` 并结束进程组。sidecar 崩溃时的残留 worktree 尚未自动回收，后续在启动时清理孤儿尝试目录并执行 `git worktree prune`。 [Codex 沙箱配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Git worktree](https://git-scm.com/docs/git-worktree)
+Codex 的工具写入范围是编辑 worktree 和这次尝试的临时目录，工具的网络访问关闭。由宿主按已确认路径检查实际改动，再以固定 Git 身份保存候选。Mars 另开干净的 worktree，从这个提交跑核验。核验记录、测试输出和 Run 终态在 SQLite 同一事务发布。候选保存在 `item/<task_id>/<run_id>`，临时目录在结束时清理。核验在 Seatbelt 下运行：尝试目录可以位于 `~/.tsagent`，核验可读其中的项目文件，默认的 `.env` 读取限制继续生效。网络只允许本机回环连接。核验继承 `HOME`、`USER`、`LOGNAME`、`LANG`、`LC_ALL`、`LC_CTYPE` 和 `TMPDIR`，`PATH` 在宿主搜索路径前加上项目 Python 所在目录，并显式设置离线变量。Codex 和核验各有超时（30 分钟 / 15 分钟），超时记为 `CODEX_TIMEOUT` / `VERIFICATION_TIMEOUT` 并结束进程组。sidecar 崩溃时的残留 worktree 尚未自动回收，后续在启动时清理孤儿尝试目录并执行 `git worktree prune`。 [Codex 沙箱配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Git worktree](https://git-scm.com/docs/git-worktree)
 
 开发 TSAgent 自身时，宿主运行固定版本，部署通过单独动作更新运行版本。Python 测试用宿主的虚拟环境，从候选副本导入源码。前端依赖按确认的范围准备，可按锁文件安装并共享 npm 缓存。
 

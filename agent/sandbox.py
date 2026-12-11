@@ -112,7 +112,7 @@ _SEATBELT_PROFILE = """(version 1)
 """
 
 
-def _seatbelt_profile() -> str:
+def _seatbelt_profile(*, read_verification_root: bool = False) -> str:
     """构建 Seatbelt profile；deny 规则必须在 (allow default) 之后出现。"""
     if os.getenv(SANDBOX_DOTFILES_ENV, "deny").strip().lower() == "allow":
         rules = ""
@@ -121,8 +121,10 @@ def _seatbelt_profile() -> str:
         home = _re.escape(str(Path.home()))
         rules = (
             f'(deny file-read* (regex #"^{home}/\\.[^/]+(/.*)?$"))\n'
-            '    (deny file-read* (regex #"/\\.env$"))'
         )
+        if read_verification_root:
+            rules += '(allow file-read* (subpath (param "ROOT")))\n'
+        rules += '(deny file-read* (regex #"/\\.env$"))'
     return _SEATBELT_PROFILE.format(dotfile_rules=rules)
 
 _SEATBELT_AVAILABLE = None
@@ -150,8 +152,7 @@ def _check_seatbelt() -> bool:
 
 # Verification runs unreviewed candidate code: its own root stays readable even
 # under a home dotdir, and only loopback connections are allowed.
-_VERIFICATION_RULES = """(allow file-read* (subpath (param "ROOT")))
-(deny network-outbound (remote ip))
+_VERIFICATION_RULES = """(deny network-outbound (remote ip))
 (allow network-outbound (remote ip "localhost:*"))
 """
 
@@ -159,7 +160,7 @@ _VERIFICATION_RULES = """(allow file-read* (subpath (param "ROOT")))
 def verification_shell_argv(command: str, root: Path) -> tuple[str, ...]:
     """Run a user-confirmed verification with its actual subprocess exit code."""
     if _check_seatbelt():
-        profile = _seatbelt_profile() + _VERIFICATION_RULES
+        profile = _seatbelt_profile(read_verification_root=True) + _VERIFICATION_RULES
         return ("sandbox-exec", "-p", profile, "-D", f"ROOT={root}", "/bin/sh", "-c", command)
     if local_execution_allowed():
         return ("/bin/sh", "-c", command)

@@ -41,10 +41,8 @@ export function WorkItemList({ ctx, onChange }: Props) {
   }
 
   return <section className="wi-page" aria-label={t("wi.items")}>
-    <h2>{t("wi.items")}</h2>
     <form className="wi-capture" onSubmit={(e) => { e.preventDefault(); void capture(); }}>
-      <label htmlFor="wi-idea">{t("wi.idea")}</label>
-      <textarea id="wi-idea" rows={2} value={text} disabled={saving} placeholder={t("wi.idea-hint")}
+      <textarea aria-label={t("wi.idea")} rows={2} value={text} disabled={saving} placeholder={t("wi.idea")}
         onChange={(e) => { setText(e.target.value); request.current = ""; }} />
       <button className="btn primary" disabled={saving || !text.trim()}><Icon name="plus" size={14} />{t("wi.capture")}</button>
     </form>
@@ -64,7 +62,7 @@ export function WorkItemList({ ctx, onChange }: Props) {
         </Link>
       </li>)}
     </ul>
-    {items?.length === limit && <button className="ven-link" type="button" onClick={() => setLimit(limit + 100)}>{t("wi.more")}</button>}
+    {items?.length === limit && <button className="btn compact" type="button" onClick={() => setLimit(limit + 100)}>{t("wi.more")}</button>}
   </section>;
 }
 
@@ -103,16 +101,16 @@ function ScopeForm({ ctx, item, workspaces, busy, perform, close }: {
         {item.workspaceId && !options.some((w) => w.workspaceId === item.workspaceId) && <option value={item.workspaceId}>{item.repositoryRoot || item.workspaceId}</option>}
         {options.map((w) => <option key={w.workspaceId} value={w.workspaceId}>{w.displayName || w.path} · {w.path}</option>)}
       </select></label>
-      {!item.repositoryRoot && <button className="ven-link" type="button" onClick={() => void chooseProject()}>{t("wi.browse")}</button>}
+      {!item.repositoryRoot && <button className="btn compact" type="button" onClick={() => void chooseProject()}>{t("wi.browse")}</button>}
       {pickError && <p role="alert">{pickError}</p>}
       <label>{t("wi.paths")}<textarea required rows={2} placeholder={"src/parser.py\ntests/test_parser.py"} value={paths} onChange={(e) => setPaths(e.target.value)} /></label>
       <label>{t("wi.command")}<textarea required rows={2} spellCheck={false} value={command} onChange={(e) => setCommand(e.target.value)} /></label>
       <div className="wi-actions">
         <button className="btn primary" disabled={!workspaceId || !goal.trim() || !allowedPaths.length || !command.trim()}>{t("wi.confirm")}</button>
-        <button className="ven-link" type="button" disabled={!goal.trim() || goal === item.goal} onClick={async () => {
+        <button className="btn compact" type="button" disabled={!goal.trim() || goal === item.goal} onClick={async () => {
           if (await perform(() => ctx.service.updateWorkItem({ taskId: item.taskId, goal, nextStep: item.nextStep }))) close();
         }}>{t("wi.save-goal")}</button>
-        <button className="ven-link" type="button" onClick={close}>{t("wi.close")}</button>
+        <button className="btn compact" type="button" onClick={close}>{t("wi.close")}</button>
       </div>
     </fieldset>
   </form>;
@@ -124,14 +122,14 @@ function NextStep({ item, busy, perform, ctx }: { item: WorkItemSummary; busy: b
     <label htmlFor="wi-next">{t("wi.next")}</label>
     {draft === null ? <>
       <span>{item.nextStep || "—"}</span>
-      <button type="button" className="ven-link" disabled={busy} onClick={() => setDraft(item.nextStep)}>{t("wi.edit")}</button>
+      <button type="button" className="btn compact" disabled={busy} onClick={() => setDraft(item.nextStep)}>{t("wi.edit")}</button>
     </> : <form onSubmit={async (e) => {
       e.preventDefault();
       if (await perform(() => ctx.service.updateWorkItem({ taskId: item.taskId, goal: item.goal, nextStep: draft }))) setDraft(null);
     }}>
       <input id="wi-next" disabled={busy} value={draft} onChange={(e) => setDraft(e.target.value)} />
-      <button className="ven-link" disabled={busy}>{t("wi.save")}</button>
-      <button className="ven-link" type="button" disabled={busy} onClick={() => setDraft(null)}>{t("wi.close")}</button>
+      <button className="btn compact" disabled={busy}>{t("wi.save")}</button>
+      <button className="btn compact" type="button" disabled={busy} onClick={() => setDraft(null)}>{t("wi.close")}</button>
     </form>}
   </div>;
 }
@@ -169,7 +167,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const item = data?.item;
 
   return <section className="wi-page" aria-label={t("wi.detail")}>
-    <Link className="ven-link" to="/w/sun">‹ {t("wi.items")}</Link>
+    <Link className="btn compact" to="/w/sun">‹ {t("wi.items")}</Link>
     {error && <p role="alert">{error}</p>}
     {actionError && <p role="alert">{actionError}</p>}
     {!item && !error && <p role="status">{t("settings.loading")}</p>}

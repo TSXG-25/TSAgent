@@ -4,6 +4,7 @@ import { SCENES, PLANET_SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
 import { t } from "../../app/i18n";
+import { Icon } from "../../app/ui";
 import type { RunCtx } from "../../app/runCtx";
 import { WorkspaceTasks } from "../../app/WorkspaceTasks";
 import { useWorkspaceCurrentRun } from "../../app/workspaceSelection";
@@ -211,15 +212,17 @@ export default function UranusWorkspace({ ctx }: { ctx: RunCtx }) {
   }
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="lab2">
         {/* 左 — 已保存流程 + 元素面板 */}
         <aside className="lab-elems">
           <h4 className="ws-mod">{t("ura.elems")}</h4>
           <button className="lab-elem" onClick={() => addNode("task")} type="button">+ {t("ura.add-task")}</button>
           <button className="lab-elem" onClick={() => addNode("input")} type="button">+ {t("ura.add-input")}</button>
-          <h4 className="ws-mod">{t("ura.workflows")}
-            <button className="ven-link" onClick={newGraph} title={t("ura.new")} type="button">＋</button>
+          <h4 className="ws-mod">{t("ura.workflows")}<em>{graphs.length}</em>
+            <button className="btn compact" onClick={newGraph} aria-label={t("ura.new")} title={t("ura.new")} type="button">
+              <Icon name="plus" size={15} />
+            </button>
           </h4>
           {graphs.map((g) => (
             <button
@@ -270,7 +273,10 @@ export default function UranusWorkspace({ ctx }: { ctx: RunCtx }) {
                   <option key={x.executionId} value={x.executionId}>{x.graphId} · {x.executionId.split(":").pop()}</option>
                 ))}
               </select>
-              <button className="ven-link" onClick={() => { if (execSel) void refreshExecution(execSel); }} title={t("ura.refresh-status")} type="button">↻</button>
+              <button className="btn compact" disabled={!execSel} onClick={() => { if (execSel) void refreshExecution(execSel); }}
+                aria-label={t("ura.refresh-status")} title={t("ura.refresh-status")} type="button">
+                <Icon name="refresh" size={15} />
+              </button>
             </div>
             {shownExecution && (
               <div className="lab-exec-steps">
@@ -279,7 +285,7 @@ export default function UranusWorkspace({ ctx }: { ctx: RunCtx }) {
                     <strong>{s.nodeId} <span className={`ura-badge ${statusClass(s.status ?? "")}`}>{s.status || "PENDING"}</span></strong>
                     {s.detail && <small>{s.detail}</small>}
                     {s.runId && (
-                      <button className="ven-link" onClick={() => ctx.openRun(s.runId, s.sessionId || undefined)} title={t("uranus.goto-run")} type="button">→ {s.runId}</button>
+                      <button className="btn compact" onClick={() => ctx.openRun(s.runId, s.sessionId || undefined)} title={t("uranus.goto-run")} type="button">→ {s.runId}</button>
                     )}
                   </div>
                 ))}
@@ -336,14 +342,13 @@ export default function UranusWorkspace({ ctx }: { ctx: RunCtx }) {
               <button className="btn ura-del" onClick={removeSelected} type="button">{t("ura.delete-node")}</button>
             </div>
           ) : <p className="omni-empty">{t("ura.no-selection")}</p>}
-          <h4 className="ws-mod">{t("ura.profiles")}</h4>
+          <h4 className="ws-mod">{t("ura.profiles")}<em>{profiles.length}</em></h4>
           {profiles.map((p) => <div className="lab-graph-row" key={p.profileId}><strong>{p.displayName || p.profileId}</strong><small>@{p.planetAffinity} · {t("ura.n-skills", { n: p.skillRefs.length })}</small></div>)}
           <h4 className="ws-mod">{t("ura.skills")}</h4>
           {skills.map((sk) => <div className="lab-graph-row" key={sk.skillId}><strong>{sk.name}</strong><small>{sk.description.slice(0, 40)}</small></div>)}
           {err && <p className="omni-empty" style={{ color: "var(--st-danger,#ff5a4f)" }}>{err}</p>}
           <AgentComposer ctx={ctx} planet="uranus" placeholder={t("ura.composer-ph")} />
           <WorkspaceTasks ctx={ctx} planet="uranus" />
-          <div className="ws-statusbar"><span>{graphs.length} GRAPHS</span><span>{profiles.length} PROFILES</span><span className="right">uranus</span></div>
         </aside>
       </div>
     </WorkspaceFrame>

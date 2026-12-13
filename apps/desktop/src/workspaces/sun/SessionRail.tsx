@@ -26,6 +26,7 @@ interface Props {
  *  UI state (query/filter/collapse/drag/menu) lives here. */
 export default function SessionRail({ ctx, sessions, titleOf, wsList, onNewSession, onSetFolder, onSessionsChanged, openPrompt, openConfirm, onEditWorkspace, onRemoveWorkspace }: Props) {
   const { service, sessionId } = ctx;
+  const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   // Omni lists its own records by default; other planets stay an explicit
@@ -65,6 +66,9 @@ export default function SessionRail({ ctx, sessions, titleOf, wsList, onNewSessi
 
   return (
     <aside className="omni-rail">
+      <button className="session-disclosure" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {t("sun.sessions")}<Icon name="chevron-down" size={15} />
+      </button>
       <div className="omni-rail-top">
         <div className="omni-rail-head">
           <span className="omni-eyebrow">{t("sun.sessions")}</span>
@@ -94,6 +98,7 @@ export default function SessionRail({ ctx, sessions, titleOf, wsList, onNewSessi
             const st = tk(`status.${stRaw}`) ?? stRaw.toUpperCase();
             return (
               <button className={`omni-sess3 ${sid === sessionId ? "on" : ""}`} key={sid} onClick={() => {
+                setExpanded(false);
                 ctx.selectSession(sid);
                 const rid = s?.latestRunId;
                 if (rid && !ctx.runs.find((r) => r.runId === rid)) void ctx.controller.refreshRun(rid, sid).catch(() => {});

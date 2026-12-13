@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "./ui";
 import { t } from "./i18n";
 import type { RunCtx } from "./runCtx";
 import { pickFolder } from "../service/tauriBridge";
@@ -43,7 +44,7 @@ export function WorkspaceDirBar({ ctx, resolved, onBound }: { ctx: RunCtx; resol
 
   return (
     <div className="ws-dirbar" title={resolved?.path || undefined}>
-      <span className="ws-dir-icon">📁</span>
+      <Icon className="ws-dir-icon" name="folder" size={15} />
       <code className="ws-dir-path">{resolved?.path || t("wsdir.none")}</code>
       {resolved && !resolved.userBound && <span className="ws-dir-default">{t("wsdir.default")}</span>}
       <button

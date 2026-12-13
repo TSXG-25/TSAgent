@@ -8,6 +8,7 @@ import {
   type RunEvent,
   type RunSnapshot,
   type ServiceErrorDTO,
+  type SessionScope,
   type StartRunRequest,
 } from "../../types/service";
 import type { RunView } from "../../types";
@@ -98,7 +99,7 @@ export class RunController {
 
   getState(): RunControllerState {
     return {
-      runs: [...this.runs.values()],
+      runs: [...this.runs.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
       activeRunId: this.activeRunId,
       // Catalog refreshes must not unmount an already initialized shell.
       isInitializing: !this.loadedOnce,
@@ -108,79 +109,45 @@ export class RunController {
   }
 
   subscribe(listener: Listener): () => void {
+    // App can subscribe again after effect cleanup (React StrictMode).
+    if (this.pollingStopped) {
+      this.pollingStopped = false;
+      for (const run of this.runs.values()) this.startPollingIfLive(run);
+    }
     this.listeners.add(listener);
     listener(this.getState());
     return () => this.listeners.delete(listener);
   }
 
-  /** (Re)load one session scope's run catalog. Scopes are independent:
-   *  loading session B replaces only session-B entries in the shared store;
-   *  other scopes' runs and their live polls are untouched. */
-  async loadScope(sessionId: string): Promise<void> {
-    const seq = (this.scopeSeq.get(sessionId) ?? 0) + 1;
-    this.scopeSeq.set(sessionId, seq);
-    try {
-      await this.client.ready();
-      const snapshots = await this.client.listRuns({ sessionId });
-      if (seq !== this.scopeSeq.get(sessionId)) return;
-      for (const [runId, view] of this.runs) {
-        if (view.sessionId === sessionId) {
-          this.runs.delete(runId);
-          this.cursors.delete(runId);
-        }
-      }
-      const views = await Promise.all(snapshots.map((snapshot) => this.hydrateRun(snapshot, -1)));
-      if (seq !== this.scopeSeq.get(sessionId)) return;
-      for (const view of views) this.runs.set(view.runId, view);
-      if (!this.runs.has(this.activeRunId)) this.activeRunId = views[0]?.runId ?? "";
-      this.clearErrorFrom(`scope:${sessionId}`);
-      this.emit();
-      for (const view of views) this.startPollingIfLive(view);
-    } catch (error) {
-      if (seq === this.scopeSeq.get(sessionId)) this.setError(error, `scope:${sessionId}`);
-    } finally {
-      if (seq === this.scopeSeq.get(sessionId)) {
-        this.loadedOnce = true;
-        this.emit();
-      }
-    }
+  loadScope(sessionId: string): Promise<void> {
+    return this.loadCatalog({ sessionId }, `scope:${sessionId}`);
   }
 
-  /** Tenant-wide catalog — Omni's aggregate view, or one planet's runs
-   *  across all its sessions (delegated child runs included). Batches are
-   *  gated per originPlanet key and evict only covered sessions' stale
-   *  entries; other scopes' slices stay untouched. */
-  async loadTenantCatalog(originPlanet?: string): Promise<void> {
-    const key = `tenant:${originPlanet ?? "*"}`;
+  loadTenantCatalog(originPlanet?: string): Promise<void> {
+    return this.loadCatalog({ sessionId: "", originPlanet }, `tenant:${originPlanet ?? "*"}`);
+  }
+
+  /** Both lists are partial pages. Omission cannot establish deletion.
+   *  Commit each view and its event cursor together after the batch wins. */
+  private async loadCatalog(scope: SessionScope, key: string): Promise<void> {
     const seq = (this.scopeSeq.get(key) ?? 0) + 1;
     this.scopeSeq.set(key, seq);
     try {
       await this.client.ready();
-      const snapshots = await this.client.listRuns({
-        sessionId: "",
-        originPlanet,
-      });
+      const snapshots = await this.client.listRuns(scope);
       if (seq !== this.scopeSeq.get(key)) return;
-      const covered = new Map<string, Set<string>>();
-      for (const snapshot of snapshots) {
-        const set = covered.get(snapshot.sessionId) ?? new Set<string>();
-        set.add(snapshot.runId);
-        covered.set(snapshot.sessionId, set);
-      }
-      for (const [runId, view] of this.runs) {
-        const owned = covered.get(view.sessionId);
-        if (owned && !owned.has(runId)) {
-          this.runs.delete(runId);
-          this.cursors.delete(runId);
-        }
-      }
-      const views = await Promise.all(snapshots.map((snapshot) => this.hydrateRun(snapshot, -1)));
+      const entries = await Promise.all(snapshots.map((snapshot) => this.hydrateRun(snapshot)));
       if (seq !== this.scopeSeq.get(key)) return;
-      for (const view of views) this.runs.set(view.runId, view);
-      if (!this.runs.has(this.activeRunId)) this.activeRunId = views[0]?.runId ?? "";
+      for (const [index, { view, cursor }] of entries.entries()) {
+        const existing = this.runs.get(view.runId);
+        if (existing?.revision !== undefined && existing.revision > snapshots[index].revision) continue;
+        this.runs.set(view.runId, view);
+        this.cursors.set(view.runId, cursor);
+        if (isLiveStatus(view.status)) this.startPollingIfLive(view);
+        else this.stopPolling(view.runId);
+      }
+      if (!this.activeRunId) this.activeRunId = entries[0]?.view.runId ?? "";
       this.clearErrorFrom(key);
-      this.emit();
-      for (const view of views) this.startPollingIfLive(view);
     } catch (error) {
       if (seq === this.scopeSeq.get(key)) this.setError(error, key);
     } finally {
@@ -202,8 +169,9 @@ export class RunController {
       const handle = await this.client.startRun(request);
       const requestLocator = locator(handle);
       const snapshot = await this.client.getRun(requestLocator);
-      const view = await this.hydrateRun(snapshot, -1);
-      this.promote(view.runId, view);
+      const { view, cursor } = await this.hydrateRun(snapshot);
+      this.cursors.set(view.runId, cursor);
+      this.runs.set(view.runId, view);
       this.activeRunId = view.runId;
       this.emit();
       this.startPollingIfLive(view);
@@ -373,20 +341,17 @@ export class RunController {
     return next;
   }
 
-  private async hydrateRun(snapshot: RunSnapshot, afterSequence: number): Promise<RunView> {
+  private async hydrateRun(snapshot: RunSnapshot): Promise<{ view: RunView; cursor: CursorState }> {
     const request = locator(snapshot);
     const [artifacts, events] = await Promise.all([
       this.client.listArtifacts(request),
-      readAllEvents(this.client, request, afterSequence),
+      readAllEvents(this.client, request, -1),
     ]);
     const view = toRunView(snapshot, artifacts, events);
     this.projectRuntimeWorkflowIfMissing(view);
     const eventIds = new Set(events.map((event) => event.eventId));
-    this.cursors.set(snapshot.runId, {
-      lastSequence: Math.max(afterSequence, ...events.map((event) => event.sequenceNumber)),
-      eventIds,
-    });
-    return view;
+    const lastSequence = events.at(-1)?.sequenceNumber ?? -1;
+    return { view, cursor: { lastSequence, eventIds } };
   }
 
   /** Local snapshots carry no workflow records — the durable stage events
@@ -397,11 +362,6 @@ export class RunController {
     if (!view.activeWorkflowId && view.workflows.length > 0) {
       view.activeWorkflowId = view.workflows[0].workflowId;
     }
-  }
-
-  private promote(runId: string, view: RunView): void {
-    this.runs.delete(runId);
-    this.runs.set(runId, view);
   }
 
   private startPollingIfLive(view: RunView): void {
@@ -428,6 +388,7 @@ export class RunController {
         } catch {
           if (!running) break;
           await new Promise((resolve) => globalThis.setTimeout(resolve, this.pollIntervalMs));
+          if (!running) break;
           try { await this.refreshRun(runId); } catch { /* surfaced via setError */ }
         }
       }

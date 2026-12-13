@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import AgentComposer from "../../src/app/AgentComposer";
 import { WorkspaceTasks } from "../../src/app/WorkspaceTasks";
@@ -185,10 +186,22 @@ describe("Mercury @planet delegation", () => {
     const card = screen.getByTestId("chat-delegated");
     expect(card.textContent).toContain("implemented and tested");
 
-    fireEvent.click([...card.querySelectorAll(".ven-link")].pop()!);
+    fireEvent.click(within(card).getByRole("button", { name: t("chat.enter-planet", { planet: "mars" }) }));
     expect(ctx.selectSessionFor).toHaveBeenCalledWith("mars", "s-mer-out");
     expect(ctx.selectRun).toHaveBeenCalledWith("run-1");
     expect(getWorkspaceRunId(service.identity.tenantId, "s-mer-out", "mars")).toBe("run-1");
     await waitFor(() => expect(screen.getByTestId("mars-view")).toBeTruthy());
   });
+});
+
+test("the model menu follows the active registry entry even when the baseline provider differs", async () => {
+  const service = new MockAgentServiceClient([]);
+  vi.spyOn(service, "getSettings").mockResolvedValue({
+    providerMode: "deepseek", deepseekModel: "deepseek-chat", ollamaModel: "old-local",
+    activeProvider: "ollama", activeModel: "local-selected",
+  });
+  const { container } = render(<AgentComposer ctx={ctxFor(service, "s-model")} planet="mercury" />);
+  fireEvent.click(container.querySelector(".ac-modeltrig")!);
+  expect(await screen.findByText("local-selected")).toBeTruthy();
+  expect(screen.queryByText("deepseek-chat")).toBeNull();
 });

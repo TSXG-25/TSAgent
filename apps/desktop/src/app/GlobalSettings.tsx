@@ -6,7 +6,7 @@ import { PROVIDERS, SettingsForm } from "./settingsForm";
 import { t, useLang, setLang, type Lang } from "./i18n";
 
 /** Global Settings drawer — §4.2. Reachable from every workspace via the
- *  topbar gear; provider/model fields are backed by getSettings/updateSettings,
+ *  sidebar gear; provider/model fields are backed by getSettings/updateSettings,
  *  other sections show their partition contract with a not-installed state.
  *  Provider/model state lives in SettingsForm so select/edit events always
  *  write the field the backend saves. */
@@ -60,12 +60,6 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
       }).then((m) => { if (!stale) setModels(m); }).catch(fail);
     return () => { stale = true; };
   }, [service, sessionId, form]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   // Derived, not state — a default `runs = []` prop has a fresh identity
   // every render; setState in an effect keyed on it loops forever.
@@ -143,17 +137,17 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <aside className="settings-drawer" onMouseDown={(e) => e.stopPropagation()}>
+      <aside className="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title" onMouseDown={(e) => e.stopPropagation()}>
         <header className="modal-heading">
-          <div><span className="panel-eyebrow">GLOBAL</span><h2>{t("settings.title")}</h2></div>
-          <button aria-label={t("settings.close")} className="modal-close" onClick={onClose} type="button"><Icon name="x" size={16} /></button>
+          <div><h2 id="settings-title">{t("settings.title")}</h2></div>
+          <button autoFocus aria-label={t("settings.close")} className="modal-close" onClick={onClose} type="button"><Icon name="x" size={16} /></button>
         </header>
 
         <section className="set-section">
           <h3>{t("settings.interface")}</h3>
           <div className="field">
-            <label>{t("settings.language")}</label>
-            <select value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+            <label htmlFor="studio-language">{t("settings.language")}</label>
+            <select id="studio-language" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
               <option value="zh">中文</option>
               <option value="en">English</option>
             </select>
@@ -309,7 +303,7 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
             <div className="cap-empty" key={`perm-${p.profileId}`}><span className="cap-dot live" /><div><strong>{p.displayName || p.profileId} permissions</strong><small>{Object.entries(p.permissionPolicy).map(([k, v]) => `${k}=${String(v)}`).join(", ")}</small></div></div>
           ))}
           <div className="cap-empty"><span className="cap-dot live" /><div><strong>Runtime & Diagnostics</strong><small>mode {service.mode} · session {sessionId} · {capabilities.length} capabilities · {skills.length} skills · {profiles.length} profiles</small></div></div>
-          {["General", "Appearance", "Memory Policy", "Notifications"].map((s) => (
+          {["General", "Memory Policy", "Notifications"].map((s) => (
             <div className="cap-empty" key={s}><span className="cap-dot" /><div><strong>{s}</strong><small>Section registered — surface not installed yet.</small></div></div>
           ))}
         </section>

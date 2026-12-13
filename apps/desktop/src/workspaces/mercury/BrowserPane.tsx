@@ -68,6 +68,10 @@ export default function BrowserPane({
     });
     return () => {
       dead = true;
+      if (channelRef.current) {
+        channelRef.current.onFrame = null;
+        channelRef.current.onClose = null;
+      }
       channelRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,7 +133,7 @@ export default function BrowserPane({
   return (
     <section
       className={`nav-view live${active ? " active" : ""}${summary.error ? " error" : ""}`}
-      onClick={onSelect}
+      onClickCapture={onSelect}
       onKeyDown={onSelect}
       role="group"
       aria-label={summary.title || summary.viewId}

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import GlobalChat from "../../src/app/GlobalChat";
 import { getWorkspaceRunId } from "../../src/app/workspaceSelection";
@@ -199,7 +200,7 @@ describe("Omni @planet delegation", () => {
     await waitFor(() =>
       expect(screen.getByTestId("chat-delegated")).toBeTruthy(),
     );
-    const cards = document.querySelectorAll(".mc-delegated");
+    const cards = document.querySelectorAll<HTMLElement>(".mc-delegated");
     expect(cards).toHaveLength(2);
     const oldCard = cards[1];
     expect(oldCard.textContent).toContain("fixed and tested");
@@ -207,7 +208,7 @@ describe("Omni @planet delegation", () => {
     // Enter-Mars on the OLDER child: session scope, global selection, and
     // the per-workstation selection record must all point at it — Mars's
     // status/controls read that record, not the global run.
-    fireEvent.click([...oldCard.querySelectorAll(".ven-link")].pop()!);
+    fireEvent.click(within(oldCard).getByRole("button", { name: t("chat.enter-planet", { planet: "mars" }) }));
     expect(ctx.selectSessionFor).toHaveBeenCalledWith("mars", "s-delegated");
     expect(ctx.selectRun).toHaveBeenCalledWith("run-old");
     expect(getWorkspaceRunId(service.identity.tenantId, "s-delegated", "mars")).toBe("run-old");

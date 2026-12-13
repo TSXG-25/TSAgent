@@ -39,3 +39,12 @@ describe("triggerLabel", () => {
     expect(weekly).toContain("18:00");
   });
 });
+
+it("preserves sub-minute precision and the recorded time zone on edits", () => {
+  for (const seconds of [1, 30, 90, 3900]) {
+    expect(formToTrigger(triggerToForm(null, seconds))).toEqual({ kind: "interval", seconds });
+  }
+  expect(triggerLabel({ trigger: null, intervalSeconds: 90 })).toContain("90");
+  const daily = { kind: "daily" as const, time: "10:45", tz: "Pacific/Chatham" };
+  expect(formToTrigger(triggerToForm(daily, 0))).toEqual(daily);
+});

@@ -96,10 +96,10 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
   );
 
   const windows = board.windows;
-  const count = expandedId ? 1 : windows.length;
-  const shown = expandedId
-    ? windows.filter((w) => w.summary.viewId === expandedId)
-    : windows;
+  const preview = runEvents.filter((e) => e.eventType === "task_completed").slice(-4);
+  const expanded = windows.find((w) => w.summary.viewId === expandedId);
+  const shown = expanded ? [expanded] : windows;
+  const count = shown.length;
 
   const doSearch = useCallback(async (e: FormEvent) => {
     e.preventDefault();
@@ -116,12 +116,13 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
     } else {
       const target = url || `https://duckduckgo.com/?q=${encodeURIComponent(q)}`;
       setSteps((s) => [...s, { plan: `open → ${q}`, preview: target }]);
+      setExpandedId(null);
       await board.open(target);
     }
   }, [query, board]);
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="nav2">
         <div className="nav-main">
           {currentRun && (
@@ -132,11 +133,10 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
           )}
 
           <form className="nav-bar" onSubmit={doSearch}>
-            <span className="nav-web">web:</span>
             <input onChange={(e) => setQuery(e.target.value)} placeholder={t("mer.placeholder")} value={query} />
             <button className="btn primary" type="submit">{t("mer.go")}</button>
-            <button className="btn secondary" disabled={windows.length >= 4} type="button"
-              onClick={() => void board.open()}>{t("mer.new-window")}</button>
+            <button className="btn secondary" disabled={windows.length >= 4} title={`${windows.length} / 4`} type="button"
+              onClick={() => { setExpandedId(null); void board.open(); }}>{t("mer.new-window")}</button>
           </form>
           {board.err && <p className="omni-empty" style={{ color: "var(--st-danger,#ff5a4f)" }}>{board.err}</p>}
           {board.available === false && <p className="omni-empty">{t("mer.windows-na")}</p>}
@@ -226,12 +226,10 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
               {runEvents.length === 0 && steps.length === 0 && <p className="omni-empty">{t("mer.no-actions")}</p>}
             </div>
           </section>
-          <section className="nav-block">
-            <h4 className="ws-mod">{t("mer.preview")}</h4>
-            {runEvents
-              .filter((e) => e.eventType === "task_completed")
-              .slice(-4)
-              .map((e) => {
+          {preview.length > 0 && (
+            <section className="nav-block">
+              <h4 className="ws-mod">{t("mer.preview")}</h4>
+              {preview.map((e) => {
                 const vid = String(e.payload.view_id ?? "");
                 const status = String(e.payload.status ?? "");
                 return (
@@ -241,10 +239,9 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
                   </div>
                 );
               })}
-            {runEvents.length === 0 && <p className="omni-empty">{t("mer.nothing-previewed")}</p>}
-          </section>
+            </section>
+          )}
           <WorkspaceTasks ctx={ctx} planet="mercury" />
-          <div className="ws-statusbar"><span>{windows.length} VIEWS</span><span>{runEvents.length} EVENTS</span><span className="right">mercury</span></div>
         </aside>
       </div>
     </WorkspaceFrame>

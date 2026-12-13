@@ -248,7 +248,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       originPlanet: request.originPlanet ?? "",
       ownerProfileId: request.ownerProfileId ?? "",
       createdAt: new Date().toISOString(),
-      status: "queued",
+      status: "pending",
       runIds: [],
       childTaskIds: [],
     };

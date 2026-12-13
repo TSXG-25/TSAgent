@@ -427,3 +427,41 @@ test("error ownership: a refresh error clears once the same run refreshes again"
   assert.equal(controller.getState().error, null);
   controller.stopAllPolling();
 });
+
+test("a partial planet catalog cannot evict a selected run from the same session", async () => {
+  const client = new FakeAgentServiceClient(snapshot("completed"), []);
+  const controller = new RunController(client);
+  await controller.loadScope("session-1");
+  controller.selectRun("run-1");
+  client.listRuns = async () => [{ ...snapshot("completed"), runId: "run-2", originPlanet: "mars" }];
+  await controller.loadTenantCatalog("mars");
+  assert.equal(controller.getState().activeRunId, "run-1");
+  assert.deepEqual(controller.getState().runs.map(r => r.runId).sort(), ["run-1", "run-2"]);
+  controller.stopAllPolling();
+});
+
+test("StrictMode setup after disposal reconnects exactly one live subscription", async () => {
+  const client = new FakeAgentServiceClient(snapshot("active"), []);
+  let calls = 0;
+  client.subscribeEvents = () => { calls++; return new Promise<RunEvent[]>(() => {}); };
+  const controller = new RunController(client);
+  const unsub = controller.subscribe(() => {});
+  unsub();
+  controller.dispose();
+  controller.subscribe(() => {});
+  await controller.loadScope("session-1");
+  await controller.loadScope("session-1");
+  assert.equal(calls, 1);
+  controller.dispose();
+});
+
+test("a session page refresh keeps an explicitly opened older run and its cursor", async () => {
+  const client = new FakeAgentServiceClient(snapshot("completed"), [event(1, "old", "run_created")]);
+  const controller = new RunController(client);
+  await controller.loadScope("session-1");
+  client.listRunsExcludes.add("run-1");
+  await controller.loadScope("session-1");
+  assert.equal(controller.getState().activeRunId, "run-1");
+  await controller.refreshRun("run-1");
+  assert.equal(client.eventCursors.at(-1), 1);
+});

@@ -25,7 +25,7 @@ function TriggerInputs({ form, setForm }: { form: TriggerForm; setForm: (p: Part
         <option value="weekly">{t("sat.kind-weekly")}</option>
       </select>
       {form.kind === "interval" ? (
-        <input className="chron-in chron-min" onChange={(e) => setForm({ minutes: e.target.value })} title={t("sat.mins-title")} type="number" value={form.minutes} />
+        <input className="chron-in chron-min" onChange={(e) => setForm({ minutes: e.target.value })} title={t("sat.mins-title")} type="number" step="any" value={form.minutes} />
       ) : (
         <input className="chron-in chron-min" onChange={(e) => setForm({ time: e.target.value })} type="time" value={form.time} />
       )}
@@ -58,7 +58,7 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
   const [form, setFormState] = useState<TriggerForm>(DEFAULT_FORM);
   const [retryMax, setRetryMax] = useState("0");
   const [retrySecs, setRetrySecs] = useState("60");
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<ScheduleSummary | null>(null);
   const [creating, setCreating] = useState(false);
   const setForm = (p: Partial<TriggerForm>) => setFormState((f) => ({ ...f, ...p }));
 
@@ -69,7 +69,12 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
   usePoll(() => void refresh(), 10_000, [refresh]);
   useEffect(() => {
     if (!selId) { setFires([]); return; }
-    void service.listScheduleFires({ ...req(), scheduleId: selId }).then(setFires).catch((e) => setErr(String(e)));
+    let current = true;
+    void service.listScheduleFires({ ...req(), scheduleId: selId }).then(
+      (rows) => { if (current) setFires(rows); },
+      (e) => { if (current) setErr(String(e)); },
+    );
+    return () => { current = false; };
   }, [service, req, selId, schedules]);
 
   async function act(fn: () => Promise<unknown>) {
@@ -85,7 +90,13 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
     setText(sel.requestText); setPlanet(sel.targetPlanet);
     setFormState(triggerToForm(sel.trigger, sel.intervalSeconds));
     setRetryMax(String(sel.retryMax)); setRetrySecs(String(sel.retryIntervalSeconds));
-    setEditing(true);
+    setEditing(sel);
+  }
+
+  function resetForm() {
+    setEditing(null);
+    setText(""); setPlanet(""); setFormState(DEFAULT_FORM);
+    setRetryMax("0"); setRetrySecs("60");
   }
 
   async function submit() {
@@ -93,24 +104,18 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
     if (!text.trim() || !trigger) { setErr(t("sat.err-input")); return; }
     setCreating(true); setErr(null);
     try {
-      if (editing && sel) {
-        // 只发送实际变更的字段 —— 表单按分钟取整，未动的触发规则
-        // 原样留在后端（例如 90 秒间隔不会被写成 120 秒）。
-        const current = sel.trigger ?? { kind: "interval" as const, seconds: sel.intervalSeconds };
-        const noChange = text.trim() === sel.requestText
-          && JSON.stringify(trigger) === JSON.stringify(current)
-          && Number(retryMax) === sel.retryMax
-          && Number(retrySecs) === sel.retryIntervalSeconds
-          && planet === sel.targetPlanet;
-        if (noChange) { setEditing(false); setCreating(false); return; }
-        await service.updateSchedule({
-          ...req(), scheduleId: sel.scheduleId,
-          ...(text.trim() !== sel.requestText ? { requestText: text.trim() } : {}),
-          ...(JSON.stringify(trigger) !== JSON.stringify(current) ? { trigger } : {}),
-          ...(Number(retryMax) !== sel.retryMax ? { retryMax: Math.max(0, Math.round(Number(retryMax) || 0)) } : {}),
-          ...(Number(retrySecs) !== sel.retryIntervalSeconds ? { retryIntervalSeconds: Math.max(1, Math.round(Number(retrySecs) || 60)) } : {}),
-          ...(planet !== sel.targetPlanet ? { targetPlanet: planet } : {}),
-        });
+      if (editing) {
+        const original = formToTrigger(triggerToForm(editing.trigger, editing.intervalSeconds));
+        const changes = {
+          ...(text.trim() !== editing.requestText ? { requestText: text.trim() } : {}),
+          ...(JSON.stringify(trigger) !== JSON.stringify(original) ? { trigger } : {}),
+          ...(Number(retryMax) !== editing.retryMax ? { retryMax: Math.max(0, Math.round(Number(retryMax) || 0)) } : {}),
+          ...(Number(retrySecs) !== editing.retryIntervalSeconds ? { retryIntervalSeconds: Math.max(1, Math.round(Number(retrySecs) || 60)) } : {}),
+          ...(planet !== editing.targetPlanet ? { targetPlanet: planet } : {}),
+        };
+        if (Object.keys(changes).length) {
+          await service.updateSchedule({ ...req(), scheduleId: editing.scheduleId, ...changes });
+        }
       } else {
         await service.createSchedule({
           ...req(), sessionId: ctx.sessionId, requestText: text.trim(), trigger,
@@ -119,13 +124,13 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
           ...(planet ? { targetPlanet: planet } : {}),
         });
       }
-      setText(""); setPlanet(""); setFormState(DEFAULT_FORM); setEditing(false);
+      resetForm();
       await refresh();
     } catch (e) { setErr(String(e)); } finally { setCreating(false); }
   }
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="chron">
         <div className="chron-create">
           <input className="chron-in" onChange={(e) => setText(e.target.value)} placeholder={t("sat.ph-task")} value={text} />
@@ -137,13 +142,13 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
             {PLANETS.map((w) => <option key={w} value={w}>{w}</option>)}
           </select>
           <button className="lab-run" disabled={creating} onClick={() => void submit()} type="button">{editing ? t("sat.save") : t("sat.create")}</button>
-          {editing && <button className="btn secondary" onClick={() => { setEditing(false); setText(""); setFormState(DEFAULT_FORM); }} type="button">{t("sat.cancel")}</button>}
+          {editing && <button className="btn secondary" disabled={creating} onClick={resetForm} type="button">{t("sat.cancel")}</button>}
         </div>
         {err && <p className="chron-err">{err}</p>}
         <div className="chron-board">
           {schedules.map((s) => (
             <button className={`chron-card ${s.status.toLowerCase()} ${sel?.scheduleId === s.scheduleId ? "on" : ""}`} key={s.scheduleId}
-              onClick={() => setSelId(s.scheduleId)} type="button">
+              disabled={!!editing} onClick={() => { if (s.scheduleId !== selId) setFires([]); setSelId(s.scheduleId); }} type="button">
               <span className={`chron-dot ${s.status.toLowerCase()}`} />
               <strong>{s.requestText.slice(0, 30)}{s.requestText.length > 30 ? "…" : ""}</strong>
               <small>{triggerLabel(s)}{s.targetPlanet ? ` · ${s.targetPlanet}` : ""}{s.retryMax > 0 ? ` · ↻${s.retryMax}` : ""}</small>
@@ -159,7 +164,9 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
                 <small><code>{currentRun.runId}</code> · {currentRun.status}</small></div>
             </div>
           )}
-          <h4 className="ws-mod">{t("sat.report")}</h4>
+          <h4 className="ws-mod">{t("sat.report")}
+            <em title={t("sat.active-total")}>{schedules.filter((x) => x.status === "ACTIVE").length} / {schedules.length}</em>
+          </h4>
           {sel ? (
             <div className="chron-detail">
               <div className="ven-meta"><span>{t("sat.label-task")}</span><code>{sel.requestText}</code></div>
@@ -169,40 +176,38 @@ export default function SaturnWorkspace({ ctx }: { ctx: RunCtx }) {
               <div className="ven-meta"><span>{t("saturn.next-fire")}</span><code>{sel.nextFireAt ? new Date(sel.nextFireAt).toLocaleString() : "—"}</code></div>
               <div className="chron-actions">
                 <button className="btn secondary" onClick={() => void runNow(sel)} type="button">{t("sat.run-now")}</button>
-                <button className="btn secondary" onClick={startEdit} type="button">{t("sat.edit")}</button>
+                <button className="btn secondary" disabled={!!editing || creating} onClick={startEdit} type="button">{t("sat.edit")}</button>
                 <button className="btn secondary" onClick={() => void toggle(sel)} type="button">{sel.status === "ACTIVE" ? t("sat.pause") : t("sat.resume")}</button>
-                <button className="btn danger" onClick={() => void remove(sel)} type="button">{t("sat.delete")}</button>
+                <button className="btn danger" disabled={!!editing} onClick={() => void remove(sel)} type="button">{t("sat.delete")}</button>
               </div>
               <h5 className="ws-mod">{t("sat.fires")}</h5>
-              <table className="chron-fires">
-                <tbody>
-                  {fires.map((f) => (
-                    <tr className={`fire-${f.status.toLowerCase()}`} key={f.fireId}>
-                      <td>{fireKindLabel(f.kind)}{f.attempt > 1 ? ` ×${f.attempt}` : ""}</td>
-                      <td>{fireStatusLabel(f.status)}{f.error ? <small title={f.error}> · {f.error.slice(0, 40)}</small> : null}</td>
-                      <td>{f.firedAt ? new Date(f.firedAt).toLocaleString() : "—"}</td>
-                      <td>
-                        {(f.runs.length ? f.runs : f.runId ? [f.runId] : []).map((runId) => (
-                          <div key={runId}>
-                            <button className="ven-link" onClick={() => ctx.openRun(runId, f.sessionId, { planet: "sun" })} type="button">
-                              {t("sat.open-run")} {runId}
-                            </button>
-                          </div>
-                        ))}
-                        {(f.status === "FAILED" || f.status === "CANCELLED") && (
-                          <button className="ven-link" onClick={() => void refire(sel)} type="button">{t("sat.refire")}</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                  {fires.length === 0 && <tr><td className="omni-empty">{t("sat.fires-empty")}</td></tr>}
-                </tbody>
-              </table>
+              <ul className="chron-fires" aria-label={t("sat.fires")}>
+                {fires.map((f) => (
+                  <li className={`fire-${f.status.toLowerCase()}`} key={f.fireId}>
+                    <div className="chron-fire-meta">
+                      <span>{fireKindLabel(f.kind)}{f.attempt > 1 ? ` ×${f.attempt}` : ""}</span>
+                      <strong>{fireStatusLabel(f.status)}</strong>
+                    </div>
+                    {f.firedAt && <time dateTime={f.firedAt}>{new Date(f.firedAt).toLocaleString()}</time>}
+                    {f.error && <span className="chron-fire-error" title={f.error}>{f.error}</span>}
+                    <div className="chron-fire-actions">
+                      {(f.runs.length ? f.runs : f.runId ? [f.runId] : []).map((runId) => (
+                        <button key={runId} className="btn compact" title={runId} onClick={() => ctx.openRun(runId, f.sessionId, { planet: "sun" })} type="button">
+                          {t("sat.open-run")} {runId}
+                        </button>
+                      ))}
+                      {(f.status === "FAILED" || f.status === "CANCELLED") && (
+                        <button className="btn compact" onClick={() => void refire(sel)} type="button">{t("sat.refire")}</button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+                {fires.length === 0 && <li className="omni-empty">{t("sat.fires-empty")}</li>}
+              </ul>
             </div>
           ) : <p className="omni-empty">{t("sat.pick")}</p>}
           <AgentComposer ctx={ctx} planet="saturn" placeholder={t("sat.composer-ph")} />
           <WorkspaceTasks ctx={ctx} planet="saturn" />
-          <div className="ws-statusbar"><span>{schedules.filter((x) => x.status === "ACTIVE").length} ACTIVE</span><span>{schedules.length} SCHEDULES</span><span className="right">saturn</span></div>
         </aside>
       </div>
     </WorkspaceFrame>

@@ -1,8 +1,7 @@
 import { t } from "./i18n";
 import type { ScheduleSummary, ScheduleTrigger } from "../types/service";
 
-/** Saturn create/edit form ⇄ wire trigger.  tz always comes from the
- *  user's clock — the backend validates it. */
+/** New schedules use the local zone. Edits retain the schedule's zone. */
 
 export const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -11,15 +10,19 @@ export interface TriggerForm {
   minutes: string;
   time: string;
   weekdays: number[];
+  tz: string;
 }
 
-export const DEFAULT_FORM: TriggerForm = { kind: "interval", minutes: "60", time: "09:00", weekdays: [1] };
+export const DEFAULT_FORM: TriggerForm = { kind: "interval", minutes: "60", time: "09:00", weekdays: [1], tz: LOCAL_TZ };
 
 export function triggerToForm(trigger: ScheduleTrigger | null, intervalSeconds: number): TriggerForm {
-  if (!trigger) return { ...DEFAULT_FORM, minutes: String(Math.max(1, Math.round(intervalSeconds / 60))) };
+  if (!trigger || trigger.kind === "interval") {
+    return { ...DEFAULT_FORM, minutes: String((trigger?.seconds ?? intervalSeconds) / 60) };
+  }
   return {
     kind: trigger.kind,
-    minutes: String(Math.max(1, Math.round(Number(trigger.seconds ?? intervalSeconds) / 60))),
+    minutes: DEFAULT_FORM.minutes,
+    tz: trigger.tz ?? LOCAL_TZ,
     time: trigger.time ?? "09:00",
     weekdays: trigger.weekdays?.length ? [...trigger.weekdays] : [1],
   };
@@ -36,7 +39,7 @@ export function formToTrigger(form: TriggerForm): ScheduleTrigger | null {
   return {
     kind: form.kind,
     time: form.time,
-    tz: LOCAL_TZ,
+    tz: form.tz,
     ...(form.kind === "weekly" ? { weekdays: [...form.weekdays].sort() } : {}),
   };
 }
@@ -45,9 +48,10 @@ export function triggerLabel(s: Pick<ScheduleSummary, "trigger" | "intervalSecon
   const tr = s.trigger;
   if (!tr || tr.kind === "interval") {
     const n = tr?.seconds ?? s.intervalSeconds;
-    if (n >= 86400) return t("sat.every-days", { n: Math.round(n / 86400) });
-    if (n >= 3600) return t("sat.every-hours", { n: Math.round(n / 3600) });
-    return t("sat.every-minutes", { n: Math.max(1, Math.round(n / 60)) });
+    if (n % 86400 === 0) return t("sat.every-days", { n: n / 86400 });
+    if (n % 3600 === 0) return t("sat.every-hours", { n: n / 3600 });
+    if (n % 60 === 0) return t("sat.every-minutes", { n: n / 60 });
+    return t("sat.every-seconds", { n });
   }
   const at = tr.time ?? "";
   if (tr.kind === "daily") return t("sat.every-day-at", { at });

@@ -3,13 +3,17 @@
 /* schedule form — trigger kind, weekday toggles, retry */
 
 .chron-dow { display: inline-flex; gap: 3px; }
-.chron-dow button { padding: 3px 7px; border: 0.5px solid var(--line); border-radius: 4px; background: transparent; color: var(--text-muted); font-size: 11px; cursor: pointer; }
+.chron-dow button { padding: 3px 7px; border: 0.5px solid var(--line); border-radius: 4px; background: transparent; color: var(--text-muted); font-size: 0.75rem; cursor: pointer; }
 .chron-dow button.on { border-color: var(--planet-accent); color: var(--text-main); }
 
 .chron-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 
-.chron-fires { width: 100%; border-collapse: collapse; font-size: 11px; color: var(--text-muted); }
-.chron-fires td { padding: 5px 6px; border-top: 0.5px solid var(--line); vertical-align: top; }
-.chron-fires tr.fire-failed td { color: var(--st-danger,#ff5a4f); }
-.chron-fires tr.fire-succeeded td { color: var(--text-muted); }
-.chron-fires small { display: block; color: var(--text-faint); }
+.chron-fires { list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--text-muted); }
+.chron-fires li { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding: 10px 0; }
+.chron-fire-meta, .chron-fire-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.chron-fire-meta { justify-content: space-between; }
+.chron-fire-actions { margin-top: 4px; }
+.chron-fire-actions:empty { display: none; }
+.chron-fire-error { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fire-failed strong, .chron-fire-error { color: var(--st-danger); }
+.fire-succeeded strong { color: var(--st-ok); }

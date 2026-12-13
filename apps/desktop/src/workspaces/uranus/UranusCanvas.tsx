@@ -14,6 +14,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { useAppearance } from "../../design-system/Appearance";
 import { t } from "../../app/i18n";
 import { PLANET_SCENES } from "../../app/scenes";
 import type { GraphRunStepSummary } from "../../types/service";
@@ -96,6 +97,7 @@ export function UranusCanvas({
   /** Edge selection is renderer-local state — needed so Delete deletes
    *  the edge the user actually selected (controlled-mode contract:
    *  select changes must be written back). */
+  const { theme } = useAppearance();
   const [edgeSel, setEdgeSel] = useState<Set<string>>(new Set());
 
   const rfNodes = useMemo<FlowNode[]>(
@@ -180,7 +182,7 @@ export function UranusCanvas({
       fitView
       proOptions={{ hideAttribution: true }}
       deleteKeyCode={["Backspace", "Delete"]}
-      colorMode="dark"
+      colorMode={theme}
     >
       <Background gap={20} />
       <Controls showInteractive={false} />

@@ -568,3 +568,14 @@ test("LC16 real Python sidecar JSONL smoke", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("task status uses the same live vocabulary as the run tray", async () => {
+  const transport = new StubTransport();
+  const client = new LocalAgentServiceClient(transport, deterministicClientOptions);
+  transport.enqueue("list_tasks", ["CREATED", "RUNNING", "CANCELLING", "COMPLETED"].map((status, i) => ({
+    tenant_id: "tenant-1", session_id: "session-1", task_id: "task-" + i,
+    created_at: "2026-08-11T00:00:00Z", status, run_ids: ["run-" + i], child_task_ids: [],
+  })));
+  const tasks = await client.listTasks({ sessionId: "session-1" });
+  assert.deepEqual(tasks.map(task => task.status), ["pending", "active", "cancelling", "completed"]);
+});

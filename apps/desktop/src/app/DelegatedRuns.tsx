@@ -65,12 +65,12 @@ export function DelegatedRunCards({ ctx, delegated }: { ctx: RunCtx; delegated: 
             <span>@{handoff.targetPlanet || "?"}</span>
             <StatusBadge status={run.status} />
             <button
-              className="ven-link"
+              className="btn compact"
               onClick={() => ctx.selectRun(run.runId)}
               type="button"
             >{run.request || run.runId}</button>
             <button
-              className="ven-link"
+              className="btn compact"
               onClick={() => openDelegatedRun(ctx, handoff, run, navigate)}
               type="button"
             >{t("chat.enter-planet", { planet: handoff.targetPlanet })}</button>

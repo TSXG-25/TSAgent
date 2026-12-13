@@ -5,6 +5,7 @@ import { setSidecarPicker } from "../../service/tauriBridge";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
 import { t } from "../../app/i18n";
+import { Icon } from "../../app/ui";
 import { useSessionApprovals } from "../../app/approvals";
 import type { RunCtx } from "../../app/runCtx";
 import type { WorkspaceSummary } from "../../types/service";
@@ -72,7 +73,7 @@ export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
   const curPhase = wfSteps.find((s) => s.status === "running")?.stage ?? "";
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="omni3">
         <SessionRail
           ctx={{ ...ctx, selectSession: (sid) => { ctx.selectSession(sid); showChat(); } }}
@@ -95,13 +96,20 @@ export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
             <Link to="/w/sun" aria-current={!chat ? "page" : undefined}>{t("wi.items")}</Link>
             <Link to="/w/sun?tab=chat" aria-current={chat ? "page" : undefined}>{t("wi.chat")}</Link>
           </nav>
-          <PendingPanel ctx={ctx} revision={inboxRevision} />
+          <div className="omni-notices">
+            <PendingPanel ctx={ctx} revision={inboxRevision} compact={chat} />
+            {chat && approvals.length > 0 && <ApprovalCards approvals={approvals} ctx={ctx} />}
+          </div>
           {chat ? <>
-          {approvals.length > 0 && <ApprovalCards approvals={approvals} ctx={ctx} />}
-          <RunThread approvals={approvals} ctx={ctx} curPhase={curPhase} viewRun={viewRun} wfSteps={wfSteps} />
-
-          {workspaceOf(sessionId) && <div className="ws-bound" title={workspaceOf(sessionId)}>📁 {t("sun.bound-to")}: {workspaceOf(sessionId).split("/").pop()}<i onClick={() => setFolder(sessionId, "")}>✕</i></div>}<AgentComposer ctx={{ ...ctx, workspacePath: workspaceOf(sessionId) }} planet="sun" placeholder={t("sun.composer-placeholder")} />
-
+            <RunThread key={viewRun?.runId} approvals={approvals} ctx={ctx} curPhase={curPhase} viewRun={viewRun} wfSteps={wfSteps} />
+            {workspaceOf(sessionId) && <div className="ws-bound" title={workspaceOf(sessionId)}>
+              <Icon name="folder" size={14} />
+              <span>{t("sun.bound-to")} · {workspaceOf(sessionId).split("/").pop()}</span>
+              <button aria-label={t("wsdir.unbind")} title={t("wsdir.unbind")} type="button" onClick={() => setFolder(sessionId, "")}>
+                <Icon name="x" size={13} />
+              </button>
+            </div>}
+            <AgentComposer ctx={{ ...ctx, workspacePath: workspaceOf(sessionId) }} planet="sun" placeholder={t("sun.composer-placeholder")} />
           </> : taskId ? <WorkItemPage key={taskId} ctx={ctx} taskId={taskId} linkedRun={query.get("attempt")}
             workspaces={wsList} onChange={itemChanged} /> : <WorkItemList ctx={ctx} onChange={itemChanged} />}
 

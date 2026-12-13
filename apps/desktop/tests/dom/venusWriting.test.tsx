@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import VenusWorkspace from "../../src/workspaces/venus/VenusWorkspace";
 import { MockAgentServiceClient } from "../../src/service/mockAgentService";
@@ -129,27 +129,43 @@ describe("Venus writing workspace", () => {
     const service = new MockAgentServiceClient();
     render(<MemoryRouter><VenusWorkspace ctx={ctxFor(service)} /></MemoryRouter>);
     await waitDocs();
-    expect(document.body.textContent).toContain(t("ven.style-none"));
+    expect(screen.getByText(t("ven.style-none"))).toBeTruthy();
 
-    const personalBox = document.querySelector(`textarea[aria-label="${t("ven.personal-style")}"]`) as HTMLTextAreaElement;
+    const styleButton = screen.getByRole("button", { name: t("ven.create-style") });
+    expect(screen.queryByRole("textbox", { name: t("ven.project-style") })).toBeNull();
+    const personalToggle = screen.getByText(t("ven.personal-style"));
+    const personalPanel = personalToggle.closest("details")!;
+    expect(personalPanel.open).toBe(false);
+    fireEvent.click(personalToggle);
+    expect(personalPanel.open).toBe(true);
+    const personalBox = screen.getByRole("textbox", { name: t("ven.personal-style") });
     fireEvent.change(personalBox, { target: { value: "冷静克制" } });
-    const saves = [...document.querySelectorAll(".ven-link")].filter((b) => b.textContent === t("ven.save-style"));
-    fireEvent.click(saves[saves.length - 1]!);
-    await waitFor(() => {
-      if (!document.body.textContent?.includes(t("ven.style-personal"))) throw new Error("personal not effective");
-    });
+    fireEvent.click(screen.getByRole("button", { name: t("ven.save-style") }));
+    await screen.findByText(t("ven.style-personal"));
     expect((service as unknown as { venusStyle: { text: string } }).venusStyle.text).toBe("冷静克制");
 
     // 创建项目 style.md → 项目层优先生效
-    const create = [...document.querySelectorAll(".ven-link")].find((b) => b.textContent === t("ven.create-style"))!;
-    fireEvent.click(create);
-    const projectBox = document.querySelector(`textarea[aria-label="${t("ven.project-style")}"]`) as HTMLTextAreaElement;
+    fireEvent.click(personalToggle);
+    fireEvent.click(styleButton);
+    const projectBox = screen.getByRole("textbox", { name: t("ven.project-style") });
+    expect(document.activeElement).toBe(projectBox);
     fireEvent.change(projectBox, { target: { value: "# 项目风格\n\n- 先列验收标准" } });
-    const save = [...document.querySelectorAll(".ven-link")].filter((b) => b.textContent === t("ven.save-style"))[0]!;
-    fireEvent.click(save);
-    await waitFor(() => {
-      if (!document.body.textContent?.includes(t("ven.style-project"))) throw new Error("project not effective");
-    });
+    fireEvent.click(within(projectBox.closest("details")!).getByRole("button", { name: t("ven.save-style") }));
+    await screen.findByText(t("ven.style-project"));
+    expect(projectBox.closest("details")!.open).toBe(false);
+  });
+
+  test("cancelling a new project style discards the draft without writing a file", async () => {
+    const service = new MockAgentServiceClient();
+    const write = vi.spyOn(service, "writeWorkspaceFile");
+    render(<MemoryRouter><VenusWorkspace ctx={ctxFor(service)} /></MemoryRouter>);
+    const create = { name: t("ven.create-style") };
+    fireEvent.click(await screen.findByRole("button", create));
+    fireEvent.change(screen.getByRole("textbox", { name: t("ven.project-style") }), { target: { value: "未保存" } });
+    fireEvent.click(screen.getByRole("button", { name: t("ven.cancel") }));
+    expect(screen.queryByRole("textbox", { name: t("ven.project-style") })).toBeNull();
+    expect(screen.getByRole("button", create)).toBeTruthy();
+    expect(write).not.toHaveBeenCalled();
   });
 
   test("edits a document and reports conflict without overwriting", async () => {
@@ -162,7 +178,7 @@ describe("Venus writing workspace", () => {
       if (!document.body.textContent?.includes("Draft spec")) throw new Error("spec not loaded");
     });
 
-    fireEvent.click([...document.querySelectorAll(".ven-link")].find((b) => b.textContent === t("ven.edit"))!);
+    fireEvent.click(screen.getByRole("button", { name: t("ven.edit") }));
     const editor = await waitFor(() => {
       const el = document.querySelector(".ven-editor") as HTMLTextAreaElement | null;
       if (!el) throw new Error("editor missing");
@@ -172,14 +188,14 @@ describe("Venus writing workspace", () => {
     fireEvent.change(editor, { target: { value: "本地新内容" } });
     const svc = service as unknown as { wsFiles: Map<string, string> };
     svc.wsFiles.set("spec.md", "别处已修改的内容");
-    fireEvent.click([...document.querySelectorAll(".btn")].find((b) => b.textContent === t("ven.save"))!);
+    fireEvent.click(screen.getByRole("button", { name: t("ven.save") }));
     await waitFor(() => {
       if (!document.body.textContent?.includes(t("ven.conflict"))) throw new Error("conflict not shown");
     });
     expect(svc.wsFiles.get("spec.md")).toBe("别处已修改的内容"); // 未覆盖
 
     // 重新载入后保存成功
-    fireEvent.click([...document.querySelectorAll(".ven-link")].find((b) => b.textContent === t("ven.reload"))!);
+    fireEvent.click(screen.getByRole("button", { name: t("ven.reload") }));
     await waitFor(() => {
       const el = document.querySelector(".ven-editor") as HTMLTextAreaElement | null;
       if (!el || el.value !== "别处已修改的内容") throw new Error("reload failed");
@@ -272,11 +288,14 @@ describe("Venus writing workspace", () => {
     const view = render(<MemoryRouter><VenusWorkspace ctx={workspaceA} /></MemoryRouter>);
     root = "project-b";
     view.rerender(<MemoryRouter><VenusWorkspace ctx={workspaceB} /></MemoryRouter>);
-    const editor = (await screen.findByRole("textbox", { name: t("ven.project-style") })) as HTMLTextAreaElement;
+    const projectToggle = await screen.findByText(t("ven.project-style"));
+    expect(projectToggle.closest("details")!.open).toBe(false);
+    fireEvent.click(projectToggle);
+    const editor = screen.getByRole("textbox", { name: t("ven.project-style") }) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "B 的修改" } });
     await act(async () => pending.resolve({ ...style, workspaceRoot: "project-a", text: "A 的迟到回复" }));
     expect(editor.value).toBe("B 的修改");
-    fireEvent.click(screen.getAllByRole("button", { name: t("ven.save-style") })[0]!);
+    fireEvent.click(within(editor.closest("details")!).getByRole("button", { name: t("ven.save-style") }));
     expect(write).toHaveBeenCalledWith({
       sessionId: SESSION, path: "style.md", content: "B 的修改",
       baseDigest: style.digest, workspaceRoot: "project-b", createOnly: false,
@@ -313,7 +332,7 @@ describe("Venus writing workspace", () => {
         sessionId: SESSION, originPlanet: "venus", requestText: "更紧凑",
         writing: { basePath: "notes/draft.md", baseDigest: base.digest, workspaceRoot: ROOT },
       }));
-      expect(document.querySelector(".muse-right")?.textContent).toContain("更紧凑");
+      expect(document.querySelector(".ws-tasks")?.textContent).toContain("更紧凑");
 
       const state = data(service);
       const snapshot = state.snapshots.get(revision.runId)!;

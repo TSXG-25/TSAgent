@@ -1,17 +1,15 @@
-/* Split from the monolithic styles.css — import order preserves the
- *   original cascade: base layers first, shared workspace chrome next,
- *   planet workspaces, Omni (the primary surface) last. */
-@import "./styles/base.css";
-@import "./styles/shared.css";
+@layer base, components;
+@import "./design-system/tokens.css";
+@import "./styles/base.css" layer(base);
+@import "./styles/shared.css" layer(components);
+@import "./styles/venus.css" layer(components);
+@import "./styles/earth.css" layer(components);
+@import "./styles/mars.css" layer(components);
+@import "./styles/jupiter.css" layer(components);
+@import "./styles/saturn.css" layer(components);
+@import "./styles/uranus.css" layer(components);
+@import "./styles/neptune.css" layer(components);
+@import "./styles/omni.css" layer(components);
+@import "./styles/shell.css";
 @import "./styles/solar.css";
-@import "./styles/home.css";
-@import "./styles/mercury.css";
-@import "./styles/venus.css";
-@import "./styles/earth.css";
-@import "./styles/mars.css";
-@import "./styles/jupiter.css";
-@import "./styles/saturn.css";
-@import "./styles/uranus.css";
-@import "./styles/neptune.css";
-@import "./styles/pluto.css";
-@import "./styles/omni.css";
+@import "./styles/workspace.css";

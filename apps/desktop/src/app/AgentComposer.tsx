@@ -70,15 +70,19 @@ export default function AgentComposer({ ctx, planet, placeholder, contextPrefix,
   const pct = Math.min(estTokens / 1000000, 1);
   const R = 9, C = 2 * Math.PI * R;
   const [model, setModel] = useState("default");
-  // Model choices come from the runtime's provider settings — an ollama
-  // deployment cannot run deepseek-* names, and vice versa.
-  const [models, setModels] = useState<string[]>(DEEPSEEK_MODELS);
-  useEffect(() => {
-    void ctx.service.getSettings({ sessionId: ctx.sessionId }).then((s) => {
-      setModels(s.providerMode === "local" && s.ollamaModel ? [s.ollamaModel] : DEEPSEEK_MODELS);
-    }).catch(() => {});
-  }, [ctx.service, ctx.sessionId]);
+  const [models, setModels] = useState<string[]>([]);
   const [modelOpen, setModelOpen] = useState(false);
+  // A registered default can override both the baseline provider and its model.
+  useEffect(() => {
+    if (!modelOpen) return;
+    let current = true;
+    void ctx.service.getSettings({ sessionId: ctx.sessionId }).then(({ activeProvider, activeModel }) => {
+      if (!current) return;
+      const choices = activeProvider === "deepseek" ? DEEPSEEK_MODELS : [];
+      setModels([...new Set([activeModel, ...choices].filter(Boolean))]);
+    }, (error) => { if (current) setNotice(String(error)); });
+    return () => { current = false; };
+  }, [ctx.service, ctx.sessionId, modelOpen]);
   // Workstation composers control the run selected on *this* planet's
   // rail — never the session-global activeRun, which may belong to
   // another workstation's task. The sun composer keeps the global view.
@@ -183,16 +187,15 @@ export default function AgentComposer({ ctx, planet, placeholder, contextPrefix,
         {runHere?.status === "blocked" && (
           <span className="ac-approval" role="status">{t("composer.waiting-approval")}</span>
         )}
-        <span className="ac-spacer" />
         <span className="ac-ctxring" title={`Context usage ≈${estTokens.toLocaleString()} / 1M tokens (est.)`}>
           <svg height="22" viewBox="0 0 22 22" width="22">
-            <circle cx="11" cy="11" fill="none" r={R} stroke="rgba(255,255,255,.1)" strokeWidth="2" />
+            <circle cx="11" cy="11" fill="none" r={R} stroke="var(--line-strong)" strokeWidth="2" />
             <circle cx="11" cy="11" fill="none" r={R} stroke="var(--planet-accent)" strokeDasharray={`${pct * C} ${C}`} strokeLinecap="round" strokeWidth="2" transform="rotate(-90 11 11)" />
           </svg>
           <em>{Math.round(pct * 100)}%</em>
         </span>
         <div className="ac-modelwrap">
-          <button className="ac-modeltrig" onClick={() => setModelOpen((o) => !o)} type="button">
+          <button className="ac-modeltrig" onClick={() => { setModels([]); setModelOpen((o) => !o); }} type="button">
             {model === "default" ? t("composer.model") : model} ▾
           </button>
           {modelOpen && (

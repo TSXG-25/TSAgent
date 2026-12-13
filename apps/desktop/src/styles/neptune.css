@@ -1,10 +1,6 @@
 /* Neptune keeps the workspace glass and uses the catalog stills as the focus. */
 .nep-studio { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; }
 .nep-mode { align-self: flex-start; }
-.nep-studio .ws-tasks-head { flex-direction: column; align-items: stretch; gap: 6px; }
-.nep-studio .ws-sess-pick { display: flex; min-width: 0; }
-.nep-studio .ws-sess-sel { flex: 1; min-width: 0; }
-.nep-studio .ws-sess-new { flex-shrink: 0; }
 .nep-generate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(215px, 290px); gap: 10px; flex: 1; min-height: 0; }
 .nep-gallery, .nep-settings { min-width: 0; min-height: 0; border: 1px solid var(--line); background: var(--surface-1); border-radius: 4px; }
 .nep-gallery { display: flex; flex-direction: column; }
@@ -12,34 +8,33 @@
 .nep-gallery-tools input { flex: 1; width: 0; }
 .nep-gallery-tools select { max-width: 45%; }
 .nep-studio :is(input, select, textarea) { min-width: 0; }
-.nep-gallery-tools :is(input, select), .nep-settings :is(input, select, textarea) {
-  color: var(--text); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: 3px; padding: 7px 8px; font: inherit;
+.nep-gallery-tools :is(input, select), .nep-settings :is(input, select, textarea) { color: var(--text); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: 3px; padding: 7px 8px; font: inherit;
 }
 .nep-style-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(134px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 8px; padding: 10px; overflow: auto; }
 .nep-style { display: flex; flex-direction: column; min-width: 0; background: var(--surface-1); color: var(--text); text-align: left; border: 1px solid var(--border-base); border-radius: 3px; overflow: hidden; padding: 0; cursor: pointer; }
 .nep-style[aria-pressed="true"] { border-color: var(--planet-accent); }
 .nep-style:focus-visible, .nep-gallery-tools :focus-visible, .nep-settings :focus-visible { outline: 2px solid var(--planet-accent); outline-offset: -2px; }
-.nep-style-still { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; color: var(--text-muted); font-size: 11px; background: #141414; }
+.nep-style-still { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; color: var(--text-muted); font-size: 0.75rem; background: #141414; }
 .nep-style-still img { width: 100%; height: 100%; object-fit: cover; }
-.nep-style-name { padding: 7px 8px; overflow-wrap: anywhere; font-size: 12px; }
+.nep-style-name { padding: 7px 8px; overflow-wrap: anywhere; font-size: 0.8125rem; }
 .nep-style-name code { color: var(--planet-accent); }
 .nep-settings { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; overflow: auto; }
 .nep-settings-still { width: 100%; max-height: 150px; object-fit: contain; background: #141414; }
 .nep-settings h3, .nep-style-description { margin: 0; }
-.nep-style-description, .nep-render-status { color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.nep-settings label { display: grid; gap: 5px; font-size: 12px; min-width: 0; }
+.nep-style-description, .nep-render-status { color: var(--text-muted); font-size: 0.8125rem; line-height: 1.5; overflow-wrap: anywhere; }
+.nep-settings label { display: grid; gap: 5px; font-size: 0.8125rem; min-width: 0; }
 .nep-settings textarea { resize: vertical; }
 .nep-size-row { display: grid; grid-template-columns: 1fr 1.5fr; gap: 8px; }
 .nep-work-details, .nep-work-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; }
 .nep-work-details strong { color: var(--text); }
-.nep-work-details > span { color: var(--text-muted); font-size: 12px; }
+.nep-work-details > span { color: var(--text-muted); font-size: 0.8125rem; }
 .nep-studio .media-svg > :is(img, video, audio) { max-width: 100%; max-height: 100%; }
 
 .nep-thumb { min-height: 41px; display: flex; align-items: center; gap: 8px; padding: 8px; background: #141414; border: 1px solid var(--border-base); border-radius: 2px; cursor: pointer; }
 
 .nep-thumb.on { border-color: var(--planet-accent); }
 
-.nep-thumb-kind { font-family: monospace; font-size: 9px; color: var(--text-faint); }
+.nep-thumb-kind { font-family: monospace; font-size: 0.75rem; color: var(--text-faint); }
 .nep-thumb-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 
 @media (max-width: 1000px) {

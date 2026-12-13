@@ -17,49 +17,54 @@ export class DisplayChannel {
   private ws: WebSocket | null = null;
   private bitmap: ImageBitmap | null = null;
   private drawing = false;
-  private stale = false;
   private closed = false;
-  /** Paint callback set by the pane — receives the decoded bitmap. */
-  onFrame: ((bmp: ImageBitmap, meta: Record<string, unknown>) => void) | null =
-    null;
+  private paint: ((bmp: ImageBitmap, meta: Record<string, unknown>) => void) | null = null;
+  readonly ready: Promise<void>;
+
+  // A restored pane may be showing a static page with no new frames.
+  set onFrame(paint: typeof this.paint) {
+    this.paint = paint;
+    if (this.bitmap) paint?.(this.bitmap, this.lastMeta);
+  }
   onClose: (() => void) | null = null;
 
   constructor(
     private readonly service: DesktopAgentServiceClient,
     private readonly sessionId: string,
     readonly viewId: string,
-  ) {}
+  ) {
+    this.ready = this.connect();
+  }
 
   async connect(): Promise<void> {
     const ticket = await this.service.displayTicket({
       sessionId: this.sessionId,
     });
+    if (this.closed) return;
     const ws = new WebSocket(
       `ws://127.0.0.1:${ticket.port}/display/${this.sessionId}/${this.viewId}?token=${ticket.token}`,
     );
     ws.binaryType = "arraybuffer";
     ws.onmessage = (ev) => void this._message(ev.data as ArrayBuffer);
-    ws.onclose = () => {
-      this.onClose?.();
-    };
+    this.ws = ws;
     ws.onerror = () => {
       ws.close();
     };
     await new Promise<void>((resolve, reject) => {
-      ws.onopen = () => resolve();
-      const timer = setTimeout(() => reject(new Error("display timeout")), 8000);
+      const timer = setTimeout(() => {
+        reject(new Error("display timeout"));
+        ws.close();
+      }, 8000);
       ws.onclose = () => {
         clearTimeout(timer);
         reject(new Error("display closed"));
       };
-      // keep original onclose for the post-open path
-      ws.addEventListener("open", () => {
+      ws.onopen = () => {
+        clearTimeout(timer);
         ws.onclose = () => this.onClose?.();
-      });
-    }).then(() => {
-      if (this.closed) ws.close();
+        resolve();
+      };
     });
-    this.ws = ws;
   }
 
   private async _message(buf: ArrayBuffer): Promise<void> {
@@ -69,10 +74,7 @@ export class DisplayChannel {
       new TextDecoder().decode(new Uint8Array(buf, 4, headLen)),
     ) as Record<string, unknown>;
     const data = buf.slice(4 + headLen);
-    if (this.drawing) {
-      this.stale = true;
-      return;
-    }
+    if (this.drawing) return;
     this.drawing = true;
     try {
       const bmp = await createImageBitmap(new Blob([data]));
@@ -83,12 +85,9 @@ export class DisplayChannel {
       this.bitmap?.close();
       this.bitmap = bmp;
       this.lastMeta = meta;
-      this.onFrame?.(bmp, meta);
+      this.paint?.(bmp, meta);
     } finally {
       this.drawing = false;
-      if (this.stale) {
-        this.stale = false;
-      }
     }
   }
 
@@ -142,7 +141,6 @@ export class DisplayChannel {
 type WindowEntry = {
   summary: WindowSummary;
   channel: DisplayChannel | null;
-  channelFailed: boolean;
 };
 
 /** The workbench's window set for one chat session. */
@@ -193,8 +191,8 @@ export class MercuryWindowBoard {
   }
 
   private replace(viewId: string, summary: WindowSummary): void {
-    const i = this.windows.findIndex((w) => w.summary.viewId === viewId);
-    if (i >= 0) this.windows[i] = { ...this.windows[i], summary };
+    const entry = this.entry(viewId);
+    if (entry) entry.summary = summary;
   }
 
   async refresh(): Promise<boolean> {
@@ -214,11 +212,9 @@ export class MercuryWindowBoard {
       }
       this.windows = list.map((summary) => {
         const prior = this.entry(summary.viewId);
-        return {
-          summary,
-          channel: prior?.channel ?? null,
-          channelFailed: prior?.channelFailed ?? false,
-        };
+        if (!prior) return { summary, channel: null };
+        prior.summary = summary;
+        return prior;
       });
       if (!this.activeViewId || !seen.has(this.activeViewId)) {
         this.activeViewId = list[0]?.viewId ?? null;
@@ -305,25 +301,16 @@ export class MercuryWindowBoard {
   async channelFor(viewId: string): Promise<DisplayChannel | null> {
     const entry = this.entry(viewId);
     if (!entry) return null;
-    if (entry.channel || entry.channelFailed) return entry.channel;
-    const channel = new DisplayChannel(this.service, this.sessionId, viewId);
+    // Publish the channel before awaiting the ticket. Concurrent mounts
+    // of this pane must join the same socket, even across a list refresh.
+    const channel = entry.channel ??= new DisplayChannel(this.service, this.sessionId, viewId);
     try {
-      await channel.connect();
+      await channel.ready;
     } catch {
-      entry.channelFailed = true;
-      this.notify();
-      return null;
-    }
-    if (!this.entry(viewId)) {
-      channel.close();
-      return null;
-    }
-    entry.channel = channel;
-    channel.onClose = () => {
       entry.channel = null;
-      this.notify();
-    };
-    return channel;
+      return null;
+    }
+    return entry === this.entry(viewId) ? channel : null;
   }
 
   /** Re-bind to a chat session — channels and windows are session-scoped

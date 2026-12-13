@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import SessionRail from "../../src/workspaces/sun/SessionRail";
 import RunThread from "../../src/workspaces/sun/RunThread";
 import ApprovalCards from "../../src/workspaces/sun/ApprovalCards";
@@ -138,4 +138,25 @@ describe("ApprovalCards", () => {
       expect.objectContaining({ approvalId: "appr-1", decision: "approve" }),
     ));
   });
+});
+
+test("a delayed preview cannot replace the more recently selected document", async () => {
+  const service = new MockAgentServiceClient([]);
+  const run = runView({ artifacts: ["a", "b"].map(artifactId => ({
+    artifactId, path: artifactId + ".md", kind: "text", status: "generated", size: "1", updatedAt: "",
+  })) });
+  const ctx = ctxFor(service, "s-omni", { runs: [run] });
+  const content = (id: string) => ({ artifactId: id, reference: id, text: "body-" + id, stale: false, result: "ok" });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(service, "readArtifact").mockImplementationOnce(async () => { await gate; return content("a"); })
+    .mockResolvedValueOnce(content("b"));
+  const { container } = render(<RunThread approvals={[]} ctx={ctx} curPhase="" viewRun={run} wfSteps={[]} />);
+  const buttons = container.querySelectorAll(".artifact-acts button[aria-expanded]");
+  fireEvent.click(buttons[0]);
+  fireEvent.click(buttons[1]);
+  await screen.findByText("body-b");
+  await act(async () => { release(); });
+  expect(screen.queryByText("body-a")).toBeNull();
+  expect(screen.getByText("body-b")).toBeTruthy();
 });

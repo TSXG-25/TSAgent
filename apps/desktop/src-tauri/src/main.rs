@@ -1,23 +1,52 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
-    collections::HashMap,
     io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc,
-        Mutex,
+        mpsc, Mutex,
     },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
-/// Registry of live sidecar processes: id → (stdin handle, child).
-/// Line-delimited JSON-RPC over stdio; stdout is fanned out to the
-/// frontend via per-process events (`sidecar://{id}/stdout`, `/exit`).
-struct Procs(Mutex<HashMap<u64, (ChildStdin, Child)>>);
+/// The single desktop window reconnects on WebView reload. Its backend
+/// belongs to the host, so reloading must not start a second scheduler.
+struct Sidecar {
+    id: u64,
+    child: Child,
+}
+struct Procs(Mutex<Option<Sidecar>>);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn attach_sidecar(
+    slot: &mut Option<Sidecar>,
+    command: &mut Command,
+) -> std::io::Result<(u64, Option<ChildStdout>)> {
+    if let Some(proc) = slot {
+        if proc.child.try_wait()?.is_none() {
+            return Ok((proc.id, None));
+        }
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take();
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    *slot = Some(Sidecar { id, child });
+    Ok((id, stdout))
+}
+
+fn take_sidecar(slot: &mut Option<Sidecar>, id: u64) -> Option<Sidecar> {
+    // A reader from an exited process may still be draining its stdout.
+    if slot.as_ref()?.id == id {
+        slot.take()
+    } else {
+        None
+    }
+}
 
 #[tauri::command]
 fn sidecar_spawn(
@@ -27,27 +56,14 @@ fn sidecar_spawn(
     args: Vec<String>,
     cwd: String,
 ) -> Result<u64, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .current_dir(cwd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "sidecar stdout unavailable".to_string())?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "sidecar stdin unavailable".to_string())?;
-    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-    procs
-        .0
-        .lock()
-        .map_err(|_| "registry lock".to_string())?
-        .insert(id, (stdin, child));
+    let (id, stdout) = {
+        let mut slot = procs.0.lock().map_err(|_| "sidecar lock".to_string())?;
+        attach_sidecar(&mut slot, Command::new(program).args(args).current_dir(cwd))
+            .map_err(|e| e.to_string())?
+    };
+    let Some(stdout) = stdout else {
+        return Ok(id);
+    };
     let out_event = format!("sidecar://{id}/stdout");
     let exit_event = format!("sidecar://{id}/exit");
     std::thread::spawn(move || {
@@ -59,13 +75,14 @@ fn sidecar_spawn(
                 Err(_) => break,
             }
         }
-        // EOF means the child died — drop the registry entry and reap it so
-        // the process cannot linger as a zombie. sidecar_close may have
-        // already removed and waited it; then there is nothing to reap.
-        if let Ok(mut map) = app.state::<Procs>().0.lock() {
-            if let Some((_, mut child)) = map.remove(&id) {
-                let _ = child.wait();
-            }
+        let proc = app
+            .state::<Procs>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut slot| take_sidecar(&mut slot, id));
+        if let Some(mut proc) = proc {
+            let _ = proc.child.wait();
         }
         let _ = app.emit(&exit_event, ());
     });
@@ -74,28 +91,30 @@ fn sidecar_spawn(
 
 #[tauri::command]
 fn sidecar_write(procs: State<Procs>, id: u64, line: String) -> Result<(), String> {
-    let mut map = procs.0.lock().map_err(|_| "registry lock".to_string())?;
-    let entry = map.get_mut(&id).ok_or("unknown sidecar id")?;
+    let mut slot = procs.0.lock().map_err(|_| "sidecar lock".to_string())?;
+    let proc = slot
+        .as_mut()
+        .filter(|p| p.id == id)
+        .ok_or("unknown sidecar id")?;
+    let stdin = proc.child.stdin.as_mut().expect("piped sidecar stdin");
     // The line arrives with a trailing newline already; write raw so the
     // sidecar never sees a phantom empty request after each real one.
     if line.ends_with('\n') {
-        entry.0.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(line.as_bytes())
+            .map_err(|e| e.to_string())?;
     } else {
-        writeln!(entry.0, "{line}").map_err(|e| e.to_string())?;
+        writeln!(stdin, "{line}").map_err(|e| e.to_string())?;
     }
-    entry.0.flush().map_err(|e| e.to_string())
+    stdin.flush().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn sidecar_close(procs: State<Procs>, id: u64) -> Result<(), String> {
-    let removed = procs
-        .0
-        .lock()
-        .map_err(|_| "registry lock".to_string())?
-        .remove(&id);
-    if let Some((_, mut child)) = removed {
-        let _ = child.kill();
-        let _ = child.wait();
+    let mut slot = procs.0.lock().map_err(|_| "sidecar lock".to_string())?;
+    if let Some(mut proc) = take_sidecar(&mut slot, id) {
+        let _ = proc.child.kill();
+        let _ = proc.child.wait();
     }
     Ok(())
 }
@@ -429,7 +448,7 @@ fn ide_stop(ide: State<Ide>) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Procs(Mutex::new(HashMap::new())))
+        .manage(Procs(Mutex::new(None)))
         .manage(Ide(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             sidecar_spawn,
@@ -444,12 +463,10 @@ fn main() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Kill and reap every registered sidecar so app exit never
-                // orphans a python process.
-                if let Ok(mut map) = app.state::<Procs>().0.lock() {
-                    for (_, (_, mut child)) in map.drain() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                if let Ok(mut slot) = app.state::<Procs>().0.lock() {
+                    if let Some(mut proc) = slot.take() {
+                        let _ = proc.child.kill();
+                        let _ = proc.child.wait();
                     }
                 }
                 // Same ownership for the hosted IDE instance.
@@ -466,6 +483,41 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{parse_listen_port, seed_active_editor_extension, seed_code_server_settings};
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_reuses_sidecar_and_stale_eof_cannot_remove_replacement() {
+        use super::{attach_sidecar, take_sidecar, BufRead, BufReader, Command, Write};
+        let mut slot = None;
+        let mut cmd = Command::new("/bin/cat");
+        let (id, stdout) = attach_sidecar(&mut slot, &mut cmd).unwrap();
+        let pid = slot.as_ref().unwrap().child.id();
+        for _ in 0..3 {
+            let (same_id, reader) = attach_sidecar(&mut slot, &mut cmd).unwrap();
+            assert_eq!(same_id, id);
+            assert!(reader.is_none());
+        }
+        let child = &mut slot.as_mut().unwrap().child;
+        assert_eq!(child.id(), pid);
+        writeln!(child.stdin.as_mut().unwrap(), "hello").unwrap();
+        assert_eq!(
+            BufReader::new(stdout.unwrap())
+                .lines()
+                .next()
+                .unwrap()
+                .unwrap(),
+            "hello"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let (new_id, new_reader) = attach_sidecar(&mut slot, &mut cmd).unwrap();
+        assert_ne!(new_id, id);
+        assert!(new_reader.is_some());
+        assert!(take_sidecar(&mut slot, id).is_none());
+        let mut replacement = take_sidecar(&mut slot, new_id).unwrap();
+        replacement.child.kill().unwrap();
+        replacement.child.wait().unwrap();
+    }
 
     #[test]
     fn parses_the_standalone_listen_line() {

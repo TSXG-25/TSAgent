@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "./i18n";
-import { StatusBadge } from "./ui";
+import { Icon, StatusBadge } from "./ui";
 import type { RunCtx } from "./runCtx";
 import type { SessionSummary } from "../types/service";
 import { selectWorkspaceRun, useWorkspaceRunId, workspaceRuns } from "./workspaceSelection";
@@ -37,6 +37,7 @@ export function WorkspaceTasks({ ctx, planet }: { ctx: RunCtx; planet: string })
           <button
             type="button"
             className="ws-task-title"
+            title={run.runId}
             onClick={() => selectWorkspaceRun(tenantId, ctx.sessionId, planet, run.runId)}
           >
             {run.request || run.runId}
@@ -55,7 +56,7 @@ export function WorkspaceTasks({ ctx, planet }: { ctx: RunCtx; planet: string })
                 </button>
               </>
             )}
-            <button type="button" className="ven-link"
+            <button type="button" className="btn compact"
               onClick={() => ctx.openRun(run.runId, run.sessionId)}>
               {t("wstasks.open-omni")}
             </button>
@@ -84,7 +85,7 @@ export function WorkspaceTasks({ ctx, planet }: { ctx: RunCtx; planet: string })
               <div className="ws-task-row">
                 <StatusBadge status={run.status} />
                 <span className="ws-task-sess">{run.sessionId}</span>
-                <button type="button" className="ven-link"
+                <button type="button" className="btn compact"
                   onClick={() => ctx.openRun(run.runId, run.sessionId)}>
                   {t("wstasks.open-omni")}
                 </button>
@@ -113,18 +114,23 @@ function PlanetSessionPicker({ ctx, planet }: { ctx: RunCtx; planet: string }) {
   }, [service, planet, ctx.sessionId]);
   const options = sessions.filter((s) => !s.planet || s.planet === planet);
   const known = options.some((s) => s.sessionId === ctx.sessionId);
+  const prefix = `session-${planet}-`;
+  const sessionName = (id: string) => id.startsWith(prefix)
+    ? t("sun.session-fallback", { id: id.slice(prefix.length) })
+    : id;
   return (
     <span className="ws-sess-pick">
       <select
         className="ws-sess-sel"
         onChange={(e) => ctx.selectSession(e.target.value)}
-        title={t("wstasks.session")}
+        aria-label={t("wstasks.session")}
+        title={ctx.sessionId}
         value={ctx.sessionId}
       >
-        {!known && <option value={ctx.sessionId}>{ctx.sessionId}</option>}
+        {!known && <option value={ctx.sessionId}>{sessionName(ctx.sessionId)}</option>}
         {options.map((s) => (
-          <option key={s.sessionId} value={s.sessionId}>
-            {s.sessionId}{!s.planet ? " ·" : ""}
+          <option key={s.sessionId} value={s.sessionId} title={s.sessionId}>
+            {sessionName(s.sessionId)}{!s.planet ? " ·" : ""}
           </option>
         ))}
       </select>
@@ -140,8 +146,9 @@ function PlanetSessionPicker({ ctx, planet }: { ctx: RunCtx; planet: string }) {
             .finally(() => setCreating(false));
         }}
         title={t("wstasks.new-session")}
+        aria-label={t("wstasks.new-session")}
         type="button"
-      >＋</button>
+      ><Icon name="plus" size={15} /></button>
     </span>
   );
 }

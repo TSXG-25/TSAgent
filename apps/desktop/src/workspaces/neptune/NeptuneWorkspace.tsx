@@ -121,7 +121,7 @@ function NeptuneStudio({ ctx, linked }: { ctx: RunCtx; linked: MediaSelection | 
   }
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="nep-studio">
         <div className="seg-tabs nep-mode">
           <button className={mode === "generate" ? "on" : ""} aria-pressed={mode === "generate"} onClick={() => setMode("generate")} type="button">{t("nep.generate")}</button>
@@ -159,12 +159,12 @@ function NeptuneStudio({ ctx, linked }: { ctx: RunCtx; linked: MediaSelection | 
                   <div className="nep-work-empty">
                     <StatusBadge status={focusedRun.status} />
                     <p>{focusedRun.failure?.message ?? t("nep.no-video")}</p>
-                    <button className="ven-link" onClick={() => ctx.openRun(focusedRun.runId, focusedRun.sessionId)} type="button">{t("nep.open-run")}</button>
+                    <button className="btn compact" onClick={() => ctx.openRun(focusedRun.runId, focusedRun.sessionId)} type="button">{t("nep.open-run")}</button>
                   </div>
                 ) : <div className="empty-state"><p>{t("nep.no-artifacts", { type: t(TABS[tab]) })}</p></div>}
                 {cur && (
                   <div className="ven-meta media-meta"><span>{cur.artifact.path}</span>
-                    <button className="ven-link" onClick={() => ctx.openRun(cur.run.runId, cur.run.sessionId)} title={t("uranus.goto-run")} type="button">{cur.run.runId}</button>
+                    <button className="btn compact" onClick={() => ctx.openRun(cur.run.runId, cur.run.sessionId)} title={t("uranus.goto-run")} type="button">{cur.run.runId}</button>
                   </div>
                 )}
               </div>
@@ -174,7 +174,7 @@ function NeptuneStudio({ ctx, linked }: { ctx: RunCtx; linked: MediaSelection | 
           <aside className="media-side">
             {mode === "works" && <>
               <h4 className="ws-mod">{t("nep.works")}
-                <button className="ven-link" onClick={() => { setAllRuns((v) => !v); setFocusedRunId(null); }} title={t("nep.scope-hint")} type="button">
+                <button className="btn compact" onClick={() => { setAllRuns((v) => !v); setFocusedRunId(null); }} title={t("nep.scope-hint")} type="button">
                   {allRuns ? t("nep.scope-all") : t("nep.scope-own")}
                 </button>
               </h4>
@@ -190,7 +190,7 @@ function NeptuneStudio({ ctx, linked }: { ctx: RunCtx; linked: MediaSelection | 
                     <div className="nep-work-details">
                       <strong>{work.styleId} {work.styleName}</strong>
                       <span>{t("nep.seconds", { count: work.durationSeconds })} · {work.width} × {work.height}</span>
-                      <button className="ven-link" onClick={() => ctx.openRun(cur.run.runId, cur.run.sessionId)} type="button">{t("nep.open-run")}</button>
+                      <button className="btn compact" onClick={() => ctx.openRun(cur.run.runId, cur.run.sessionId)} type="button">{t("nep.open-run")}</button>
                       {work.sourceArtifactId && <button className="btn secondary" onClick={() => void openSource(cur.run.runId, work).catch(ctx.reportError)} type="button">{t("nep.open-source")}</button>}
                     </div>
                   )}

@@ -6,8 +6,6 @@ export type PlanetKey =
   | "mercury" | "venus" | "earth" | "mars"
   | "jupiter" | "saturn" | "uranus" | "neptune" | "pluto";
 
-export type PlanetKind = "rocky" | "earth" | "gas" | "ice";
-
 export interface PlanetDef {
   key: PlanetKey;
   name: string;
@@ -31,20 +29,19 @@ export interface PlanetDef {
   rotation: number;
   /** display radius in scene units (compressed, not physical) */
   radius: number;
-  kind: PlanetKind;
   ringed?: boolean;
 }
 
 export const PLANETS: PlanetDef[] = [
-  { key: "mercury", name: "Mercury", a: 0.38710, e: 0.20563, i: 7.005, node: 48.33, perihelion: 77.46, meanLongitude0: 252.25, period: 87.969, axialTilt: 0.03, rotation: 58.65, radius: 1.0, kind: "rocky" },
-  { key: "venus", name: "Venus", a: 0.72333, e: 0.00677, i: 3.39, node: 76.68, perihelion: 131.60, meanLongitude0: 181.98, period: 224.701, axialTilt: 177.4, rotation: -243.0, radius: 1.15, kind: "rocky" },
-  { key: "earth", name: "Earth", a: 1.0, e: 0.01671, i: 0, node: 0, perihelion: 102.94, meanLongitude0: 100.46, period: 365.256, axialTilt: 23.44, rotation: 0.997, radius: 1.2, kind: "earth" },
-  { key: "mars", name: "Mars", a: 1.52368, e: 0.0934, i: 1.85, node: 49.56, perihelion: 336.04, meanLongitude0: 355.43, period: 686.98, axialTilt: 25.19, rotation: 1.026, radius: 1.0, kind: "rocky" },
-  { key: "jupiter", name: "Jupiter", a: 5.2026, e: 0.04849, i: 1.3, node: 100.46, perihelion: 14.33, meanLongitude0: 34.4, period: 4332.59, axialTilt: 3.13, rotation: 0.414, radius: 4.4, kind: "gas" },
-  { key: "saturn", name: "Saturn", a: 9.55491, e: 0.05551, i: 2.49, node: 113.67, perihelion: 93.06, meanLongitude0: 49.94, period: 10759.22, axialTilt: 26.73, rotation: 0.444, radius: 3.8, kind: "gas", ringed: true },
-  { key: "uranus", name: "Uranus", a: 19.21845, e: 0.0463, i: 0.77, node: 74.01, perihelion: 173.01, meanLongitude0: 313.23, period: 30685.4, axialTilt: 97.77, rotation: -0.718, radius: 2.15, kind: "ice" },
-  { key: "neptune", name: "Neptune", a: 30.11039, e: 0.00899, i: 1.77, node: 131.78, perihelion: 48.12, meanLongitude0: 304.88, period: 60189, axialTilt: 28.32, rotation: 0.671, radius: 2.1, kind: "ice" },
-  { key: "pluto", name: "Pluto", a: 39.482, e: 0.2488, i: 17.16, node: 110.3, perihelion: 113.76, meanLongitude0: 238.92, period: 90560, axialTilt: 119.6, rotation: -6.387, radius: 0.6, kind: "ice" },
+  { key: "mercury", name: "Mercury", a: 0.38710, e: 0.20563, i: 7.005, node: 48.33, perihelion: 77.46, meanLongitude0: 252.25, period: 87.969, axialTilt: 0.03, rotation: 58.65, radius: 1.0 },
+  { key: "venus", name: "Venus", a: 0.72333, e: 0.00677, i: 3.39, node: 76.68, perihelion: 131.60, meanLongitude0: 181.98, period: 224.701, axialTilt: 177.4, rotation: -243.0, radius: 1.15 },
+  { key: "earth", name: "Earth", a: 1.0, e: 0.01671, i: 0, node: 0, perihelion: 102.94, meanLongitude0: 100.46, period: 365.256, axialTilt: 23.44, rotation: 0.997, radius: 1.2 },
+  { key: "mars", name: "Mars", a: 1.52368, e: 0.0934, i: 1.85, node: 49.56, perihelion: 336.04, meanLongitude0: 355.43, period: 686.98, axialTilt: 25.19, rotation: 1.026, radius: 1.0 },
+  { key: "jupiter", name: "Jupiter", a: 5.2026, e: 0.04849, i: 1.3, node: 100.46, perihelion: 14.33, meanLongitude0: 34.4, period: 4332.59, axialTilt: 3.13, rotation: 0.414, radius: 4.4 },
+  { key: "saturn", name: "Saturn", a: 9.55491, e: 0.05551, i: 2.49, node: 113.67, perihelion: 93.06, meanLongitude0: 49.94, period: 10759.22, axialTilt: 26.73, rotation: 0.444, radius: 3.8, ringed: true },
+  { key: "uranus", name: "Uranus", a: 19.21845, e: 0.0463, i: 0.77, node: 74.01, perihelion: 173.01, meanLongitude0: 313.23, period: 30685.4, axialTilt: 97.77, rotation: -0.718, radius: 2.15 },
+  { key: "neptune", name: "Neptune", a: 30.11039, e: 0.00899, i: 1.77, node: 131.78, perihelion: 48.12, meanLongitude0: 304.88, period: 60189, axialTilt: 28.32, rotation: 0.671, radius: 2.1 },
+  { key: "pluto", name: "Pluto", a: 39.482, e: 0.2488, i: 17.16, node: 110.3, perihelion: 113.76, meanLongitude0: 238.92, period: 90560, axialTilt: 119.6, rotation: -6.387, radius: 0.6 },
 ];
 
 const DEG = Math.PI / 180;
@@ -61,10 +58,10 @@ export const OUTER_ORBIT = displayOrbitRadius(PLANETS[PLANETS.length - 1]);
 /** Real inclinations make orbit planes cross on screen; flatten for the hologram look. */
 const INCL_FLATTEN = 0.35;
 
-export function daysSinceJ2000(date: number | Date): number {
-  const ms = typeof date === "number" ? date : date.getTime();
-  return (ms - Date.UTC(2000, 0, 1, 12, 0, 0)) / 86400000;
-}
+// Fixed opening phase separates Jupiter and Saturn, independent of the system clock.
+export const INITIAL_ORBIT_DAYS = 10_000;
+export const ORBIT_DAYS_PER_SECOND = 7;
+export const SPIN_DAYS_PER_SECOND = 0.5;
 
 /** Newton solve of Kepler's equation M = E - e·sinE. */
 export function solveKepler(meanAnomaly: number, e: number): number {

@@ -23,7 +23,6 @@ vi.mock("../../src/app/WorkspaceHost", async () => {
   } };
 });
 vi.mock("../../src/components/MissionControl", () => ({ default: () => null }));
-vi.mock("../../src/components/Cursor", () => ({ default: () => null }));
 vi.mock("../../src/app/TaskTray", () => ({ default: () => null }));
 vi.mock("../../src/app/PlanetSwitcher", () => ({ default: () => null }));
 vi.mock("../../src/app/motionTier", () => ({ motionTier: () => "minimal" }));
@@ -85,3 +84,26 @@ test.each(["session", "tenant", "failure"] as const)(
     if (kind === "failure") expect(screen.getByRole("alert").textContent).toContain("catalog unavailable");
   },
 );
+
+test("the launcher preserves input composition, switches workspaces and returns focus on escape", async () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  try {
+    render(<MemoryRouter initialEntries={["/w/mercury"]}><App /></MemoryRouter>);
+    const draft = await screen.findByLabelText("workspace draft");
+    draft.focus();
+    fireEvent.keyDown(draft, { key: "k", metaKey: true });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "火星" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(screen.getByRole("option").textContent).toContain("Forge");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(document.activeElement).toBe(draft);
+    fireEvent.keyDown(draft, { key: "k", ctrlKey: true });
+    const search = screen.getByRole("combobox");
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    expect(fireEvent.keyDown(search, { key: "Enter" })).toBe(false);
+    expect(screen.getByRole("heading", { name: "Genesis" })).toBeTruthy();
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});

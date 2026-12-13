@@ -27,7 +27,7 @@ export default function ApprovalCards({ ctx, approvals }: { ctx: RunCtx; approva
         <section className="omni-taskbar blocked" key={a.approvalId}>
           <div className="appr-detail">
             <span className="omni-warn">⚠ {a.action} — {String(a.params?.path ?? a.scope)}</span>
-            <code className="appr-params">{JSON.stringify(a.params ?? {}, null, 1).slice(0, 400)}</code>
+            <code className="appr-params">{JSON.stringify(a.params ?? {}).slice(0, 400)}</code>
             {a.riskLevel && <span className="appr-risk">{t("sun.risk")} {String(a.riskLevel)}</span>}
             {apprErr[a.approvalId] && <p className="appr-error">{apprErr[a.approvalId]}</p>}
           </div>

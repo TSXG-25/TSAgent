@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { PLANETS, daysSinceJ2000, displayOrbitRadius, heliocentric, orbitPath, scenePosition, solveKepler } from "../src/components/solar/orbits";
+import { PLANETS, displayOrbitRadius, heliocentric, orbitPath, scenePosition, solveKepler } from "../src/components/solar/orbits";
 
 const norm = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -34,7 +34,7 @@ for (const p of PLANETS) {
 // 4. Earth near perihelion 2000-01-03 ≈ 0.9833 AU
 {
   const earth = PLANETS.find((p) => p.key === "earth")!;
-  const d = heliocentric(earth, daysSinceJ2000(Date.UTC(2000, 0, 3)));
+  const d = heliocentric(earth, 1.5);
   const dist = Math.hypot(d.x, d.y, d.z);
   assert.ok(Math.abs(dist - 0.9833) < 0.002, `earth perihelion dist ${dist}`);
 }

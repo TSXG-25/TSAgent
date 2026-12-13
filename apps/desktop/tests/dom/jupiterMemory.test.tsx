@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
 import { MemoryRouter } from "react-router-dom";
 import JupiterWorkspace from "../../src/workspaces/jupiter/JupiterWorkspace";
 import PlutoWorkspace from "../../src/workspaces/pluto/PlutoWorkspace";
@@ -133,14 +134,7 @@ describe("Pluto → Jupiter handoff", () => {
   test("resolved motif offers a link that targets the written fact", async () => {
     const ctx = ctxFor(new MockAgentServiceClient(), "sess-pluto-1");
     render(<MemoryRouter initialEntries={["/w/pluto"]}><PlutoWorkspace ctx={ctx} /></MemoryRouter>);
-    await waitFor(() => {
-      if (![...document.querySelectorAll(".gen-ingested .ven-link")].some((b) => b.textContent?.includes("Jupiter") || b.textContent === "在 Jupiter 查看记忆")) {
-        throw new Error("memory link not shown");
-      }
-    });
-    const links = [...document.querySelectorAll(".gen-ingested .ven-link")];
-    const memoryLink = links.find((b) => b.getAttribute("title") === "在 Jupiter 查看记忆" || b.getAttribute("title") === "View memory in Jupiter")!;
-    fireEvent.click(memoryLink);
+    fireEvent.click(await screen.findByRole("button", { name: t("plu.memory-list") }));
     expect(takeOpenTarget()).toEqual({
       planet: "jupiter", kind: "fact", scope: "user", category: "motif", key: "motif-01", view: "list",
     });

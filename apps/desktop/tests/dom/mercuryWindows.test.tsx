@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import MercuryWorkspace from "../../src/workspaces/mercury/MercuryWorkspace";
-import { MercuryWindowBoard } from "../../src/workspaces/mercury/windows";
+import { DisplayChannel, MercuryWindowBoard } from "../../src/workspaces/mercury/windows";
 import { MockAgentServiceClient } from "../../src/service/mockAgentService";
 import type { RunCtx } from "../../src/app/runCtx";
 import type { WindowSummary } from "../../src/types/service";
@@ -50,6 +50,30 @@ function mount(ctx: RunCtx) {
 }
 
 describe("MercuryWindowBoard", () => {
+  test("two mounts and a summary refresh share one in-flight display connection", async () => {
+    const service = new MockAgentServiceClient();
+    vi.spyOn(service, "listWindows").mockResolvedValue([win()] as never);
+    const board = new MercuryWindowBoard(service);
+    board.bind("s");
+    await board.refresh();
+    let resolve!: () => void;
+    const ready = new Promise<void>((done) => { resolve = done; });
+    const connect = vi.spyOn(DisplayChannel.prototype, "connect").mockReturnValue(ready);
+    try {
+      const first = board.channelFor("view-1");
+      await board.refresh();
+      const second = board.channelFor("view-1");
+      resolve();
+      const channel = await first;
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(await second).toBe(channel);
+      expect(await board.channelFor("view-1")).toBe(channel);
+    } finally {
+      board.stop();
+      connect.mockRestore();
+    }
+  });
+
   test("window ops forward the session scope verbatim", async () => {
     const service = new MockAgentServiceClient();
     const listed = vi.spyOn(service, "listWindows").mockResolvedValue([] as never);
@@ -173,6 +197,38 @@ describe("session switch + binding", () => {
 });
 
 describe("expanded pane lifecycle", () => {
+  test("clicking the page or expanding a pane sets the target for an unpinned task", async () => {
+    const service = new MockAgentServiceClient();
+    vi.spyOn(service, "listWindows").mockResolvedValue([
+      win(), win({viewId: "v-b", title: "Beta"}),
+    ] as never);
+    mount(ctxFor(service, "s-1"));
+    const alpha = (await screen.findByText("Alpha")).closest(".nav-view")!;
+    const beta = screen.getByText("Beta").closest(".nav-view")!;
+    (beta.querySelector(".ime-host") as HTMLElement).click();
+    await waitFor(() => expect(beta.classList.contains("active")).toBe(true));
+    screen.getAllByText("⊞")[0].click();
+    await waitFor(() => expect(alpha.classList.contains("active")).toBe(true));
+  });
+
+  test("closing the expanded window restores the remaining panes", async () => {
+    const service = new MockAgentServiceClient();
+    const beta = win({viewId: "v-b", title: "Beta"});
+    let windows = [win(), beta];
+    vi.spyOn(service, "listWindows").mockImplementation(async () => windows as never[]);
+    vi.spyOn(service, "closeWindow").mockImplementation(async () => {
+      windows = [beta];
+      return { closed: true };
+    });
+    mount(ctxFor(service, "s-1"));
+    await screen.findByText("Alpha");
+    screen.getAllByText("⊞")[0].click();
+    await waitFor(() => expect(screen.queryByText("Beta")).toBeNull());
+    screen.getByTitle("close").click();
+    await screen.findByText("Beta");
+    expect(screen.queryByText("Alpha")).toBeNull();
+  });
+
   test("expanding in session A then switching to B shows B's windows", async () => {
     const service = new MockAgentServiceClient();
     vi.spyOn(service, "listWindows")

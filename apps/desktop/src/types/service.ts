@@ -389,7 +389,7 @@ export interface TaskHandle {
 }
 
 export interface TaskRecord extends TaskHandle {
-  status: string;
+  status: RunStatus;
   runIds: string[];
   childTaskIds: string[];
 }

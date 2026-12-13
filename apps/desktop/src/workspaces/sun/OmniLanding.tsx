@@ -1,3 +1,5 @@
+import { SpotlightButton } from "../../design-system/SpotlightButton";
+import { Icon } from "../../app/ui";
 import { SCENES } from "../../app/scenes";
 import { t, type I18nKey } from "../../app/i18n";
 import { prefillDraft } from "../../app/draftStore";
@@ -14,19 +16,20 @@ const accentOf = (planet: string) => SCENES.find((s) => s.planet === planet)?.ac
 export default function OmniLanding({ draftKey }: { draftKey: string }) {
   return (
     <div className="omni-landing">
-      <span className="omni-landing-mark">⬡</span>
+      <span className="omni-landing-mark"><Icon name="orbit" size={26} /></span>
       <h3 className="omni-landing-title">{t("landing.headline")}</h3>
       <p className="omni-landing-sub">{t("landing.sub")}</p>
       <div className="omni-landing-grid">
         {SUGGESTED.map((p) => (
-          <button className="omni-landing-chip" key={p} onClick={() => prefillDraft(draftKey, t(`landing.sug.${p}.prompt` as I18nKey))} type="button">
+          <SpotlightButton className="omni-landing-chip" key={p} title={t(`landing.sug.${p}.hint` as I18nKey)}
+            onClick={() => prefillDraft(draftKey, t(`landing.sug.${p}.prompt` as I18nKey))}>
             <span className="landing-chip-head">
               <i className="landing-dot" style={{ background: accentOf(p) }} />
               <strong>{t(`landing.sug.${p}.label` as I18nKey)}</strong>
               <em>@{p}</em>
             </span>
             <small>{t(`landing.sug.${p}.hint` as I18nKey)}</small>
-          </button>
+          </SpotlightButton>
         ))}
       </div>
       <p className="omni-landing-foot">{t("landing.hint")}</p>

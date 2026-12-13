@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { usePoll } from "./usePoll";
 import type { RunCtx } from "./runCtx";
-import { Icon } from "./ui";
+import { Icon, statusLabel } from "./ui";
 import { decideSessionApproval, useSessionApprovals } from "./approvals";
 import { t } from "./i18n";
 import type { ApprovalSummary, TaskRecord } from "../types/service";
@@ -19,7 +19,7 @@ export default function TaskTray({ ctx, open, onOpenChange }: { ctx: RunCtx; ope
   const refreshTasks = useCallback(async () => {
     try {
       const all = await service.listTasks({ sessionId });
-      setTasks(all.filter((x) => ["queued", "planning", "active"].includes(x.status)));
+      setTasks(all.filter((x) => x.runIds.length > 0 && ["pending", "active", "cancelling"].includes(x.status)));
     } catch { /* keep last snapshot */ }
   }, [service, sessionId]);
 
@@ -39,7 +39,7 @@ export default function TaskTray({ ctx, open, onOpenChange }: { ctx: RunCtx; ope
   return (
     <div className="task-tray">
       <button className={`topbar-button tray-btn ${approvals.length ? "hot" : ""}`} onClick={() => onOpenChange(!open)}
-        title={t("tray.title")} type="button">
+        aria-expanded={open} aria-label={t("tray.title")} title={t("tray.title")} type="button">
         <Icon name="shield" size={15} />
         {approvals.length > 0 && <span className="tray-badge">{approvals.length}</span>}
       </button>
@@ -49,9 +49,9 @@ export default function TaskTray({ ctx, open, onOpenChange }: { ctx: RunCtx; ope
           {tasks.length > 0 && (
             <>
               <header className="tray-head">{t("tray.live-tasks")} <code>{tasks.length}</code></header>
-              {tasks.slice(0, 4).map((tk) => (
+              {tasks.map((tk) => (
                 <div className="tray-card" key={tk.taskId}>
-                  <div className="tray-card-head"><code>{tk.originPlanet || "sun"}</code><strong>{tk.status}</strong></div>
+                  <div className="tray-card-head"><code>{tk.originPlanet || "sun"}</code><strong>{statusLabel(tk.status)}</strong></div>
                   <p>{tk.taskId} · {t("chat.runs", { n: tk.runIds.length })}</p>
                   {tk.runIds[0] && (
                     <div className="tray-actions">

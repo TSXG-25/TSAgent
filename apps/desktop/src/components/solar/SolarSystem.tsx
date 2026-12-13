@@ -1,46 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import { SolarScene } from "./SolarScene";
-import { daysSinceJ2000, type PlanetKey } from "./orbits";
-import type { SceneId } from "../../app/scenes";
+import { PLANETS } from "./orbits";
+import { useLang } from "../../app/i18n";
+import { SCENES, resolveScene, type SceneId } from "../../app/scenes";
 
-export interface SolarSector {
-  key: SceneId;
-  planet: PlanetKey;
-  num: string;
-  label: string;
-  planetName: string;
-  accent: string;
-  au: number;
-  period: number;
-}
+// Angular separation keeps the static map selectable without a renderer.
+const fallbackAngles = [0, 160, 32, 238, 335, 197, 55, 125, 310, 9];
+
+const sectors = PLANETS.map(({ key, a, period }) => {
+  const scene = resolveScene(key)!;
+  const orbit = period >= 365 ? `${(period / 365.25).toFixed(1)} yr` : `${period.toFixed(0)} d`;
+  return { ...scene, key, info: `${scene.workspace} · ${a.toFixed(2)} AU · ${orbit}` };
+});
 
 export default function SolarSystem({
-  sectors,
+  cinema,
   hovered,
   selected,
   nav,
-  timeScale,
-  paused,
   onHover,
   onSelect,
   onSun,
   onSunDbl,
   onEmpty,
-  onTick,
+  onUnavailable,
 }: {
-  sectors: SolarSector[];
+  cinema: boolean;
   hovered: SceneId | null;
   selected: SceneId | null;
   nav: boolean;
-  timeScale: number;
-  paused: boolean;
   onHover: (key: SceneId | null) => void;
   onSelect: (key: SceneId) => void;
   onSun: () => void;
   onSunDbl: () => void;
   onEmpty: () => void;
-  onTick: (simDays: number) => void;
+  onUnavailable: () => void;
 }) {
+  const lang = useLang();
   const mountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SolarScene | null>(null);
   const [failed, setFailed] = useState(false);
@@ -48,11 +44,8 @@ export default function SolarSystem({
   const ringRef = useRef<SVGSVGElement>(null);
   const ringTarget = useRef<SceneId | null>(null);
   ringTarget.current = selected ?? hovered;
-  const ringSector = useRef<SceneId | null>(null);
-  const sectorsRef = useRef(sectors);
-  sectorsRef.current = sectors;
-  const cbRef = useRef({ onHover, onSelect, onSun, onSunDbl, onEmpty, onTick });
-  cbRef.current = { onHover, onSelect, onSun, onSunDbl, onEmpty, onTick };
+  const cbRef = useRef({ onHover, onSelect, onSun, onSunDbl, onEmpty, onUnavailable });
+  cbRef.current = { onHover, onSelect, onSun, onSunDbl, onEmpty, onUnavailable };
   // two hover sources — DOM labels and the 3D raycast — merged here, label wins
   const hoverRef = useRef<{ label: SceneId | null; scene: SceneId | null }>({ label: null, scene: null });
   const emitHover = () => cbRef.current.onHover(hoverRef.current.label ?? hoverRef.current.scene);
@@ -60,23 +53,22 @@ export default function SolarSystem({
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return;
-    const byPlanet = new Map(sectorsRef.current.map((s) => [s.planet, s.key]));
     let scene: SolarScene;
     try {
       scene = new SolarScene(
-      mount,
-      {
-        onHover: (p) => { hoverRef.current.scene = p ? (byPlanet.get(p) ?? null) : null; emitHover(); },
-        onSelect: (p) => { const k = byPlanet.get(p); if (k) cbRef.current.onSelect(k); },
-        onSun: () => cbRef.current.onSun(),
-        onSunDbl: () => cbRef.current.onSunDbl(),
-        onEmpty: () => cbRef.current.onEmpty(),
-        onTick: (d) => cbRef.current.onTick(d),
-      },
-      Object.fromEntries(sectorsRef.current.map((s) => [s.planet, parseInt(s.accent.slice(1), 16)])),
-    );
+        mount,
+        {
+          onHover: (p) => { hoverRef.current.scene = p; emitHover(); },
+          onSelect: (p) => cbRef.current.onSelect(p),
+          onSun: () => cbRef.current.onSun(),
+          onSunDbl: () => cbRef.current.onSunDbl(),
+          onEmpty: () => cbRef.current.onEmpty(),
+        },
+        Object.fromEntries(sectors.map((s) => [s.key, parseInt(s.accent.slice(1), 16)])),
+      );
     } catch {
       setFailed(true);
+      cbRef.current.onUnavailable();
       return;
     }
     sceneRef.current = scene;
@@ -89,46 +81,47 @@ export default function SolarSystem({
 
     let raf = 0;
     const place = () => {
-      const c = scene.center();
-      const placed: { x: number; y: number }[] = [];
-      for (const s of sectorsRef.current) {
-        const el = labelRefs.current.get(s.key);
-        if (!el) continue;
-        const p = scene.project(s.planet);
-        const wave = scene.waveRadius();
-        el.classList.toggle('scan-locked', wave === Infinity || wave >= scene.orbitRadiusOf(s.planet));
-        const lineupMode = scene.inLineup;
-        let dx = lineupMode ? 0 : p.x - c.x;
-        let dy = lineupMode ? 1 : p.y - c.y;
-        const len = Math.hypot(dx, dy) || 1;
-        dx /= len; dy /= len;
-        let lx = p.x + dx * (p.r + 14);
-        let ly = p.y + dy * (p.r + 14);
-        // radial first, then tangent fan so inner planets don't stack
-        const tx = -dy, ty = dx;
-        let resolved = false;
-        for (let guard = 0; guard < 14 && !resolved; guard++) {
-          resolved = !placed.some((q) => Math.abs(q.x - lx) < 110 && Math.abs(q.y - ly) < 34);
-          if (!resolved) { lx += dx * 12; ly += dy * 12; }
-        }
-        for (let guard = 0, side = 1; guard < 10 && !resolved; guard++) {
-          lx += tx * 26 * side; ly += ty * 26 * side; side = -side;
-          resolved = !placed.some((q) => Math.abs(q.x - lx) < 110 && Math.abs(q.y - ly) < 34);
-        }
-        lx = Math.min(Math.max(lx, 80), mount.clientWidth - 80);
-        ly = Math.min(Math.max(ly, 34), mount.clientHeight - 34);
-        placed.push({ x: lx, y: ly });
-        el.style.transform = `translate(${lx.toFixed(1)}px, ${ly.toFixed(1)}px) translate(-50%, -50%)`;
+      mount.classList.toggle("focused", !!scene.focusedBody);
+      if (scene.focusedBody) {
+        raf = requestAnimationFrame(place);
+        return;
+      }
+      const w = mount.clientWidth, h = mount.clientHeight;
+      const wave = scene.waveRadius();
+      const bodies = sectors.map(({ key }) => ({ key, ...scene.project(key) }));
+      const placed: { x: number; y: number; half: number }[] = [];
+      const sun = scene.center();
+      for (const p of bodies) {
+        const el = labelRefs.current.get(p.key)!;
         el.style.visibility = p.visible ? "visible" : "hidden";
+        if (!p.visible) continue;
+        el.classList.toggle("scan-locked", wave >= scene.orbitRadiusOf(p.key));
+        const half = el.offsetWidth / 2;
+        const radius = p.r + 6;
+        // Prefer captions below their planet. Try the other sides before
+        // moving farther away, keeping labels clear of the floating controls.
+        let x = p.x, y = p.y;
+        for (let step = 0; step < 16; step++) {
+          const gap = radius + Math.floor(step / 4) * 26;
+          const side = step % 4;
+          x = p.x + (side === 2 ? 1 : side === 3 ? -1 : 0) * (gap + half);
+          y = p.y + (side === 0 ? 1 : side === 1 ? -1 : 0) * (gap + 12);
+          x = Math.min(Math.max(x, half + 6), w - half - 6);
+          y = Math.min(Math.max(y, 101), h - 100);
+          if (Math.abs(x - sun.x) < half + scene.sunRadiusPx && Math.abs(y - sun.y) < 13 + scene.sunRadiusPx) continue;
+          if (placed.some(q => Math.abs(x - q.x) < half + q.half && Math.abs(y - q.y) < 26)) continue;
+          if (bodies.some(q => q.visible && Math.abs(x - q.x) < half + q.r && Math.abs(y - q.y) < 13 + q.r)) continue;
+          break;
+        }
+        placed.push({ x, y, half });
+        el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
       }
       mount.classList.toggle("locked", scene.waveRadius() === Infinity);
       const ring = ringRef.current;
       if (ring) {
         const tk = ringTarget.current;
-        const sector = tk ? sectorsRef.current.find((x) => x.key === tk) : null;
-        if (sector) {
-          ringSector.current = tk;
-          const p = scene.project(sector.planet);
+        if (tk && tk !== "sun") {
+          const p = scene.project(tk);
           const d = p.r * 2 + 20;
           if (!Number.isFinite(d) || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
             ring.style.opacity = "0";
@@ -158,31 +151,27 @@ export default function SolarSystem({
     };
   }, []);
 
-  useEffect(() => {
-    const bySector = new Map(sectors.map((s) => [s.key, s.planet]));
-    sceneRef.current?.setHovered(hovered ? (bySector.get(hovered) ?? null) : null);
-  }, [hovered, sectors]);
-
-  useEffect(() => {
-    const bySector = new Map(sectors.map((s) => [s.key, s.planet]));
-    sceneRef.current?.setSelected(selected === "sun" ? ("sun" as PlanetKey) : selected ? (bySector.get(selected) ?? null) : null);
-  }, [selected, sectors]);
-
+  useEffect(() => { sceneRef.current?.setHovered(hovered === "sun" ? null : hovered); }, [hovered]);
+  useEffect(() => { sceneRef.current?.setSelected(selected); }, [selected]);
+  useEffect(() => { sceneRef.current?.setCinema(cinema); }, [cinema]);
   useEffect(() => { sceneRef.current?.setNav(nav); }, [nav]);
-  useEffect(() => { sceneRef.current?.setTimeScale(timeScale); }, [timeScale]);
-  useEffect(() => { sceneRef.current?.setPaused(paused); }, [paused]);
 
   if (failed) {
     return (
       <div className="solar-fallback">
-        <p>3D unavailable — pick a module:</p>
         <div className="sf-grid">
-          {sectors.map((s) => (
-            <button key={s.key} className={`solar-label ${selected === s.key ? "sel" : ""}`} style={{ "--sl-accent": s.accent } as React.CSSProperties} onClick={() => onSelect(s.key)} type="button">
-              <span className="sl-row"><strong>{s.label}</strong></span>
-              <span className="sl-planet">{s.planetName}</span>
-            </button>
-          ))}
+          {SCENES.map((s, i) => {
+            const angle = fallbackAngles[i] * Math.PI / 180;
+            const radius = i ? 6 + i * 4.5 : 0;
+            return <div key={s.id} className="sf-orbit" style={{ width: `${2 * radius}%`, height: `${2 * radius}%` }}>
+              <button data-scene={s.id} aria-pressed={selected === s.id} onClick={() => onSelect(s.id)} type="button"
+                aria-label={`${lang === "zh" ? s.nameZh : s.name} · ${s.workspace}`} title={s.workspace}
+                style={{ left: `${50 + 50 * Math.cos(angle)}%`, top: `${50 + 50 * Math.sin(angle)}%`,
+                  "--sl-accent": s.accent } as React.CSSProperties}>
+                <span>{lang === "zh" ? s.nameZh : s.name}</span>
+              </button>
+            </div>;
+          })}
         </div>
       </div>
     );
@@ -190,31 +179,26 @@ export default function SolarSystem({
 
   return (
     <div className="solar-mount" ref={mountRef}>
-      <div className="lock-title">TEMPORAL LOCK ESTABLISHED</div>
       <svg className="target-ring" ref={ringRef} aria-hidden="true">
         <circle cx="50%" cy="50%" fill="none" />
       </svg>
       {sectors.map((s) => (
         <button
-          key={s.key}
+          key={s.key} data-scene={s.key} aria-pressed={selected === s.key}
+          title={s.info} aria-label={`${lang === "zh" ? s.nameZh : s.name} · ${s.workspace}`}
           ref={(el) => { if (el) labelRefs.current.set(s.key, el); }}
-          className={`solar-label ${hovered === s.key ? "hot" : ""} ${selected === s.key ? "sel" : ""}`} style={{ "--sl-accent": s.accent } as React.CSSProperties}
+          className={`solar-label ${hovered === s.key ? "hot" : ""}`} style={{ "--sl-accent": s.accent } as React.CSSProperties}
           onClick={() => onSelect(s.key)}
           onMouseEnter={() => { hoverRef.current.label = s.key; emitHover(); }}
           onMouseLeave={() => { hoverRef.current.label = null; emitHover(); }}
           type="button"
         >
-          <span className="sl-row"><strong>{s.label}</strong></span>
-          <span className="sl-planet">{s.planetName}</span>
-          <span className="sl-data">{s.au.toFixed(2)} AU · {s.period >= 365 ? `${(s.period / 365.25).toFixed(1)} yr` : `${s.period.toFixed(0)} d`}</span>
-
+          {lang === "zh" ? s.nameZh : s.name}
         </button>
       ))}
     </div>
   );
 }
-
-export { daysSinceJ2000 };
 
 let _liveScene: SolarScene | null = null;
 export function solarSceneInstance(): SolarScene | null { return _liveScene; }

@@ -68,7 +68,7 @@ export default function MarsWorkspace({ ctx }: { ctx: RunCtx }) {
   const drag = useRef<{ x: number; w: number } | null>(null);
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="forge mars-ide">
         <main className="forge-editor">
           <WorkspaceDirBar ctx={ctx} resolved={resolved} onBound={ctx.onWorkspaceBound ?? (() => {})} />
@@ -101,7 +101,6 @@ export default function MarsWorkspace({ ctx }: { ctx: RunCtx }) {
             onPointerCancel={() => { drag.current = null; }}
           />
           <WorkspaceRail ctx={ctx} planet="mars" placeholder={t("mar.composer-ph")} sendContext={sendContext} />
-          <div className="ws-statusbar"><span className="right">mars</span></div>
         </aside>
       </div>
     </WorkspaceFrame>

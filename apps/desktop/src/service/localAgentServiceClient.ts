@@ -611,7 +611,7 @@ function mapTaskHandle(raw: WireTaskHandle): TaskHandle {
 function mapTaskRecord(raw: WireTaskSnapshot): TaskRecord {
   return {
     ...mapTaskHandle(raw),
-    status: optionalString(raw.status) ?? "CREATED",
+    status: mapStatus(raw.status),
     runIds: Array.isArray(raw.run_ids) ? raw.run_ids.map(String) : [],
     childTaskIds: Array.isArray(raw.child_task_ids) ? raw.child_task_ids.map(String) : [],
   };

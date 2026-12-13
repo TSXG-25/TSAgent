@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { WorkspaceRail } from "../../src/app/WorkspaceRail";
 import { WorkspaceThread } from "../../src/app/WorkspaceThread";
@@ -204,7 +205,7 @@ describe("WorkspaceRail DOM", () => {
 
     // Enter-Mercury lands on the delegated record: session scope +
     // selection + workstation selection record + navigation.
-    fireEvent.click([...card.querySelectorAll(".ven-link")].pop()!);
+    fireEvent.click(within(card).getByRole("button", { name: t("chat.enter-planet", { planet: "mercury" }) }));
     expect(ctx.selectSessionFor).toHaveBeenCalledWith("mercury", "s-mars-1");
     expect(ctx.selectRun).toHaveBeenCalledWith("run-merc");
     expect(getWorkspaceRunId("t", "s-mars-1", "mercury")).toBe("run-merc");

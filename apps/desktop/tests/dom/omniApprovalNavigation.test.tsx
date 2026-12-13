@@ -10,7 +10,6 @@ import { MockAgentServiceClient } from "../../src/service/mockAgentService";
 
 const probe = vi.hoisted(() => ({ service: null as MockAgentServiceClient | null }));
 vi.mock("../../src/service/clientFactory", () => ({ createAgentServiceClient: () => probe.service }));
-vi.mock("../../src/components/Cursor", () => ({ default: () => null }));
 vi.mock("../../src/app/motionTier", () => ({ motionTier: () => "minimal" }));
 
 Object.assign(Element.prototype, { scrollTo: vi.fn() });
@@ -21,7 +20,7 @@ function RoutePath() {
 }
 
 test("Omni opens the owning workstation and approves in that Run's session", async () => {
-  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
+  vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
   const sessionId = "mars-approval-session";
   const run = { ...createMockRuns()[0]!, sessionId, originPlanet: "mars" };
   const service = probe.service = new MockAgentServiceClient([run]);
@@ -63,4 +62,47 @@ test("Omni opens the owning workstation and approves in that Run's session", asy
     sessionId, runId: run.runId, approvalId: pending.approvalId, decision: "approve",
   })));
   await waitFor(() => expect(screen.queryByRole("button", { name: t("tray.approve-once") })).toBeNull());
+});
+
+test("the floating dock sends the workstation draft and leaves Omni's draft alone", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
+  const service = probe.service = new MockAgentServiceClient([]);
+  const { savePlanetSessions } = await import("../../src/app/workstationScopes");
+  const { draftKey, saveDraft, loadDraft } = await import("../../src/app/draftStore");
+  const { tenantId, userId, sessionId } = service.identity;
+  savePlanetSessions(tenantId, userId, { sun: sessionId, mercury: "m-dock" });
+  const sun = draftKey(tenantId, sessionId, "sun");
+  const local = draftKey(tenantId, "m-dock", "mercury");
+  saveDraft(sun, { text: "private omni", files: ["file:omni.md"] });
+  saveDraft(local, { text: "research request", files: ["file:research.md"] });
+  const start = vi.spyOn(service, "startRun");
+  const { container } = render(<MemoryRouter initialEntries={["/w/mercury"]}><App /><RoutePath /></MemoryRouter>);
+  fireEvent.click(await screen.findByLabelText(t("chat.dock")));
+  const input = await screen.findByPlaceholderText(t("chat.placeholder")) as HTMLTextAreaElement;
+  expect(input.value).toBe("research request");
+  fireEvent.submit(input.form!);
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({
+    requestText: "research request", sessionId: "m-dock", originPlanet: "mercury", contextRefs: ["file:research.md"],
+  })));
+  await waitFor(() => expect(container.querySelector(".chat-host")).toBeNull());
+  expect(loadDraft(sun).text).toBe("private omni");
+  expect(loadDraft(local).text).toBe("");
+  expect(screen.getByLabelText("current route").textContent).toBe("/w/mercury");
+  sessionStorage.clear();
+});
+
+test("opening an internal run without a destination keeps its session when Omni refreshes", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
+  const internal = "item-hidden";
+  const run = { ...createMockRuns()[0]!, sessionId: internal, originPlanet: "mars", status: "completed" as const };
+  const service = probe.service = new MockAgentServiceClient([run]);
+  const { savePlanetSessions } = await import("../../src/app/workstationScopes");
+  savePlanetSessions(service.identity.tenantId, service.identity.userId, { mars: internal });
+  const ordinary = await service.createSession({ sessionId: "visible", planet: "sun" });
+  vi.spyOn(service, "listSessions").mockResolvedValue([ordinary]);
+  const { container } = render(<MemoryRouter initialEntries={["/w/mars"]}><App /><RoutePath /></MemoryRouter>);
+  fireEvent.click(await screen.findByTitle(t("app.open-run") + " · " + run.runId));
+  await waitFor(() => expect(container.querySelector(".task-run")?.textContent).toBe(run.runId.replace("run-", "#")));
+  expect(screen.getByLabelText("current route").textContent).toBe("/w/sun");
+  expect(getWorkspaceRunId(service.identity.tenantId, internal, "sun")).toBe(run.runId);
 });

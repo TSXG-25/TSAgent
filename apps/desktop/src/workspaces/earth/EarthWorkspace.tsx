@@ -105,7 +105,7 @@ export default function EarthWorkspace({ ctx }: { ctx: RunCtx }) {
 
   if (!core || !expression) {
     return (
-      <WorkspaceFrame scene={scene} ctx={ctx}>
+      <WorkspaceFrame scene={scene}>
         <div className="earth-loading">{error ?? t("per.loading")}</div>
       </WorkspaceFrame>
     );
@@ -121,7 +121,7 @@ export default function EarthWorkspace({ ctx }: { ctx: RunCtx }) {
   );
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="earth-grid">
         <section className="earth-edit">
           <div className="ws-mod">{t("per.core")}</div>

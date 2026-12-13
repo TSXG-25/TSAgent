@@ -15,9 +15,19 @@ export type IconName =
   | "clock"
   | "code"
   | "copy"
+  | "eye"
   | "file"
   | "folder"
   | "layers"
+  | "orbit"
+  | "sidebar"
+  | "sun"
+  | "moon"
+  | "volume"
+  | "volume-off"
+  | "pause"
+  | "pencil"
+  | "arrow-up"
   | "play"
   | "plus"
   | "refresh"
@@ -39,9 +49,19 @@ export const iconPaths: Record<IconName, string> = {
   clock: "M12 7v5l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
   code: "m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14",
   copy: "M8 8V5h11v11h-3 M5 8h11v11H5z",
+  eye: "M2 12Q6 5 12 5t10 7q-4 7-10 7T2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
   file: "M6 3h8l4 4v14H6z M14 3v5h5 M9 13h6M9 17h6",
   folder: "M3 6h7l2 2h9v10H3z",
   layers: "m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5",
+  orbit: "M15.6 4.1a8.6 8.6 0 1 0 4.3 4.3M19 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM3 17.2c1.4 2 6.5.6 11.3-3.2 4.8-3.7 7.5-8.3 6.2-10.1",
+  sidebar: "M3 5h18v14H3z M9 5v14",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
+  moon: "M20 14.7A8.5 8.5 0 0 1 9.3 4 8.6 8.6 0 1 0 20 14.7Z",
+  volume: "M4 9h4l5-4v14l-5-4H4z M16 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12",
+  "volume-off": "M4 9h4l5-4v14l-5-4H4z M16 10l5 5m0-5-5 5",
+  pause: "M9 5v14m6-14v14",
+  pencil: "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5ZM14 6l4 4",
+  "arrow-up": "M12 20V4M5 11l7-7 7 7",
   play: "m8 5 11 7-11 7V5Z",
   plus: "M12 5v14M5 12h14",
   refresh: "M20 11a8 8 0 1 0 1 5M20 5v6h-6",

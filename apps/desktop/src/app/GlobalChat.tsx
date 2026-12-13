@@ -4,6 +4,8 @@ import { Icon, MarkdownText } from "./ui";
 import { useScrollFollow } from "./useScrollFollow";
 import { delegateFromPlanet } from "./delegate";
 import { DelegatedRunCards, useDelegatedRuns } from "./DelegatedRuns";
+import { SCENES } from "./scenes";
+import { useWorkspaceCurrentRun } from "./workspaceSelection";
 import { isOmniSession } from "./sessionWorkspace";
 import { draftKey, useDraft, clearDraftIfUnchanged } from "./draftStore";
 import { t } from "./i18n";
@@ -19,16 +21,16 @@ const FOLDERS_KEY = "tsa.session-folders";
 const MAP_KEY = "tsa.session-folder-map";
 const loadJson = <T,>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem(k) ?? "") ?? d; } catch { return d; } };
 
-export default function GlobalChat({ ctx, onClose, embedded = false, instant = false }: { ctx: RunCtx; onClose?: () => void; embedded?: boolean; instant?: boolean }) {
-  const { service, sessionId, selectSession, activeRun, createRun } = ctx;
+export default function GlobalChat({ ctx, planet = "sun", onClose, embedded = false, instant = false }: { ctx: RunCtx; planet?: string; onClose?: () => void; embedded?: boolean; instant?: boolean }) {
+  const { service, sessionId, selectSession, createRun } = ctx;
+  const localRun = useWorkspaceCurrentRun(ctx, planet);
+  const activeRun = planet === "sun" && ctx.activeRun?.sessionId === sessionId ? ctx.activeRun : localRun;
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [delegateTo, setDelegateTo] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const thread = useScrollFollow(activeRun?.runId ?? "none");
   const composingRef = useRef(false);
-  // Draft keyed by the selected target — @direct shares the Sun workspace
-  // draft (same tenant/session/target key), @planet gets its own.
-  const dkey = draftKey(service.identity.tenantId, sessionId, delegateTo || "sun");
+  const dkey = draftKey(service.identity.tenantId, sessionId, delegateTo || planet);
   const [draft, setDraft] = useDraft(dkey);
 
   const [creating, setCreating] = useState(false);
@@ -80,10 +82,7 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
 
   const allSessions = [
     { sessionId, runCount: -1 },
-    // Workstation-claimed records stay on their own rail — Omni lists
-    // only what it owns (unclaimed sessions plus delegated children,
-    // which are unclaimed by construction).
-    ...sessions.filter((x) => x.sessionId !== sessionId && isOmniSession(x)),
+    ...sessions.filter((x) => x.sessionId !== sessionId && (planet === "sun" ? isOmniSession(x) : x.planet === planet)),
   ];
 
   return (
@@ -102,7 +101,8 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
                   try {
                     const s = await service.createSession({
                       sessionId: `session-${Date.now().toString(36)}`,
-                      });
+                      planet,
+                    });
                     await refreshSessions(); selectSession(s.sessionId); setPickerOpen(false);
                   } catch (err) { setNotice(String(err)); } finally { setCreating(false); }
                 }} disabled={creating} type="button">{creating ? "…" : t("chat.new-session")}</button>
@@ -142,11 +142,11 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
         </div>
         <select className="chat-target" value={delegateTo} onChange={(e) => setDelegateTo(e.target.value)} title={t("chat.target")}>
           <option value="">{t("chat.direct")}</option>
-          {["mercury","venus","earth","mars","jupiter","saturn","uranus","neptune","pluto"].map((p) => (
+          {SCENES.filter((scene) => scene.id !== planet).map(({ id: p }) => (
             <option key={p} value={p}>@{p}</option>
           ))}
         </select>
-        {!embedded && <button className="modal-close" onClick={() => onClose?.()} type="button"><Icon name="x" size={15} /></button>}
+        {!embedded && <button aria-label={t("settings.close")} className="modal-close" onClick={() => onClose?.()} type="button"><Icon name="x" size={15} /></button>}
       </header>
 
       <div className="chat-thread" onScroll={thread.onScroll} ref={thread.ref}>
@@ -175,7 +175,7 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
         const submitted = draft;
         if (delegateTo) {
           try {
-            const { runId } = await delegateFromPlanet(ctx, "sun", delegateTo, ctx.activeRun, text, draft.files);
+            const { runId } = await delegateFromPlanet(ctx, planet, delegateTo, activeRun, text, draft.files);
             // The delegated child lives in this session — selecting it keeps
             // the workstation's progress/result visible in the Omni thread.
             ctx.selectRun(runId);
@@ -184,7 +184,6 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
           } catch (err) { setNotice(String(err)); }
         } else {
           createRun(e);
-          onClose?.();
         }
       }}>
         <span className="dock-glyph"><Icon name="terminal" size={13} /></span>
@@ -200,8 +199,8 @@ export default function GlobalChat({ ctx, onClose, embedded = false, instant = f
           placeholder={t("chat.placeholder")} rows={2} value={draft.text} />
         <button className="mc-send" title={t("chat.send-title")} type="submit"><Icon name="send" size={14} /></button>
       </form>
-      {notice && <p className="chat-foot" style={{ color: "#5fe0b1" }}>{notice}</p>}
-      <p className="chat-foot">{t("chat.foot", { session: sessionId })}</p>
+      {notice && <p className="chat-foot" style={{ color: "var(--st-ok)" }}>{notice}</p>}
+      <p className="chat-foot">{t("chat.foot")}</p>
     </div>
   );
 }

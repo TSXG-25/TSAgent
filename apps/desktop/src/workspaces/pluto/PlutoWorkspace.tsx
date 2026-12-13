@@ -122,16 +122,15 @@ export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
 
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="gen">
         <aside className="gen-motifs">
           <section className="gen-block">
-            <h4 className="ws-mod">{t("plu.done")}</h4>
+            <h4 className="ws-mod">{t("plu.done")}<em>{done.length}</em></h4>
             {done.map((m) => <button className="gen-row" key={m.motifId} onClick={() => setSel(m.motifId)} type="button">✓ {m.text.slice(0, 24)}</button>)}
-            {done.length === 0 && <p className="omni-empty">—</p>}
           </section>
           <section className="gen-block">
-            <h4 className="ws-mod">{t("plu.now")}</h4>
+            <h4 className="ws-mod">{t("plu.now")}<em>{motifs.length - done.length}</em></h4>
             {motifs.filter((m) => m.status !== "resolved").map((m) => (
               <button className={`gen-row ${cur?.motifId === m.motifId ? "on" : ""}`} key={m.motifId} onClick={() => setSel(m.motifId)} type="button">
                 {t(TAG[m.status] ?? "plu.tag-open")} · {m.text.slice(0, 24)}
@@ -162,15 +161,15 @@ export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
                 {cur.status === "resolved" && (
                   <div className="gen-ingested">
                     <span>{t("pluto.ingested")}</span>
-                    {cur.resolutionRunId && <button className="ven-link" onClick={() => ctx.openRun(cur.resolutionRunId, cur.resolutionSessionId || undefined)} title={t("pluto.resolution-run")} type="button">{cur.resolutionRunId}</button>}
+                    {cur.resolutionRunId && <button className="btn compact" onClick={() => ctx.openRun(cur.resolutionRunId, cur.resolutionSessionId || undefined)} title={t("pluto.resolution-run")} type="button">{cur.resolutionRunId}</button>}
                     {/* 确认时写入的记忆 — scope=user, category=motif, key=motifId（见
                         service.resolve_motif 的 canonical_key 合同）。跳 Jupiter
                         选中该条记忆；星图只切换视图，事实定位相同。 */}
-                    <button className="ven-link" onClick={() => {
+                    <button className="btn compact" onClick={() => {
                       setOpenTarget({ planet: "jupiter", kind: "fact", scope: "user", category: "motif", key: cur.motifId, view: "list" });
                       navigate("/w/jupiter");
                     }} title={t("plu.memory-list")} type="button">{t("plu.memory-list")}</button>
-                    <button className="ven-link" onClick={() => {
+                    <button className="btn compact" onClick={() => {
                       setOpenTarget({ planet: "jupiter", kind: "fact", scope: "user", category: "motif", key: cur.motifId, view: "map" });
                       navigate("/w/jupiter");
                     }} title={t("plu.memory-map")} type="button">{t("plu.memory-map")}</button>
@@ -199,7 +198,6 @@ export default function PlutoWorkspace({ ctx }: { ctx: RunCtx }) {
           {err && <p className="omni-empty" style={{ color: "var(--st-danger,#ff5a4f)" }}>{err}</p>}
           <AgentComposer ctx={ctx} planet="pluto" placeholder={t("plu.composer-ph")} />
                     <WorkspaceTasks ctx={ctx} planet="pluto" />
-          <div className="ws-statusbar"><span>{motifs.length} MOTIFS</span><span>{motifs.filter((m) => m.status === "resolved").length} RESOLVED</span><span className="right">pluto</span></div>
         </main>
       </div>
     </WorkspaceFrame>

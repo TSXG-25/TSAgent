@@ -1,6 +1,6 @@
 .jup-tabs { display: flex; gap: 8px; }
 
-.jup-tabs button { background: none; border: 1px solid var(--border-base); color: var(--text-muted); padding: 6px 14px; font-size: 10px; letter-spacing: .18em; cursor: pointer; }
+.jup-tabs button { background: none; border: 1px solid var(--border-base); color: var(--text-muted); padding: 6px 14px; font-size: 0.75rem; letter-spacing: .18em; cursor: pointer; }
 
 .jup-tabs button.on { color: var(--planet-accent); border-color: var(--planet-accent); }
 
@@ -16,35 +16,35 @@
 
 .jup-tabs { gap: 18px; border-bottom: 1px solid var(--border-base); }
 
-.jup-tabs button, .jup-tabs button.on { border: none; background: none; padding: 8px 0; font-size: 12px; letter-spacing: .02em; text-transform: none; }
+.jup-tabs button, .jup-tabs button.on { border: none; background: none; padding: 8px 0; font-size: 0.8125rem; letter-spacing: .02em; text-transform: none; }
 
 .jup-tabs button { color: var(--text-muted); }
 
 .jup-tabs button.on { color: var(--text-main); box-shadow: inset 0 -2px 0 var(--planet-accent); }
 
-.jup-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; background: none; border: none; border-left: 2px solid transparent; color: var(--text-main); font-size: 12px; text-align: left; cursor: pointer; }
+.jup-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; background: none; border: none; border-left: 2px solid transparent; color: var(--text-main); font-size: 0.8125rem; text-align: left; cursor: pointer; }
 
-.jup-row:hover { background: rgba(255,255,255,.04); }
+.jup-row:hover { background: var(--wash); }
 
-.jup-row.on { background: rgba(255,255,255,.06); border-left-color: var(--planet-accent); }
+.jup-row.on { background: var(--hover); border-left-color: var(--planet-accent); }
 
-.jup-detail { flex: 0 0 340px; overflow-y: auto; background: var(--surface-1, #13151a); border: 1px solid var(--line, rgba(255,255,255,.08)); border-radius: 4px; padding: 14px; }
+.jup-detail { flex: 0 0 340px; overflow-y: auto; background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px; padding: 14px; }
 
 .jup { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 8px; }
 
 .jup-tabs { display: flex; gap: 4px; padding: 8px 12px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px; }
 
-.jup-tabs button { padding: 6px 14px; background: none; border: none; color: var(--text-muted); font-size: 12px; cursor: pointer; border-bottom: 2px solid transparent; }
+.jup-tabs button { padding: 6px 14px; background: none; border: none; color: var(--text-muted); font-size: 0.8125rem; cursor: pointer; border-bottom: 2px solid transparent; }
 
 .jup-tabs button.on { color: var(--text-main); border-color: var(--planet-accent); }
 
-.jup-q { margin-left: auto; background: rgba(255,255,255,.035); border: 1px solid var(--border-base); border-radius: 2px; color: var(--text-main); font-size: 11px; padding: 5px 9px; }
+.jup-q { margin-left: auto; background: var(--wash); border: 1px solid var(--border-base); border-radius: 2px; color: var(--text-main); font-size: 0.75rem; padding: 5px 9px; }
 
 .jup-split { flex: 1; min-height: 0; display: flex; gap: 10px; }
 
 .jup-list { flex: 1; min-width: 0; background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px; padding: 12px; overflow-y: auto; }
 
-.jup-row { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; background: none; border: 1px solid transparent; border-radius: 3px; color: var(--text-muted); font-size: 12px; text-align: left; cursor: pointer; }
+.jup-row { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; background: none; border: 1px solid transparent; border-radius: 3px; color: var(--text-muted); font-size: 0.8125rem; text-align: left; cursor: pointer; }
 
 .jup-row.on { border-color: var(--planet-accent); color: var(--text-main); }
 
@@ -52,16 +52,15 @@
 
 .jup-inspect { flex: 0 0 280px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px; padding: 12px; overflow-y: auto; }
 
-.jup-inspect h4 { margin: 0 0 8px; font-size: 10px; color: var(--text-faint); }
+.jup-inspect h4 { margin: 0 0 8px; font-size: 0.75rem; color: var(--text-faint); }
 
-.jup-perm { display: flex; justify-content: space-between; padding: 5px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid var(--line); }
+.jup-perm { display: flex; justify-content: space-between; padding: 5px 8px; font-size: 0.75rem; color: var(--text-muted); border-bottom: 1px solid var(--line); }
 
-.jup-detail { margin-top: 10px; font-family: var(--font-mono); font-size: 9.5px; color: var(--text-faint); white-space: pre-wrap; }
+.jup-detail { margin-top: 10px; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-faint); white-space: pre-wrap; }
 
 /* inset dividers inside glass read as etched seams, not solid bars */
 
-.jup-tabs, .muse-title, .nav-view header, .modal-heading, .mp-head, .agent-composer {
-  border-bottom-color: rgba(160,190,255,.09);
+.jup-tabs, .muse-title, .nav-view header, .modal-heading, .mp-head, .agent-composer { border-bottom-color: var(--line);
 }
 
 /* rail row (generic session-like list item) */
@@ -69,27 +68,25 @@
 /* Jupiter memory map — clusters of facts + a provenance chain for the
  *  selected fact. Edges render only where a recorded reference resolves. */
 
-.jup-cloud-toggle { margin-left: auto; background: none; border: 1px solid rgba(160,190,255,.2); border-radius: 4px; color: var(--text-faint); font-size: 9px; padding: 2px 8px; cursor: pointer; }
+.jup-cloud-toggle { margin-left: auto; background: none; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--text-faint); font-size: 0.75rem; padding: 2px 8px; cursor: pointer; }
 
 .jup-cloud-toggle:hover { color: var(--planet-accent); border-color: var(--planet-accent); }
 
 .jup-filters { display: flex; gap: 6px; margin-bottom: 8px; }
 
-.jup-filters select { background: rgba(255,255,255,.035); border: 1px solid var(--border-base); border-radius: 2px; color: var(--text-muted); font-size: 10px; padding: 3px 6px; }
+.jup-filters select { background: var(--wash); border: 1px solid var(--border-base); border-radius: 2px; color: var(--text-muted); font-size: 0.75rem; padding: 3px 6px; }
 
-.jup-map { border-radius: 8px; padding: 10px; margin-bottom: 10px;
-  background: radial-gradient(80% 90% at 50% 40%, color-mix(in srgb, var(--planet-accent) 8%, transparent) 0%, transparent 70%), rgba(6,9,14,.6);
-  border: 1px solid rgba(160,190,255,.08); }
+.jup-map { border-radius: 8px; padding: 10px; margin-bottom: 10px; background: radial-gradient(80% 90% at 50% 40%, color-mix(in srgb, var(--planet-accent) 8%, transparent) 0%, transparent 70%), var(--bg-panel); border: 1px solid var(--line); }
 
 .jup-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 4px 10px; }
 
 .jup-chain-part { display: inline-flex; align-items: center; gap: 6px; }
 
-.jup-chain-edge { font-style: normal; font-size: 9px; color: var(--text-faint); letter-spacing: .04em; }
+.jup-chain-edge { font-style: normal; font-size: 0.75rem; color: var(--text-faint); letter-spacing: .04em; }
 
 .jup-chain-edge::before { content: "→ "; color: var(--planet-accent); }
 
-.jup-chain-node { background: rgba(255,255,255,.05); border: 1px solid var(--border-base); border-radius: 4px; color: var(--text-main); font-size: 10.5px; padding: 4px 8px; cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jup-chain-node { background: var(--wash); border: 1px solid var(--border-base); border-radius: 4px; color: var(--text-main); font-size: 0.75rem; padding: 4px 8px; cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .jup-chain-node:hover { border-color: var(--planet-accent); }
 
@@ -97,27 +94,24 @@
 
 .jup-chain-node.kind-motif { border-style: dashed; }
 
-.jup-chain-node.kind-run { border-color: rgba(140,220,180,.4); color: #9fe0c0; }
+.jup-chain-node.kind-run { border-color: rgba(140,220,180,.4); color: var(--st-ok); }
 
 .jup-clusters { display: flex; flex-wrap: wrap; gap: 10px; }
 
 .jup-cluster { border: 1px solid var(--border-base); border-radius: 6px; padding: 8px 10px; min-width: 110px; }
 
-.jup-cluster-label { display: block; font-size: 9px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
+.jup-cluster-label { display: block; font-size: 0.75rem; letter-spacing: .14em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
 
 .jup-cluster-nodes { display: flex; flex-wrap: wrap; gap: 6px; }
 
-.jup-node { width: 9px; height: 9px; border-radius: 50%; border: none; padding: 0; cursor: pointer;
-  background: var(--planet-accent); opacity: .55;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--planet-accent) 70%, transparent);
+.jup-node { width: 9px; height: 9px; border-radius: 50%; border: none; padding: 0; cursor: pointer; background: var(--planet-accent); opacity: .55; box-shadow: 0 0 6px color-mix(in srgb, var(--planet-accent) 70%, transparent);
   transition: transform 150ms, opacity 150ms; }
 
 .jup-node:hover { opacity: 1; transform: scale(1.5); }
 
-.jup-node.on { opacity: 1; transform: scale(1.6);
-  box-shadow: 0 0 8px #fff, 0 0 16px var(--planet-accent); }
+.jup-node.on { opacity: 1; transform: scale(1.6); box-shadow: 0 0 8px #fff, 0 0 16px var(--planet-accent); }
 
-.jup-map-note { margin: 8px 2px 0; font-size: 9.5px; color: var(--text-faint); }
+.jup-map-note { margin: 8px 2px 0; font-size: 0.75rem; color: var(--text-faint); }
 
 .jup-provenance { margin-top: 10px; }
 
@@ -127,6 +121,6 @@
 
 .jup-row { position: relative; }
 
-.jup-forget { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 11px; color: var(--text-faint); cursor: pointer; }
+.jup-forget { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 0.75rem; color: var(--text-faint); cursor: pointer; }
 
-.jup-forget:hover { color: #f0b0ba; }
+.jup-forget:hover { color: var(--st-danger); }

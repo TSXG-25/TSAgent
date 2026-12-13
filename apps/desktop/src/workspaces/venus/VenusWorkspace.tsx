@@ -5,12 +5,12 @@ import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
 import { submitToPlanet } from "../../app/delegate";
-import { MarkdownText } from "../../app/ui";
+import { Icon, MarkdownText } from "../../app/ui";
 import { t } from "../../app/i18n";
 import type { RunCtx } from "../../app/runCtx";
 import type { ArtifactView, RunView } from "../../types";
 import { AgentServiceClientError, type WorkspaceFileContent } from "../../types/service";
-import { selectWorkspaceRun, useWorkspaceCurrentRun, workspaceRuns } from "../../app/workspaceSelection";
+import { selectWorkspaceRun, workspaceRuns } from "../../app/workspaceSelection";
 import { WorkspaceTasks } from "../../app/WorkspaceTasks";
 import { diffLines, type DiffLine } from "./venusDiff";
 
@@ -190,21 +190,21 @@ function DocumentPane({ ctx, doc, filesRevision, onSaved }: {
   return (
     <>
       <header className="muse-title">
-        <strong>{doc.name}</strong>
-        <code>{path || doc.artifact?.reference}</code>
-        {runId && <code>{runId}</code>}
+        <strong title={[path || doc.artifact?.reference, runId].filter(Boolean).join(" · ")}>{doc.name}</strong>
         {writing?.styleSource && (
           <span className="ven-style-used" title={writing.styleText}>
             {t(writing.styleSource === "project" ? "ven.used-project" : "ven.used-personal")}
           </span>
         )}
         {!edit && inProject && (
-          <>
-            <button className="ven-link" type="button" disabled={readingEdit} onClick={startEdit}>{t("ven.edit")}</button>
-            <button className="ven-link" type="button" disabled={submitting || Boolean(revision)} onClick={() => setReviseInput("")}>
-              {t("ven.edit-this")}
+          <div className="ven-actions">
+            <button className="btn compact" type="button" disabled={readingEdit} onClick={startEdit}>
+              <Icon name="pencil" size={14} />{t("ven.edit")}
             </button>
-          </>
+            <button className="btn compact" type="button" disabled={submitting || Boolean(revision)} onClick={() => setReviseInput("")}>
+              <Icon name="spark" size={14} />{t("ven.edit-this")}
+            </button>
+          </div>
         )}
       </header>
       {reviseInput !== null && (
@@ -231,15 +231,15 @@ function DocumentPane({ ctx, doc, filesRevision, onSaved }: {
             {edit.conflict && (
               <p className="ven-conflict">
                 {t("ven.conflict")}
-                <button className="ven-link" type="button" disabled={readingEdit} onClick={startEdit}>{t("ven.reload")}</button>
+                <button className="btn compact" type="button" disabled={readingEdit} onClick={startEdit}>{t("ven.reload")}</button>
               </p>
             )}
             {edit.file.redacted && <p className="ven-conflict">{t("ven.read-only")}</p>}
             <textarea aria-label={t("ven.edit")} className="ven-editor" value={edit.text} readOnly={edit.file.redacted}
-              onChange={(event) => setEdit({ ...edit, text: event.target.value })} rows={16} />
+              onChange={(event) => setEdit({ ...edit, text: event.target.value })} />
             <div className="ven-editbar">
               {!edit.file.redacted && (
-                <button className="btn" type="button" disabled={edit.saving || readingEdit || edit.conflict} onClick={saveEdit}>{t("ven.save")}</button>
+                <button className="btn primary" type="button" disabled={edit.saving || readingEdit || edit.conflict} onClick={saveEdit}>{t("ven.save")}</button>
               )}
               <button className="btn" type="button" disabled={edit.saving || readingEdit} onClick={() => setEdit(null)}>{t("ven.cancel")}</button>
             </div>
@@ -253,7 +253,7 @@ function DocumentPane({ ctx, doc, filesRevision, onSaved }: {
                 {line.text}
               </div>
             ))}
-            <button className="ven-link" type="button" onClick={() => setDiff(null)}>{t("ven.diff-close")}</button>
+            <button className="btn compact" type="button" onClick={() => setDiff(null)}>{t("ven.diff-close")}</button>
           </div>
         ) : (
           <>
@@ -280,7 +280,7 @@ export default function VenusWorkspace({ ctx }: { ctx: RunCtx }) {
   const run = query.get("run");
   const artifact = query.get("artifact");
   return (
-    <WorkspaceFrame scene={SCENES[2]} ctx={ctx}>
+    <WorkspaceFrame scene={SCENES[2]}>
       <VenusSession key={JSON.stringify([ctx.service.identity.tenantId, ctx.sessionId, ctx.workspacePath, run, artifact])}
         ctx={ctx} linkedRun={run} linkedArtifact={artifact} />
     </WorkspaceFrame>
@@ -289,7 +289,6 @@ export default function VenusWorkspace({ ctx }: { ctx: RunCtx }) {
 
 function VenusSession({ ctx, linkedRun, linkedArtifact }: { ctx: RunCtx; linkedRun: string | null; linkedArtifact: string | null }) {
   const { service, sessionId, workspacePath } = ctx;
-  const currentRun = useWorkspaceCurrentRun(ctx, "venus");
   const [sel, setSel] = useState<string | null>(null);
   const [wsFiles, setWsFiles] = useState<string[]>([]);
   const [filesRevision, setFilesRevision] = useState(0);
@@ -375,6 +374,7 @@ function VenusSession({ ctx, linkedRun, linkedArtifact }: { ctx: RunCtx; linkedR
   // Keep the open base selected when a newer revision enters the list.
   if (cur && cur.key !== sel) setSel(cur.key);
   const projectDraft = project && project !== "missing" ? project : null;
+  const creatingStyle = projectDraft?.file.digest === "";
   const styleSource = projectDraft?.file.text.trim() ? "project" : personal.text.trim() ? "personal" : "";
 
   async function savePersonal() {
@@ -414,76 +414,75 @@ function VenusSession({ ctx, linkedRun, linkedArtifact }: { ctx: RunCtx; linkedR
   return (
     <div className="muse">
       <aside className="muse-left">
-        <section className="muse-block">
-          <h4 className="ws-mod">{t("ven.files")}</h4>
+        <section className="muse-block muse-files">
+          <h4 className="ws-mod">{t("ven.files")}<em>{docs.length}</em></h4>
           {docs.map((doc) => (
             <button
-              className={`muse-file ${cur?.key === doc.key ? "on" : ""}`}
-              key={doc.key} type="button" onClick={() => setSel(doc.key)}
+              className="muse-file"
+              key={doc.key} type="button" onClick={() => setSel(doc.key)} aria-pressed={cur?.key === doc.key}
+              title={`${doc.name} · ${t(doc.artifact ? "ven.src-agent" : "ven.src-file")}`}
             >
-              📄 {doc.name}
-              <small className="ven-src">{doc.artifact ? t("ven.src-agent") : t("ven.src-file")}</small>
+              <Icon name={doc.artifact ? "spark" : "file"} size={15} />
+              <span>{doc.name}</span>
             </button>
           ))}
           {filesError ? <p className="ven-conflict">{filesError}</p> : docs.length === 0 && <p className="omni-empty">{t("ven.no-files")}</p>}
         </section>
         <section className="muse-block muse-style">
           <h4 className="ws-mod">{t("ven.stylistic")}
-            <span className="ven-effective">{styleSource === "project" ? t("ven.style-project") : styleSource === "personal" ? t("ven.style-personal") : t("ven.style-none")}</span>
+            <em title={t(styleSource === "project" ? "ven.eff-project" : styleSource === "personal" ? "ven.eff-personal" : "ven.eff-none")}>
+              {t(styleSource === "project" ? "ven.style-project" : styleSource === "personal" ? "ven.style-personal" : "ven.style-none")}
+            </em>
           </h4>
-          <label className="ven-style-label">{t("ven.project-style")}</label>
           {projectError && <p className="ven-conflict">{projectError}</p>}
           {projectDraft && (
-            <>
-              <textarea aria-label={t("ven.project-style")} value={projectDraft.text} readOnly={projectDraft.file.redacted}
+            <details open={creatingStyle || projectDraft.conflict || !!projectDraft.error}>
+              <summary title={STYLE_PATH}>{t("ven.project-style")}<Icon name="chevron-down" size={14} /></summary>
+              <textarea autoFocus={creatingStyle} aria-label={t("ven.project-style")} value={projectDraft.text} readOnly={projectDraft.file.redacted}
                 onChange={(event) => setProject({ ...projectDraft, text: event.target.value })} rows={4} />
               {projectDraft.error && <p className="ven-conflict">{projectDraft.error}</p>}
               {projectDraft.conflict && (
                 <p className="ven-conflict">
                   {t("ven.style-conflict")}
-                  <button className="ven-link" type="button" onClick={() => setStyleRevision((revision) => revision + 1)}>{t("ven.reload")}</button>
+                  <button className="btn compact" type="button" onClick={() => setStyleRevision((revision) => revision + 1)}>{t("ven.reload")}</button>
                 </p>
               )}
-              {projectDraft.file.redacted
-                ? <p className="ven-conflict">{t("ven.read-only")}</p>
-                : <button className="ven-link" type="button"
+              {projectDraft.file.redacted ? <p className="ven-conflict">{t("ven.read-only")}</p> : (
+                <div className="ven-actions">
+                  {creatingStyle && <button className="btn compact" type="button"
+                    disabled={projectDraft.saving} onClick={() => setProject("missing")}>{t("ven.cancel")}</button>}
+                  <button className="btn compact primary" type="button"
                     disabled={projectDraft.saving || projectDraft.conflict || projectDraft.text === projectDraft.file.text}
-                    onClick={saveProject}>{t("ven.save-style")}</button>}
-            </>
+                    onClick={saveProject}>{t("ven.save-style")}</button>
+                </div>
+              )}
+            </details>
           )}
           {project === "missing" && workspacePath && (
-            <button className="ven-link" type="button" onClick={() => setProject(newDraft({
+            <button className="btn ven-create" type="button" title={t("ven.project-style")} onClick={() => setProject(newDraft({
               path: STYLE_PATH, workspaceRoot: workspacePath, text: "", digest: "", redacted: false,
-            }, "# style.md\n\n- "))}>{t("ven.create-style")}</button>
+            }, "# style.md\n\n- "))}><Icon name="plus" size={16} />{t("ven.create-style")}</button>
           )}
-          <label className="ven-style-label">{t("ven.personal-style")}</label>
-          <textarea aria-label={t("ven.personal-style")} value={personal.draft} onChange={(event) => setPersonal({ ...personal, draft: event.target.value })} rows={4} />
-          {personal.error && <p className="ven-conflict">{personal.error}</p>}
-          <button className="ven-link" type="button" disabled={personal.saving || personal.draft === personal.text} onClick={savePersonal}>{t("ven.save-style")}</button>
+          <details open={!!personal.error}>
+            <summary>{t("ven.personal-style")}<Icon name="chevron-down" size={14} /></summary>
+            <textarea aria-label={t("ven.personal-style")} value={personal.draft} onChange={(event) => setPersonal({ ...personal, draft: event.target.value })} rows={4} />
+            {personal.error && <p className="ven-conflict">{personal.error}</p>}
+            <div className="ven-actions">
+              <button className="btn compact primary" type="button" disabled={personal.saving || personal.draft === personal.text} onClick={savePersonal}>{t("ven.save-style")}</button>
+            </div>
+          </details>
+        </section>
+        <section className="muse-block">
+          <WorkspaceTasks ctx={ctx} planet="venus" />
         </section>
       </aside>
 
       <main className="muse-main">
-        {currentRun && (
-          <div className="ws-hud"><span className="hud-mark">◈</span>
-            <div className="ws-hud-info"><strong>{cur?.name ?? "Muse"}</strong>
-              <small><code>{currentRun.runId}</code> · {currentRun.status}</small></div>
-          </div>
-        )}
         {cur
           ? <DocumentPane key={cur.key} ctx={ctx} doc={cur} filesRevision={filesRevision} onSaved={updateProjectStyle} />
           : <div className="empty-state"><p>{t("ven.select-work")}</p></div>}
         <AgentComposer ctx={ctx} planet="venus" placeholder={t("ven.composer-ph")} />
       </main>
-
-      <aside className="muse-right">
-        <div className="muse-reco">
-          <h4 className="ws-mod">{t("ven.effective")}</h4>
-          <p>{t(styleSource === "project" ? "ven.eff-project" : styleSource === "personal" ? "ven.eff-personal" : "ven.eff-none")}</p>
-        </div>
-        <WorkspaceTasks ctx={ctx} planet="venus" />
-        <div className="ws-statusbar"><span>{docs.length} FILES</span><span>{styleSource ? `STYLE: ${styleSource.toUpperCase()}` : "NO STYLE"}</span><span className="right">venus</span></div>
-      </aside>
     </div>
   );
 }

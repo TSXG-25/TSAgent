@@ -15,6 +15,10 @@ const tmp = await mkdtemp(join(tmpdir(), "tsagent-e2e-"));
 
 const child = spawn("python3", ["-u", "-m", "agent.service.local_sidecar", "--database", join(tmp, "e2e.db"), "--workspace-root", join(tmp, "ws")], {
   cwd: repoRoot,
+  // The offline probe exercises provider unavailability without sending a query.
+  env: { ...process.env, OPENAI_API_KEY: "", LLM_API_KEY: "", P2_SECONDARY_API_KEY: "",
+    TSAGENT_LLM_PROVIDER: "ollama", OLLAMA_BASE_URL: "http://127.0.0.1:1/v1",
+    TSAGENT_SEARCH_PROVIDERS: "deepseek" },
   stdio: ["pipe", "pipe", "pipe"],
 });
 
@@ -48,8 +52,8 @@ const call = (method, params = {}) =>
 const ident = { tenant_id: "t-e2e", user_id: "u-e2e", session_id: "s-e2e", request_id: "r-1" };
 let pass = 0, fail = 0;
 const check = (name, ok, detail = "") => {
-  console.log(`${ok ? "ok" : "not ok"} ${++pass + fail - (ok ? 0 : 1)} - ${name}${detail ? ` (${detail})` : ""}`);
-  if (ok) pass++; else { pass--; fail++; }
+  console.log(`${ok ? "ok" : "not ok"} ${pass + fail + 1} - ${name}${detail ? ` (${detail})` : ""}`);
+  if (ok) pass++; else fail++;
 };
 
 try {
@@ -72,12 +76,9 @@ try {
   const sessions = await call("list_sessions", ident);
   check("list_sessions responds", sessions.ok && Array.isArray(sessions.result));
 
-  const search = await call("web_search", { query: "e2e", max_results: 2 });
-  // Provider availability varies by environment — assert the wire contract,
-  // not a live result: ok:true with {provider,content} OR a provider error.
-  const shape = search.ok && search.result && "provider" in search.result;
-  const errShape = search.ok === false && search.error && typeof search.error.code === "string";
-  check("web_search wire contract", shape || errShape, shape ? `provider=${search.result.provider}` : search.error?.code);
+  const search = await call("web_search", { query: "e2e", max_results: 5 });
+  check("web_search reports unavailable providers", search.ok === false &&
+    search.error?.code === "PROVIDER_UNAVAILABLE" && search.error.retryable === true, search.error?.code);
 
   const badRun = await call("subscribe_events", { ...ident, run_id: "run-missing", after_sequence: 0 });
   check("subscribe_events RUN_NOT_FOUND", badRun.ok === false && badRun.error?.code === "RUN_NOT_FOUND");

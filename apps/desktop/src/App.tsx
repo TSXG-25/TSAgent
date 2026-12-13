@@ -1,56 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Routes, Route, useNavigate, useLocation, Link } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import type { ServiceErrorDTO } from "./types/service";
 import { createAgentServiceClient } from "./service/clientFactory";
 import { RunController, type RunControllerState } from "./features/runs/runController";
 import MissionControl from "./components/MissionControl";
 import WorkspaceHost from "./app/WorkspaceHost";
 import GlobalSettings from "./app/GlobalSettings";
+import { submitToPlanet } from "./app/delegate";
 import TaskTray from "./app/TaskTray";
 import GlobalChat from "./app/GlobalChat";
+import Launcher from "./app/Launcher";
 import PlanetSwitcher from "./app/PlanetSwitcher";
-import { SCENES, PLANET_GLYPH, type SceneDef } from "./app/scenes";
-import { motionTier } from "./app/motionTier";
 import { draftKey, useDraft, clearDraftIfUnchanged } from "./app/draftStore";
 import { loadPlanetSessions, savePlanetSessions } from "./app/workstationScopes";
 import { selectWorkspaceRun } from "./app/workspaceSelection";
 import { t, tk, useLang } from "./app/i18n";
-/** §3 route-jump — planet glyph sweep on every workspace entry (starmap,
- *  switcher or keyboard). 620ms, skipped on first mount and reduced-motion. */
-function SceneJump({ path }: { path: string }) {
-  const [flash, setFlash] = useState<SceneDef | null>(null);
-  const prev = useRef<string>("");
-  useEffect(() => {
-    const id = path.startsWith("/w/") ? path.slice(3) : null;
-    const sc = id ? SCENES.find((x) => x.id === id) ?? null : null;
-    const isFirst = prev.current === "";
-    const changed = prev.current !== path;
-    prev.current = path;
-    if (!sc || isFirst || !changed) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    setFlash(sc);
-    const t = setTimeout(() => setFlash(null), 920);
-    return () => clearTimeout(t);
-  }, [path]);
-  if (!flash) return null;
-  return (
-    <div className="scene-jump" style={{ "--planet-accent": flash.accent } as React.CSSProperties} aria-live="polite">
-      <div className="sj-sweep" />
-      <div className="sj-core">
-        <span className="sj-glyph">{PLANET_GLYPH[flash.id]}</span>
-        <strong>{flash.workspace}</strong>
-        <span className="sj-sub">{flash.name}</span>
-      </div>
-    </div>
-  );
-}
-
-import Cursor from "./components/Cursor";
 import { resolveScene } from "./app/scenes";
 import type { RunCtx } from "./app/runCtx";
-import { Icon, toServiceError } from "./app/ui";
+import { Icon, statusLabel, toServiceError } from "./app/ui";
 import "./styles.css";
-import "./design-system/tokens.css";
 
 function App() {
   const service = useMemo(() => createAgentServiceClient(), []);
@@ -78,17 +46,6 @@ function App() {
     return () => { dead = true; clearInterval(t); };
   }, [service]);
   const runningCount = runs.filter((r) => r.status === "active").length;
-  // T2 — workspace → starmap exit collapse
-  const [exitVeil, setExitVeil] = useState(false);
-  const prevPath = useRef(location.pathname);
-  useEffect(() => {
-    const leaving = prevPath.current.startsWith("/w/") && location.pathname === "/";
-    prevPath.current = location.pathname;
-    if (!leaving || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    setExitVeil(true);
-    const t = setTimeout(() => setExitVeil(false), 320);
-    return () => clearTimeout(t);
-  }, [location.pathname]);
   const activeRunId = controllerState.activeRunId;
   // Per-workstation scope map — each planet owns an independently persisted
   // current session (durable `planet` claim on the session head). The base
@@ -106,15 +63,26 @@ function App() {
   }, [planetSessions, service]);
   // One subscription at the root — language changes re-render the whole
   // tree so every t() call site sees the new locale.
-  useLang();
-  // The new-task draft is the "sun" target draft — shared with the Sun
-  // workspace composer and GlobalChat's direct path per the draft contract.
-  const requestDraftKey = draftKey(service.identity.tenantId, sessionId, "sun");
+  const lang = useLang();
+  useEffect(() => { document.documentElement.lang = lang === "zh" ? "zh-CN" : "en"; }, [lang]);
+  const target = scene?.id ?? "sun";
+  const targetSession = planetSessions[target];
+  const requestDraftKey = draftKey(service.identity.tenantId, targetSession ?? "", target);
   const [requestDraftState, setRequestDraftState] = useDraft(requestDraftKey);
   const requestDraft = requestDraftState.text;
   const setRequestDraft = (value: string) => setRequestDraftState({ ...requestDraftState, text: value });
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [modal, setModal] = useState<"settings" | "task" | "launcher" | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  function openModal(kind: "settings" | "task" | "launcher") {
+    previousFocus.current = document.activeElement as HTMLElement;
+    setModal(kind);
+  }
+  useLayoutEffect(() => {
+    if (!modal) {
+      previousFocus.current?.focus({ preventScroll: true });
+      previousFocus.current = null;
+    }
+  }, [modal]);
   const [isTaskTrayOpen, setIsTaskTrayOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInstant, setChatInstant] = useState(false);
@@ -126,21 +94,32 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (modal) {
+        if (event.key === "Escape" || (modal === "launcher" && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k")) {
+          event.preventDefault();
+          setModal(null);
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setIsCreateOpen(true);
+        openModal("launcher");
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        openModal("task");
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "l") {
         event.preventDefault();
         setChatInstant(true);
         setIsChatOpen((v) => !v);
       } else if (event.key === "Escape") {
-        setIsCreateOpen(false);
         setIsChatOpen(false);
+        setIsTaskTrayOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [modal]);
 
   function selectSessionFor(planet: string, id: string) {
     // Claims an unclaimed session; a foreign-owned one keeps its owner
@@ -171,7 +150,7 @@ function App() {
         setPlanetSessions((m) => (m[planet] ? m : { ...m, [planet]: sid }));
         void controller.loadScope(sid);
         return sid;
-      })();
+      })().finally(() => ensureInflight.current.delete(planet));
       ensureInflight.current.set(planet, pending);
     }
     return pending;
@@ -223,11 +202,9 @@ function App() {
         if (!view) return;
         controller.selectRun(runId);
         const planet = resolveScene(destination?.planet)?.id ?? "sun";
-        if (destination) {
-          setPlanetSessions((m) => ({ ...m, [planet]: view.sessionId }));
-          selectWorkspaceRun(service.identity.tenantId, view.sessionId, planet, runId);
-          setIsTaskTrayOpen(Boolean(destination.showApprovals));
-        }
+        setPlanetSessions((m) => ({ ...m, [planet]: view.sessionId }));
+        selectWorkspaceRun(service.identity.tenantId, view.sessionId, planet, runId);
+        setIsTaskTrayOpen(Boolean(destination?.showApprovals));
         const search = destination?.artifactId
           ? new URLSearchParams({ run: runId, artifact: destination.artifactId }).toString()
           : planet === "sun" ? "tab=chat" : "";
@@ -258,23 +235,15 @@ function App() {
     event?.preventDefault();
     const submitted = requestDraftState;
     const request = requestDraft.trim();
-    if (!request) return;
-    // Submission target follows where the user is: inside a workstation the
-    // global new-task modal creates that workstation's task (its own
-    // session + durable originPlanet); from the map/Omni it targets Sun.
-    const target = scene?.id ?? "sun";
+    if (!request || !targetSession) return;
     try {
       setServiceError(null);
-      const targetSession = target === "sun" ? sessionId : await ensurePlanet(target);
-      await controller.startRun({
-        sessionId: targetSession,
-        requestText: request,
-        contextRefs: submitted.files,
-        originPlanet: target,
-      });
+      const runId = await submitToPlanet(ctx, target, request, submitted.files, { sessionId: targetSession });
+      selectWorkspaceRun(service.identity.tenantId, targetSession, target, runId);
       clearDraftIfUnchanged(requestDraftKey, submitted);
-      setIsCreateOpen(false);
-      navigate("/w/sun?tab=chat");
+      setModal(null);
+      setIsChatOpen(false);
+      if (target === "sun") navigate("/w/sun?tab=chat");
     } catch (error) {
       setServiceError(toServiceError(error));
     }
@@ -311,7 +280,7 @@ function App() {
     createRun,
     selectRun,
     openRun,
-    openNewTask: () => setIsCreateOpen(true),
+    openNewTask: () => openModal("task"),
     reportError,
     refreshActiveRun: () => void refreshActiveRun(),
     cancelActiveRun: () => void cancelActiveRun(),
@@ -327,99 +296,80 @@ function App() {
     : ctx;
 
   return (
-    <div className="app-shell" data-planet={scene?.id ?? "selector"}>
-      <Cursor />
-      <header className="topbar app-topbar">
-        <Link className="topbar-brand" to="/" type="button">
-          <div className="product-mark"><Icon name="spark" size={16} /></div>
-          <strong>T.S.A</strong>
-        </Link>
-        {service.mode === "mock" && <span className="demo-badge">DEMO</span>}
-        <PlanetSwitcher scene={scene ?? null} />
-        {scene && scene.id !== "sun" && scene.id !== "mars" && (
-          <button className="dock-pill" onClick={() => { setChatInstant(false); setIsChatOpen(true); }} title="Agent dock (⌘L)" type="button">
-            @{scene.id} <kbd>⌘L</kbd>
-          </button>
-        )}
-        {activeRun && (
-          <button className="run-capsule" onClick={() => openRun(activeRun.runId, activeRun.sessionId)} title={t("app.open-run")} type="button">
-            <span className={`st-dot ${activeRun.status}`} />
-            <code>{activeRun.runId}</code>
-            <strong>{activeRun.status.toUpperCase()}</strong>
-          </button>
-        )}
-        <span className="topbar-spacer" />
-        <TaskTray ctx={sceneCtx} open={isTaskTrayOpen} onOpenChange={setIsTaskTrayOpen} />
-        <button className="topbar-button" onClick={() => setIsCreateOpen(true)} title={t("app.new-task-title")} type="button"><Icon name="plus" size={15} /></button>
-        <button className="topbar-button" onClick={() => setIsSettingsOpen(true)} title={t("app.settings")} type="button"><Icon name="settings" size={15} /></button>
-        {scene && <Link className="topbar-button" to="/" title={t("app.starmap")} type="button"><Icon name="layers" size={15} /></Link>}
-      </header>
+    <>
+      <div className="app-shell" data-planet={scene?.id ?? "selector"} style={{ "--workspace-tint": scene?.accent } as CSSProperties} inert={!!modal}>
+        <PlanetSwitcher scene={scene ?? null} mode={service.mode} latency={latency} running={runningCount}
+          onSettings={() => openModal("settings")} />
+        <div className="studio-body">
+          <header className="studio-header">
+            <div className="studio-heading">
+              <h1>{scene?.workspace ?? t("ps.starmap")}</h1>
+              {scene && <span>{lang === "zh" ? scene.nameZh : scene.name}</span>}
+            </div>
+            <div className="studio-actions">
+              <button className="launch-key" type="button" title={t("nav.launch") + " (⌘K)"} aria-label={t("nav.launch")}
+                onClick={() => openModal("launcher")}><Icon name="search" size={15} /><kbd>⌘K</kbd></button>
+              {scene && scene.id !== "sun" && scene.id !== "mars" && (
+                <button className="dock-pill" onClick={() => { setChatInstant(false); setIsChatOpen(true); }}
+                  aria-label={t("chat.dock")} title={`${t("chat.dock")} · @${scene.id} (⌘L)`} type="button"><Icon name="terminal" size={16} /></button>
+              )}
+              {activeRun && <button className="run-capsule" onClick={() => openRun(activeRun.runId, activeRun.sessionId)}
+                title={`${t("app.open-run")} · ${activeRun.runId}`} type="button">
+                <Icon name="activity" size={14} /><span>{statusLabel(activeRun.status)}</span>
+              </button>}
+              {targetSession && <TaskTray key={targetSession} ctx={sceneCtx} open={isTaskTrayOpen} onOpenChange={setIsTaskTrayOpen} />}
+              <button className="btn primary new-task" onClick={() => openModal("task")}
+                title={t("app.new-task-title")} type="button"><Icon name="plus" size={16} /><span>{t("app.new-task")}</span></button>
+            </div>
+          </header>
 
-      {visibleServiceError && <div className="service-error-banner" role="alert"><span className="service-error-icon"><Icon name="x" size={13} /></span><div><strong>{tk(`err.${visibleServiceError.code}`) ?? visibleServiceError.code}</strong><span>{visibleServiceError.code}: {visibleServiceError.message}</span></div><button onClick={() => { setServiceError(null); controller.dismissError(); }} title={t("err.dismiss")} type="button"><Icon name="x" size={13} /></button></div>}
+          {visibleServiceError && (
+            <div className="service-error-banner" role="alert">
+              <span className="service-error-icon"><Icon name="x" size={13} /></span>
+              <div>
+                <strong>{tk(`err.${visibleServiceError.code}`) ?? visibleServiceError.code}</strong>
+                <span>{visibleServiceError.code}: {visibleServiceError.message}</span>
+              </div>
+              <button onClick={() => { setServiceError(null); controller.dismissError(); }} title={t("err.dismiss")} type="button">
+                <Icon name="x" size={13} />
+              </button>
+            </div>
+          )}
 
-      <main className="route-host">
-        <Routes>
-          <Route index element={
-            <MissionControl
-              activeRun={activeRun}
-              workflow={workflow}
-              runs={runs}
-              runtimeLabel={runtimeLabel}
-              requestDraft={requestDraft}
-              setRequestDraft={setRequestDraft}
-              createRun={createRun}
-              openRun={openRun}
-              canCancel={canCancel}
-              canResume={canResume}
-              isCancelling={isCancelling}
-              isResuming={isResuming}
-              onCancel={() => void cancelActiveRun()}
-              onResume={() => void resumeActiveRun()}
-              onRefresh={() => void refreshActiveRun()}
-              Icon={Icon}
-            />
-          } />
-          <Route path="w/:sceneId" element={<WorkspaceHost ctx={ctx} />} />
-        </Routes>
-      </main>
+          <main className="route-host">
+            <Routes>
+              <Route index element={
+                <MissionControl requestDraft={requestDraft} setRequestDraft={setRequestDraft} createRun={createRun} />
+              } />
+              <Route path="w/:sceneId" element={<WorkspaceHost ctx={ctx} />} />
+            </Routes>
+          </main>
+        </div>
+        {isChatOpen && targetSession && <GlobalChat key={target} planet={target} ctx={sceneCtx} instant={chatInstant} onClose={() => setIsChatOpen(false)} />}
+      </div>
 
-      {isSettingsOpen && <GlobalSettings service={service} sessionId={sessionId} runs={ctx.runs} onClose={() => setIsSettingsOpen(false)} />}
-      {isChatOpen && <GlobalChat ctx={sceneCtx} instant={chatInstant} onClose={() => setIsChatOpen(false)} />}
-      <SceneJump path={location.pathname} />
-      {exitVeil && <div className="ws-exit" />}
-      <TelemetryBar latency={latency} running={runningCount} />
-
-      {isCreateOpen && (
-        <div className="modal-backdrop" onMouseDown={() => setIsCreateOpen(false)}>
-          <div className="create-modal glass" onMouseDown={(event) => event.stopPropagation()}>
+      {modal === "launcher" && <Launcher close={() => setModal(null)} open={setModal} />}
+      {modal === "settings" && <GlobalSettings service={service} sessionId={sessionId} runs={ctx.runs} onClose={() => setModal(null)} />}
+      {modal === "task" && (
+        <div className="modal-backdrop" onMouseDown={() => setModal(null)}>
+          <div className="create-modal" role="dialog" aria-modal="true" aria-labelledby="new-task-title" onMouseDown={(event) => event.stopPropagation()}>
             <header className="modal-heading">
-              <div><h2>{t("app.new-task")}</h2></div>
-              <button className="modal-close" onClick={() => setIsCreateOpen(false)} type="button"><Icon name="x" size={16} /></button>
+              <div><h2 id="new-task-title">{t("app.new-task")}</h2></div>
+              <button aria-label={t("settings.close")} className="modal-close" onClick={() => setModal(null)} type="button"><Icon name="x" size={16} /></button>
             </header>
             <form className="create-form" onSubmit={createRun}>
-              <div className="field"><label>{t("app.request")}</label>
-                <textarea autoFocus onChange={(e) => setRequestDraft(e.target.value)} placeholder={t("app.request-placeholder")} rows={5} value={requestDraft} /></div>
+              <div className="field"><label htmlFor="new-task-request">{t("app.request")}</label>
+                <textarea disabled={!targetSession} id="new-task-request" autoFocus onChange={(e) => setRequestDraft(e.target.value)} placeholder={t("app.request-placeholder")} rows={5} value={requestDraft} /></div>
               <div className="modal-footer">
-                <span className="omni-meta">{runtimeLabel} · AgentService Contract</span>
-                <button className="btn primary" disabled={!requestDraft.trim()} type="submit">{t("app.create-run")}</button>
+                <span className="omni-meta">{runtimeLabel}</span>
+                <button className="btn primary" disabled={!targetSession || !requestDraft.trim()} type="submit">{t("app.create-run")}</button>
               </div>
             </form>
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
 
 export default App;
-
-/** §4.4 topbar telemetry — real data only: RPC latency + running tasks. */
-function TelemetryBar({ latency, running }: { latency: number | null; running: number }) {
-  if (motionTier() === "minimal") return null;
-  return (
-    <div className="telemetry" aria-live="off">
-      {latency !== null && <span className="tm-item"><em>{latency}ms</em><i>{t("app.latency")}</i></span>}
-      <span className="tm-item"><em>{running}</em><i>{t("app.running")}</i></span>
-    </div>
-  );
-}

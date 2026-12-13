@@ -14,7 +14,6 @@ export function useSunSessions(ctx: RunCtx) {
   const { service, sessionId, runs, selectSession } = ctx;
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [participants, setParticipants] = useState<ParticipantSummary[]>([]);
-  const pickedSessionRef = useRef(false);
 
   const sessionIdRef = useRef(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -39,11 +38,9 @@ export function useSunSessions(ctx: RunCtx) {
       // 会话已切换、有更新的刷新或实例已被 cleanup 替换 — 统一提交。
       if (refreshGate.current !== gate || !gate.isCurrent(seq) || sessionIdRef.current !== snap.sessionId) return;
       setSessions(snap.sessions);
-      if (!pickedSessionRef.current && snap.sessions.length > 0 && !snap.sessions.some((x) => x.sessionId === sid)) {
-        const latest = snap.sessions.slice().sort((a, b) => (b.latestUpdatedAt ?? "").localeCompare(a.latestUpdatedAt ?? ""))[0];
-        selectSession(latest.sessionId);
-      }
-      pickedSessionRef.current = true; setParticipants(snap.participants);
+      // Internal work-item and delegation sessions can be opened by ID
+      // without appearing in the ordinary chat list.
+      setParticipants(snap.participants);
       snap.sessions.slice(0, 20).forEach((x) => {
         if (x.latestRunId && !runsRef.current.find((r) => r.runId === x.latestRunId)) {
           void ctx.controller.refreshRun(x.latestRunId, x.sessionId).catch(() => {});
@@ -88,7 +85,7 @@ export function useSunSessions(ctx: RunCtx) {
   const viewRun = useMemo((): RunView | undefined => {
     const s = sessions.find((x) => x.sessionId === sessionId);
     if (ctx.activeRun?.sessionId === sessionId) return ctx.activeRun;
-    return runs.find((r) => r.runId === s?.latestRunId) ?? runs.filter((r) => r.sessionId === sessionId).slice(-1)[0];
+    return runs.find((r) => r.runId === s?.latestRunId) ?? runs.find((r) => r.sessionId === sessionId);
   }, [sessionId, sessions, runs, ctx.activeRun]);
   // Active/pending runs are long-polled by the controller. A run parked on
   // an approval is not, so the viewed one refreshes here until it moves on

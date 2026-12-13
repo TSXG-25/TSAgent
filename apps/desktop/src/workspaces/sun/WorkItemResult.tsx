@@ -49,12 +49,12 @@ export default function WorkItemResult({ ctx, attempt }: { ctx: RunCtx; attempt:
       <RunEvidence run={view} />
       {view.output?.text && <details className="ev-block"><summary>{t("wi.output")}</summary><pre>{view.output.text}</pre></details>}
       <div className="wi-actions">
-        {view.originPlanet === "mars" && <button className="ven-link" type="button"
+        {view.originPlanet === "mars" && <button className="btn compact" type="button"
           onClick={() => ctx.openRun(runId, sessionId, { planet: "mars" })}>{t("wi.open-mars")}</button>}
         {view.artifacts.map((artifact) => {
           const name = artifact.workspacePath || artifact.path;
           const planet = DOCUMENT_FILE.test(name) ? "venus" : MEDIA_FILE.test(name) ? "neptune" : null;
-          return planet ? <button className="ven-link" key={artifact.artifactId} type="button"
+          return planet ? <button className="btn compact" key={artifact.artifactId} type="button"
             onClick={() => ctx.openRun(runId, sessionId, { planet, artifactId: artifact.artifactId })}>
             {name} ↗ {planet === "venus" ? "Venus" : "Neptune"}
           </button> : <span key={artifact.artifactId}>{name}</span>;

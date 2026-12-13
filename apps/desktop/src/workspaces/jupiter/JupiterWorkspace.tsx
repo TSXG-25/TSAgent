@@ -91,7 +91,7 @@ export default function JupiterWorkspace({ ctx }: { ctx: RunCtx }) {
   const chain = map.focus;
 
   return (
-    <WorkspaceFrame scene={scene} ctx={ctx}>
+    <WorkspaceFrame scene={scene}>
       <div className="jup">
         <div className="jup-tabs">
           <button className={tab === "memory" ? "on" : ""} onClick={() => setTab("memory")} type="button">{t("jup.tab-memory")}</button>
@@ -104,7 +104,7 @@ export default function JupiterWorkspace({ ctx }: { ctx: RunCtx }) {
             {tab === "memory" ? (
               <>
                 <h4 className="ws-mod">{t("jup.facts")}
-                  <em>{t("jup.facts-scope")}</em>
+                  <em title={t("jup.facts-scope")}>{facts.length}</em>
                   <button className="jup-cloud-toggle" onClick={() => setView((v) => (v === "map" ? "list" : "map"))} type="button">
                     {view === "map" ? t("jup.view-list") : t("jup.view-map")}
                   </button>
@@ -185,7 +185,7 @@ export default function JupiterWorkspace({ ctx }: { ctx: RunCtx }) {
               </>
             ) : (
               <>
-                <h4 className="ws-mod">{t("jup.artifacts")} <em>{t("jup.all-sessions")}</em></h4>
+                <h4 className="ws-mod">{t("jup.artifacts")} <em title={t("jup.all-sessions")}>{files.length}</em></h4>
                 {files.filter((f) => !filter.q || f.reference.includes(filter.q)).map((f) => (
                   <button className={`jup-row ${selArtifact?.artifactId === f.artifactId ? "on" : ""}`} key={f.artifactId} onClick={() => setSel({ kind: "artifact", id: f.artifactId })} type="button">
                     <strong>{f.reference}</strong><small>{f.runId} · {f.artifactType}</small>
@@ -254,7 +254,6 @@ export default function JupiterWorkspace({ ctx }: { ctx: RunCtx }) {
             {err && <p className="omni-empty" style={{ color: "var(--st-danger,#ff5a4f)" }}>{err}</p>}
           </aside>
         </div>
-        <div className="ws-statusbar"><span>{facts.length} FACTS</span><span>{files.length} ARTIFACTS</span><span className="right">jupiter</span></div>
       </div>
     </WorkspaceFrame>
   );

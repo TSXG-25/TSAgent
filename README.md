@@ -120,8 +120,9 @@ tools/              受 Workspace/RunContext 约束的工具实现
 ## 命令行与离线测试
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-lock.txt
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-desktop.txt
+.venv/bin/python -m playwright install chromium
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= \
   TSAGENT_LLM_PROVIDER=ollama OLLAMA_BASE_URL=http://127.0.0.1:1/v1 \
   .venv/bin/python -m pytest -q tests --ignore=tests/test_tools_execution.py -m "not host_integration"

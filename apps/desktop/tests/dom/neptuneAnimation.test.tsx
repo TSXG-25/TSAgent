@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { t } from "../../src/app/i18n";
 import type { RunCtx } from "../../src/app/runCtx";
@@ -51,8 +51,9 @@ test("Neptune filters styles and admits the selected animation with the default 
   const { startRun } = mount(service);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "字雨" } });
   fireEvent.click(screen.getByRole("button", { name: "A1 字雨" }));
-  fireEvent.change(screen.getByLabelText(t("nep.animation-content")), { target: { value: "一段天气动画" } });
-  const generate = screen.getByRole<HTMLButtonElement>("button", { name: t("nep.generate-mp4") });
+  const body = screen.getByLabelText<HTMLTextAreaElement>(t("nep.animation-content"));
+  fireEvent.change(body, { target: { value: "一段天气动画" } });
+  const generate = within(body.form!).getByRole<HTMLButtonElement>("button", { name: t("nep.generate-mp4") });
   await waitFor(() => expect(generate.disabled).toBe(false));
   fireEvent.click(generate);
   await waitFor(() => expect(startRun).toHaveBeenCalledWith(expect.objectContaining({
@@ -66,9 +67,11 @@ test("Neptune keeps generation disabled when a render dependency is missing", as
   const service = new MockAgentServiceClient();
   vi.spyOn(service, "getAnimationRenderStatus").mockResolvedValue({ missing: ["ffmpeg"] });
   const { startRun } = mount(service);
-  fireEvent.change(screen.getByLabelText(t("nep.animation-content")), { target: { value: "一段天气动画" } });
-  await screen.findByText(t("nep.need-ffmpeg"));
-  const generate = screen.getByRole<HTMLButtonElement>("button", { name: t("nep.generate-mp4") });
+  const body = screen.getByLabelText<HTMLTextAreaElement>(t("nep.animation-content"));
+  fireEvent.change(body, { target: { value: "一段天气动画" } });
+  const form = within(body.form!);
+  await form.findByText(t("nep.need-ffmpeg"));
+  const generate = form.getByRole<HTMLButtonElement>("button", { name: t("nep.generate-mp4") });
   expect(generate.disabled).toBe(true);
   expect(startRun).not.toHaveBeenCalled();
 });
@@ -93,7 +96,7 @@ test("a committed movie opens its Run and binds Mars to its recorded workspace a
   };
   const bind = vi.spyOn(service, "assignSessionWorkspace");
   const { openRun, selectSessionFor, container } = mount(service, [run]);
-  fireEvent.click(screen.getByRole("button", { name: t("nep.works") }));
+  fireEvent.click(screen.getByText(t("nep.works"), { selector: "button" }));
   await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toBe("data:video/mp4;base64,AAAA"));
   expect(read).toHaveBeenCalledWith({ runId: "weather", sessionId: SESSION, artifactId: "movie" });
   fireEvent.click(screen.getByRole("button", { name: t("nep.open-run") }));

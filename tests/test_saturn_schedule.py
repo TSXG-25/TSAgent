@@ -337,3 +337,32 @@ class TestServiceFires:
             finally:
                 await service.close()
         asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_sidecar_accepts_structured_schedule_rules(tmp_path):
+    import io
+
+    from agent.service.local_sidecar.dispatcher import SidecarDispatcher
+    from tests.test_work_items import rpc
+
+    service, store = harness.service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        weekly = {"kind": "weekly", "time": "09:00", "tz": "UTC", "weekdays": [1, 3]}
+        created = await rpc(
+            dispatcher, "create_schedule", session_id="saturn", request_text="report",
+            trigger=weekly, interval_seconds=0,
+        )
+        assert created["ok"], created
+        assert created["result"]["trigger"] == weekly
+        updated = await rpc(
+            dispatcher, "update_schedule", session_id="saturn",
+            schedule_id=created["result"]["schedule_id"], status="PAUSED",
+            trigger={"kind": "interval", "seconds": 90},
+        )
+        assert updated["ok"], updated
+        assert updated["result"]["trigger"] == {"kind": "interval", "seconds": 90}
+    finally:
+        await dispatcher.close()
+        store.close()

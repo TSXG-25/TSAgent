@@ -9,6 +9,7 @@ next regular slot (no catch-up bursts).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,7 +25,7 @@ def normalize_trigger(trigger: Any, interval_seconds: int = 0) -> dict[str, Any]
         if seconds < 1:
             raise ValueError("interval_seconds must be positive")
         return {"kind": "interval", "seconds": seconds}
-    if not isinstance(trigger, dict):
+    if not isinstance(trigger, Mapping):
         raise ValueError("trigger must be an object")
     kind = str(trigger.get("kind", ""))
     if kind == "interval":

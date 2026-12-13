@@ -40,16 +40,18 @@ class DisplayBridge:
         self._service = service
         self._allowed_origins = allowed_origins | TAURI_ORIGINS
         self._server: Any | None = None
+        self._start_lock = asyncio.Lock()
         self._port: int | None = None
         self._tokens: dict[str, tuple[str, str]] = {}  # token → (tenant, session)
         self._connections: set = set()
 
     async def ticket(self, tenant_id: str, session_id: str) -> dict[str, Any]:
-        if self._server is None:
-            from websockets.asyncio.server import serve
+        async with self._start_lock:
+            if self._server is None:
+                from websockets.asyncio.server import serve
 
-            self._server = await serve(self._handler, "127.0.0.1", 0)
-            self._port = self._server.sockets[0].getsockname()[1]
+                self._server = await serve(self._handler, "127.0.0.1", 0)
+                self._port = self._server.sockets[0].getsockname()[1]
         token = uuid.uuid4().hex
         self._tokens[token] = (tenant_id, session_id)
         return {"port": self._port, "token": token}

@@ -290,6 +290,13 @@ def test_verification_reads_attempts_under_a_home_dotdir(tmp_path, project, monk
     monkeypatch.setenv("HOME", str(home))
     base = home / ".tsagent"
     base.mkdir(parents=True)
+    (project / "tests" / "test_candidate.py").write_text(
+        "from pathlib import Path\n"
+        "def test_candidate():\n"
+        "    assert Path('app.txt').read_text().strip() == 'v2'\n"
+    )
+    git(project, "add", "tests/test_candidate.py")
+    git(project, "commit", "-qm", "fixture for pytest collection")
 
     async def scenario():
         service, store = service_at(base)
@@ -297,10 +304,15 @@ def test_verification_reads_attempts_under_a_home_dotdir(tmp_path, project, monk
         try:
             store.upsert_workspace(TENANT, "project", path=str(project))
             item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
-            await confirm(dispatcher, item, "produce v2")
+            result = await rpc(
+                dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
+                goal="produce v2", allowed_paths=("app.txt", "tests"),
+                verification_command="python -m pytest -q -p no:cacheprovider tests/test_candidate.py",
+            )
+            assert result["ok"], result
             final = await stopped_run(dispatcher, await start(dispatcher, item, "dotdir"))
-            assert final["status"] == "COMPLETED", final
-            assert "checked v2" in final["output"]["text"]
+            assert final["status"] == "COMPLETED", final["failure_summary"]
+            assert "1 passed" in final["output"]["text"]
         finally:
             await dispatcher.close()
             store.close()

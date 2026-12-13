@@ -123,6 +123,9 @@ def _seatbelt_profile(*, read_verification_root: bool = False) -> str:
             f'(deny file-read* (regex #"^{home}/\\.[^/]+(/.*)?$"))\n'
         )
         if read_verification_root:
+            # pytest stats the checkout's parents during collection. Only
+            # directory metadata is needed outside this verification tree.
+            rules += '(allow file-read-metadata (literal (param "ATTEMPTS")) (literal (param "STORE_DIR")))\n'
             rules += '(allow file-read* (subpath (param "ROOT")))\n'
         rules += '(deny file-read* (regex #"/\\.env$"))'
     return _SEATBELT_PROFILE.format(dotfile_rules=rules)
@@ -161,7 +164,9 @@ def verification_shell_argv(command: str, root: Path) -> tuple[str, ...]:
     """Run a user-confirmed verification with its actual subprocess exit code."""
     if _check_seatbelt():
         profile = _seatbelt_profile(read_verification_root=True) + _VERIFICATION_RULES
-        return ("sandbox-exec", "-p", profile, "-D", f"ROOT={root}", "/bin/sh", "-c", command)
+        return ("sandbox-exec", "-p", profile, "-D", f"ROOT={root}",
+                "-D", f"ATTEMPTS={root.parent}", "-D", f"STORE_DIR={root.parent.parent}",
+                "/bin/sh", "-c", command)
     if local_execution_allowed():
         return ("/bin/sh", "-c", command)
     raise OSError("work item verification requires Seatbelt or explicit local execution permission")

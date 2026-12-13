@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from agent.interruption import CancelRunRequest
     from agent.llm import LLMConfiguration
     from agent.runtime_store import SqliteRuntimeStore
-    from agent.runtime_store.contracts import ScheduledFireRecord
+    from agent.runtime_store.contracts import ScheduledFireRecord, TaskHead
     from agent.runtime_store.view import DurableRuntimeStoreView
     from .codex_work_item import CodexWorkItemAttempt
     from .event_repository import EventRepository
@@ -771,27 +771,14 @@ class AgentService:
             request.session_id,
             limit=request.limit,
         )
-        task_runs = {
-            head.task_id: self._store.list_runs_for_task(
-                request.tenant_id, head.task_id
-            )
-            for head in heads
-        }
-        run_ids_by_task = {
-            task_id: [run.run_id for run in task_run_heads]
-            for task_id, task_run_heads in task_runs.items()
-        }
-        latest_status_by_task = {
-            task_id: task_run_heads[0].run_status
-            for task_id, task_run_heads in task_runs.items()
-            if task_run_heads
-        }
-        children_by_parent: dict[str, list[str]] = {}
+        return self._task_snapshots(request.tenant_id, request.session_id, heads)
+
+    def _task_snapshots(self, tenant_id: str, session_id: str, heads: list[TaskHead]) -> list[TaskSnapshot]:
+        children = self._store.child_ids_by_parent(tenant_id, session_id, [head.task_id for head in heads])
+        snapshots = []
         for head in heads:
-            if head.parent_task_id:
-                children_by_parent.setdefault(head.parent_task_id, []).append(head.task_id)
-        return [
-            TaskSnapshot(
+            runs = self._store.list_runs_for_task(tenant_id, head.task_id)
+            snapshots.append(TaskSnapshot(
                 tenant_id=head.tenant_id,
                 session_id=head.session_id,
                 task_id=head.task_id,
@@ -799,12 +786,11 @@ class AgentService:
                 origin_planet=head.origin_planet,
                 owner_profile_id=head.owner_profile_id,
                 created_at=head.created_at,
-                status=latest_status_by_task.get(head.task_id, "CREATED"),
-                run_ids=tuple(run_ids_by_task.get(head.task_id, ())),
-                child_task_ids=tuple(children_by_parent.get(head.task_id, ())),
-            )
-            for head in heads
-        ]
+                status=runs[0].run_status if runs else "CREATED",
+                run_ids=tuple(run.run_id for run in runs),
+                child_task_ids=tuple(children[head.task_id]),
+            ))
+        return snapshots
 
     async def get_task(self, request: TaskLookupRequest) -> TaskSnapshot:
         self._ensure_open()
@@ -818,24 +804,7 @@ class AgentService:
                 ServiceErrorCode.RUN_NOT_FOUND,
                 "task not found in the requested session scope",
             )
-        runs = self._store.list_runs_for_task(
-            request.tenant_id, head.task_id
-        )
-        children = self._store.list_child_task_heads(
-            request.tenant_id, request.session_id, head.task_id
-        )
-        return TaskSnapshot(
-            tenant_id=head.tenant_id,
-            session_id=head.session_id,
-            task_id=head.task_id,
-            parent_task_id=head.parent_task_id,
-            origin_planet=head.origin_planet,
-            owner_profile_id=head.owner_profile_id,
-            created_at=head.created_at,
-            status=runs[0].run_status if runs else "CREATED",
-            run_ids=tuple(run.run_id for run in runs),
-            child_task_ids=tuple(child.task_id for child in children),
-        )
+        return self._task_snapshots(request.tenant_id, request.session_id, [head])[0]
 
     async def create_work_item(self, request: CreateWorkItemRequest) -> WorkItemSummary:
         self._ensure_open()

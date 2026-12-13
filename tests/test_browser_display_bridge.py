@@ -237,6 +237,19 @@ async def test_display_bridge_frames_and_input(service) -> None:
             await bridge.close()
 
 
+async def test_concurrent_display_tickets_share_one_listener(service) -> None:
+    pytest.importorskip("websockets")
+    from agent.service.local_sidecar.display_bridge import DisplayBridge
+
+    bridge = DisplayBridge(service)
+    try:
+        tickets = await asyncio.gather(*(bridge.ticket("t-1", f"s-{n}") for n in range(4)))
+        assert len({ticket["port"] for ticket in tickets}) == 1
+        assert len({ticket["token"] for ticket in tickets}) == 4
+    finally:
+        await bridge.close()
+
+
 async def test_display_bridge_rejects_bad_ticket(service) -> None:
     websockets = pytest.importorskip("websockets")
     from agent.service.local_sidecar.display_bridge import DisplayBridge

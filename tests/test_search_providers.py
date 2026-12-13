@@ -34,7 +34,7 @@ async def test_all_fail_raises_unavailable(monkeypatch):
     monkeypatch.setenv(providers.SEARCH_PROVIDERS_ENV, "a")
     monkeypatch.setattr(providers, "_registry",
                         lambda: {"a": _Provider("a", avail=False)})
-    with pytest.raises(RuntimeError, match="RESEARCH_TOOL_UNAVAILABLE"):
+    with pytest.raises(providers.SearchUnavailable, match="RESEARCH_TOOL_UNAVAILABLE"):
         await providers.run_search("q")
 
 

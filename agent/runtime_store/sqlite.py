@@ -2236,32 +2236,27 @@ class SqliteRuntimeStore:
                 if str(row["store_generation"]) == self.store_generation
             ]
 
-    def list_child_task_heads(
-        self,
-        tenant_id: str,
-        session_id: str,
-        parent_task_id: str,
-    ) -> "list[TaskHead]":
-        tenant_id = _require_text(tenant_id, "tenant_id")
-        session_id = _require_text(session_id, "session_id")
-        parent_task_id = _require_text(parent_task_id, "parent_task_id")
+    def child_ids_by_parent(
+        self, tenant_id: str, session_id: str, parent_ids: list[str]
+    ) -> dict[str, list[str]]:
+        """Only parents are paginated. Include every direct child in this session."""
+        children: dict[str, list[str]] = {task_id: [] for task_id in parent_ids}
+        if not children:
+            return children
         with self._lock:
             self._ensure_open()
             rows = self._connection.execute(
                 """
-                SELECT tenant_id, session_id, task_id, parent_task_id,
-                       origin_planet, owner_profile_id, store_generation, created_at
-                FROM task_heads
-                WHERE tenant_id = ? AND session_id = ? AND parent_task_id = ?
+                SELECT parent_task_id, task_id FROM task_heads
+                WHERE tenant_id = ? AND session_id = ? AND store_generation = ?
+                  AND parent_task_id IN (SELECT value FROM json_each(?))
                 ORDER BY created_at ASC
                 """,
-                (tenant_id, session_id, parent_task_id),
-            ).fetchall()
-            return [
-                self._task_contract(row)
-                for row in rows
-                if str(row["store_generation"]) == self.store_generation
-            ]
+                (tenant_id, session_id, self.store_generation, _canonical_json(parent_ids)),
+            )
+            for row in rows:
+                children[row["parent_task_id"]].append(row["task_id"])
+        return children
 
     def create_approval(
         self,

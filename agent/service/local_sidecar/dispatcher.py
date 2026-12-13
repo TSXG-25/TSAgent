@@ -151,12 +151,18 @@ class SidecarDispatcher:
     async def _web_search(self, params: Mapping[str, Any]) -> Any:
         """Mercury search — real provider chain (duckduckgo -> deepseek);
         surfaces provider errors instead of fabricating results."""
-        from agent.search.providers import run_search
+        from agent.search.providers import SearchUnavailable, run_search
+        from ..errors import AgentServiceError, ServiceErrorCode
 
         query = str(params.get("query", "")).strip()
         if not query:
-            raise ValueError("query must be a non-empty string")
-        outcome = await run_search(query, max_results=int(params.get("max_results", 8)))
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "query must be a non-empty string")
+        try:
+            outcome = await run_search(query, max_results=int(params.get("max_results", 8)))
+        except SearchUnavailable as error:
+            raise AgentServiceError(
+                ServiceErrorCode.PROVIDER_UNAVAILABLE, "search provider unavailable", retryable=True,
+            ) from error
         return {
             "provider": outcome.provider,
             "content": outcome.content,

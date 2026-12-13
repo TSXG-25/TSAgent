@@ -17,6 +17,10 @@ SEARCH_PROVIDERS_ENV = "TSAGENT_SEARCH_PROVIDERS"
 DEFAULT_ORDER = ("duckduckgo", "deepseek")
 
 
+class SearchUnavailable(RuntimeError):
+    """No configured search provider returned an answer."""
+
+
 @dataclass
 class SearchOutcome:
     provider: str
@@ -64,7 +68,7 @@ async def run_search(query: str, *, max_results: int = 8) -> SearchOutcome:
             return await provider.search(query, max_results=max_results)
         except Exception as e:
             reasons.append(f"{pid}: {e}")
-    raise RuntimeError(
+    raise SearchUnavailable(
         "RESEARCH_TOOL_UNAVAILABLE: no search provider succeeded — "
         + "; ".join(reasons)
     )

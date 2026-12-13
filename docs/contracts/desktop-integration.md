@@ -95,7 +95,7 @@ AgentService（service.py）→ SQLite runtime store / Runtime
 | `TSAGENT_RUNTIME_DB` / `TSAGENT_WORKSPACE_ROOT` | 由子进程环境继承（等价于 `--database` / `--workspace-root`，见 §2.2） | — |
 | `--allow-origin ORIGIN` / `TSAGENT_SIDECAR_ALLOWED_ORIGINS` | `--http` 模式允许的 Origin（可重复 / 逗号分隔）；HTTP RPC 无鉴权，非白名单 Origin 和非回环 Host 一律 403 | 默认 `localhost:4173` / `127.0.0.1:4173` |
 
-进程生命周期：sidecar stdout EOF（进程死亡）后 reader 线程会把条目移出注册表并 `wait` 回收，再向前端发 `sidecar://{id}/exit`；`sidecar_close` 仍是显式 kill；应用退出时 `RunEvent::Exit` 会 kill + wait 所有存活的 sidecar，不会遗留孤儿 python 进程。
+桌面宿主管理一个 stdio 后端。WebView 重载时，`sidecar_spawn` 返回存活进程的原 ID，继续使用同一个 stdout 读取线程。更改启动参数后需重启宿主。进程退出后可重新启动，旧进程的 EOF 只回收对应 ID。显式关闭或宿主退出时结束并回收子进程。
 
 打包产物**不是自包含的**：`tauri build` 不会把 Python 或仓库代码打进包里，目标机器上仍需可用的 Python 环境、`VITE_TSAGENT_SIDECAR_CWD` 指向的源码目录和依赖。
 

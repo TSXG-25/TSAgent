@@ -3,6 +3,29 @@
 面向复杂工程任务的长期运行 Agent Runtime。项目当前重点是：在模型能力不稳定、进程
 重启、取消和多客户端接入时，仍然保持可验证的执行事实。
 
+## 在 Mac 上启动桌面工作台
+
+从 GitHub 默认分支拉取源码。准备好 Git、Xcode 命令行工具、Python 3.12、Node.js 22.12 或更高版本、Rust 和 Cargo。下列步骤使用 Apple Silicon Mac、本地 Ollama 和项目内的 Python 虚拟环境。
+
+```bash
+git clone https://github.com/TSXG-25/TSAgent.git
+cd TSAgent
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-desktop.txt
+python -m playwright install chromium
+cd apps/desktop
+npm ci
+cp -n .env.example .env
+TSAGENT_LLM_PROVIDER=ollama npm run tauri:dev
+```
+
+首次运行前请启动 Ollama 并准备 `qwen3:8b`，也可用 `OLLAMA_MODEL` 指定已安装的模型。桌面端读取 `apps/desktop/.env`，缺少模式配置时默认进入演示。已有用户请沿用自己的租户和用户 ID。不要把密钥写入 `VITE_*` 变量。
+
+日常数据默认保存在本机 `~/.tsagent/runtime.db`。拉取代码不会传输个人数据库、项目文件或登录状态。切换到新机器时请单独规划数据迁移。同一机器更新前先退出旧客户端，备份数据库及工作目录。
+
+Mars 内嵌 IDE 需要 `code-server`，派发代码事项需要已登录的 `codex`，Neptune 视频渲染需要 `ffmpeg`。详见[功能清单](docs/features.md)、[桌面配置](apps/desktop/README.md)和[本机验证范围](docs/quality/deployment-audit-2026-12-13.md)。
+
 ## 当前状态
 
 ```text
@@ -94,17 +117,14 @@ tools/              受 Workspace/RunContext 约束的工具实现
 `input/` 和 `output/` 是本地 Runtime workspace，不是源码或测试 fixture，默认不会被 Git
 跟踪。测试所需文件应放在对应 Dataset 或 `tests/fixtures/` 中。
 
-## 快速开始
+## 命令行与离线测试
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-lock.txt
-.venv/bin/python -m pytest -q \
-  --ignore=tests/test_tools_execution.py \
-  --ignore=tests/test_checkpoint_real_guard.py \
-  --ignore=tests/test_checkpoint_real_errors.py \
-  --ignore=tests/test_checkpoint_real_serialization.py \
-  --ignore=tests/test_checkpoint_no_live_objects.py
+OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= \
+  TSAGENT_LLM_PROVIDER=ollama OLLAMA_BASE_URL=http://127.0.0.1:1/v1 \
+  .venv/bin/python -m pytest -q tests --ignore=tests/test_tools_execution.py -m "not host_integration"
 ```
 
 该命令运行离线回归；被排除的工具执行/真实 Provider 测试可能访问公网、使用本机执行环境

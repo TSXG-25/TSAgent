@@ -1,14 +1,27 @@
 # TSAgent Studio
 
-TSAgent Studio 是 TSAgent v2.3D-4c 的 Contract-driven Desktop Console。Desktop-4a
-通过显式的 `mock | local` composition root 选择数据源；页面始终只依赖
-`AgentServiceClient` 公开 DTO，不直接依赖 Python Runtime 内部对象。
+TSAgent Studio 通过 `AgentServiceClient` 连接本地 Python 后端或使用内存演示数据。
+首次安装请先按[项目首页](../../README.md)准备 Python 依赖和 Chromium。
+
+## 本机桌面
+
+在仓库根目录执行下列命令。首次启动时复制的配置指定本地模式。已有配置会保留。
+
+```bash
+source .venv/bin/activate
+cd apps/desktop
+npm ci
+cp -n .env.example .env
+TSAGENT_LLM_PROVIDER=ollama npm run tauri:dev
+```
+
+开发宿主用 stdio 管理一个 Python 后端，重载界面复用同一进程。修改 Python 源码或启动配置后需要重启宿主。使用桌面端时无需另外启动 HTTP 服务。
 
 ## Local development
 
 ```bash
-npm install
-npm run dev
+npm ci
+VITE_AGENT_SERVICE_MODE=mock npm run dev
 ```
 
 默认使用 Mock client。切换到本地 sidecar 时必须显式配置：
@@ -38,8 +51,9 @@ npm run build
 
 - Omni（Sun）会话工作台：tenant 级会话侧栏（搜索 / 工作台过滤 / 工作区归档与拖拽）、
   整会话 Run 线程、审批卡片、Artifact 列表与 `readArtifact` 预览；
-- 星球工作台：Mercury（检索）、Venus（文稿）、Earth（评估）、Mars（IDE / code-server）、
-  Jupiter（运行检索）、Saturn（调度）、Uranus（图编辑）、Neptune（溯源）、Pluto（动机）；
+- Omni 事项收集、确认范围、派发、独立核验与采用版本；
+- 星球工作台：Mercury（浏览与调研）、Venus（文稿）、Earth（人格）、Mars（IDE / code-server）、
+  Jupiter（记忆与星图）、Saturn（调度）、Uranus（图编辑）、Neptune（媒体）、Pluto（母题）；
 - 全局 Composer：跨工作台的 `@planet` 委派、草稿按 tenant/session/target 持久化、
   附件记录与会话归属；
 - Run 列表与 Run Inspector；Conversation / Workflow / Stage / Task 状态；

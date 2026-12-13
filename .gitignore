@@ -12,6 +12,8 @@ data/
 patches/
 
 .env
+.env.local
+.env.*.local
 .DS_Store
 evaluation/history/
 

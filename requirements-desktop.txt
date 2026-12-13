@@ -1,0 +1,5 @@
+# Desktop additions to the Python 3.12 / macOS arm64 runtime lock.
+-r requirements-lock.txt
+playwright==1.64.1
+greenlet==3.5.6
+pyee==14.0.0

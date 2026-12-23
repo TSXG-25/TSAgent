@@ -1,6 +1,7 @@
 """Read-only design research. Only the explicit public topic goes to search providers."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 import hashlib
@@ -573,10 +574,13 @@ async def _search_round(
     queries: list[TopicQuery],
     round_index: int,
     attempts: list[dict[str, Any]],
+    *,
+    source_timeout_s: float = 12.0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run one search round across GitHub, optional free Tavily, and DuckDuckGo.
+    """Run one search round concurrently across GitHub, optional free Tavily, and DuckDuckGo (B4).
 
-    Returns (github_repos, full_web_docs, snippet_only_leads).
+    Independent sources/queries execute in parallel with bounded per-source timeouts so a
+    stalled site never blocks the remaining sources from delivering results.
     """
     repos: dict[str, dict[str, Any]] = {}
     web_docs: dict[str, dict[str, Any]] = {}
@@ -587,22 +591,28 @@ async def _search_round(
     tavily_slots = 0
     if tavily_key:
         try:
-            tavily_slots = min(len(queries), await _tavily_free_remaining(client, tavily_key))
-        except (httpx.HTTPError, ValueError):
+            tavily_slots = min(
+                len(queries),
+                await asyncio.wait_for(_tavily_free_remaining(client, tavily_key), timeout=source_timeout_s),
+            )
+        except (httpx.HTTPError, ValueError, TimeoutError, asyncio.TimeoutError):
             tavily_slots = 0
 
     ddg = DuckDuckGoSearchProvider()
     ddg_ok = ddg.available()
 
-    for q in queries:
-        # 1) GitHub repository search (primary open-source & SKILL.md discovery)
+    async def _run_github(q: TopicQuery) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         gh_hits = 0
         gh_error = ""
+        found: list[dict[str, Any]] = []
         try:
-            reply = await client.get(
-                f"{_GH_API}/search/repositories",
-                params={"q": f"{q.terms} archived:false", "per_page": 5},
-                headers=_gh_headers(),
+            reply = await asyncio.wait_for(
+                client.get(
+                    f"{_GH_API}/search/repositories",
+                    params={"q": f"{q.terms} archived:false", "per_page": 5},
+                    headers=_gh_headers(),
+                ),
+                timeout=source_timeout_s,
             )
             items = reply.raise_for_status().json().get("items") or []
             gh_hits = len(items)
@@ -611,7 +621,7 @@ async def _search_round(
                 if not full_name:
                     continue
                 lic = item.get("license") or {}
-                repos.setdefault(full_name, {
+                found.append({
                     "repo": full_name,
                     "branch": str(item.get("default_branch") or "main"),
                     "kind": q.kind,
@@ -620,9 +630,9 @@ async def _search_round(
                     "pushed_at": str(item.get("pushed_at") or ""),
                     "html_url": str(item.get("html_url") or f"https://github.com/{full_name}"),
                 })
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, ValueError, TimeoutError, asyncio.TimeoutError) as exc:
             gh_error = network_error(exc)
-        attempts.append({
+        attempt = {
             "round": round_index,
             "source": "github",
             "kind": q.kind,
@@ -630,15 +640,17 @@ async def _search_round(
             "strategy": q.strategy,
             "hits": gh_hits,
             **({"error": gh_error} if gh_error else {}),
-        })
+        }
+        return attempt, found
 
-        # 2) Optional free Tavily search (only raw_content becomes full doc; snippets stay leads)
-        if tavily_slots > 0 and tavily_key:
-            tavily_slots -= 1
-            tv_hits = 0
-            tv_error = ""
-            try:
-                reply = await client.post(
+    async def _run_tavily(q: TopicQuery) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+        tv_hits = 0
+        tv_error = ""
+        found_docs: list[dict[str, Any]] = []
+        found_leads: list[dict[str, Any]] = []
+        try:
+            reply = await asyncio.wait_for(
+                client.post(
                     "https://api.tavily.com/search",
                     headers={"Authorization": f"Bearer {tavily_key}"},
                     json={
@@ -648,70 +660,103 @@ async def _search_round(
                         "auto_parameters": False,
                         "include_raw_content": "markdown",
                     },
-                )
-                rows = reply.raise_for_status().json().get("results") or []
-                tv_hits = len(rows)
-                for row in rows:
-                    url = str(row.get("url") or "")
-                    if not url.startswith("https://"):
-                        continue
-                    raw_body = str(row.get("raw_content") or "").strip()
-                    if raw_body:
-                        web_docs.setdefault(url, {
-                            "kind": "web",
-                            "url": url,
-                            "title": str(row.get("title") or url)[:150],
-                            "body": raw_body[:16000],
-                            "version": str(row.get("published_date") or accessed_at[:10]),
-                            "accessed_at": accessed_at,
-                        })
-                    else:
-                        leads.append({
-                            "source": "tavily_snippet",
-                            "url": url,
-                            "title": str(row.get("title") or "")[:120],
-                            "snippet": str(row.get("content") or "")[:200],
-                        })
-            except (httpx.HTTPError, ValueError) as exc:
-                tv_error = network_error(exc)
-            attempts.append({
-                "round": round_index,
-                "source": "tavily",
-                "kind": q.kind,
-                "terms": q.terms,
-                "strategy": q.strategy,
-                "hits": tv_hits,
-                **({"error": tv_error} if tv_error else {}),
-            })
-
-        # 3) DuckDuckGo fallback when available (snippets stay leads unless raw text is fetched)
-        if ddg_ok:
-            ddg_hits = 0
-            ddg_error = ""
-            try:
-                res = await ddg.search(q.terms, max_results=4)
-                ddg_hits = len(res.sources)
-                for row in res.sources:
-                    url = str(row.get("url") or "")
-                    if urlsplit(url).scheme not in ("http", "https"):
-                        continue
-                    leads.append({
-                        "source": "duckduckgo_snippet",
+                ),
+                timeout=source_timeout_s,
+            )
+            rows = reply.raise_for_status().json().get("results") or []
+            tv_hits = len(rows)
+            for row in rows:
+                url = str(row.get("url") or "")
+                if not url.startswith("https://"):
+                    continue
+                raw_body = str(row.get("raw_content") or "").strip()
+                if raw_body:
+                    found_docs.append({
+                        "kind": "web",
+                        "url": url,
+                        "title": str(row.get("title") or url)[:150],
+                        "body": raw_body[:16000],
+                        "version": str(row.get("published_date") or accessed_at[:10]),
+                        "accessed_at": accessed_at,
+                    })
+                else:
+                    found_leads.append({
+                        "source": "tavily_snippet",
                         "url": url,
                         "title": str(row.get("title") or "")[:120],
-                        "snippet": str(row.get("snippet") or "")[:200],
+                        "snippet": str(row.get("content") or "")[:200],
                     })
-            except (RuntimeError, TimeoutError) as exc:
-                ddg_error = network_error(exc)
-            attempts.append({
-                "round": round_index,
-                "source": "duckduckgo",
-                "kind": q.kind,
-                "terms": q.terms,
-                "strategy": q.strategy,
-                "hits": ddg_hits,
-                **({"error": ddg_error} if ddg_error else {}),
-            })
+        except (httpx.HTTPError, ValueError, TimeoutError, asyncio.TimeoutError) as exc:
+            tv_error = network_error(exc)
+        attempt = {
+            "round": round_index,
+            "source": "tavily",
+            "kind": q.kind,
+            "terms": q.terms,
+            "strategy": q.strategy,
+            "hits": tv_hits,
+            **({"error": tv_error} if tv_error else {}),
+        }
+        return attempt, found_docs, found_leads
+
+    async def _run_ddg(q: TopicQuery) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        ddg_hits = 0
+        ddg_error = ""
+        found_leads: list[dict[str, Any]] = []
+        try:
+            res = await asyncio.wait_for(ddg.search(q.terms, max_results=4), timeout=source_timeout_s)
+            ddg_hits = len(res.sources)
+            for row in res.sources:
+                url = str(row.get("url") or "")
+                if urlsplit(url).scheme not in ("http", "https"):
+                    continue
+                found_leads.append({
+                    "source": "duckduckgo_snippet",
+                    "url": url,
+                    "title": str(row.get("title") or "")[:120],
+                    "snippet": str(row.get("snippet") or "")[:200],
+                })
+        except (RuntimeError, TimeoutError, asyncio.TimeoutError) as exc:
+            ddg_error = network_error(exc)
+        attempt = {
+            "round": round_index,
+            "source": "duckduckgo",
+            "kind": q.kind,
+            "terms": q.terms,
+            "strategy": q.strategy,
+            "hits": ddg_hits,
+            **({"error": ddg_error} if ddg_error else {}),
+        }
+        return attempt, found_leads
+
+    # B4: Launch all independent (query, source) tasks concurrently
+    tasks: list[tuple[str, Any]] = []
+    for idx, q in enumerate(queries):
+        tasks.append(("github", _run_github(q)))
+        if idx < tavily_slots and tavily_key:
+            tasks.append(("tavily", _run_tavily(q)))
+        if ddg_ok:
+            tasks.append(("ddg", _run_ddg(q)))
+
+    results = await asyncio.gather(*(coro for _, coro in tasks), return_exceptions=True)
+    for (kind, _), outcome in zip(tasks, results):
+        if isinstance(outcome, BaseException):
+            continue
+        if kind == "github":
+            att, found_repos = outcome
+            attempts.append(att)
+            for repo in found_repos:
+                repos.setdefault(repo["repo"], repo)
+        elif kind == "tavily":
+            att, found_docs, found_leads = outcome
+            attempts.append(att)
+            for doc in found_docs:
+                web_docs.setdefault(doc["url"], doc)
+            leads.extend(found_leads)
+        else:
+            att, found_leads = outcome
+            attempts.append(att)
+            leads.extend(found_leads)
 
     return list(repos.values()), list(web_docs.values()), leads
 
@@ -912,8 +957,17 @@ async def collect_topic_evidence(
         raw_skills: list[dict[str, Any]] = []
 
         selected_repos = list(all_repos.values())[:max_repos]
-        for repo in selected_repos:
-            p_docs, s_docs = await _fetch_repo_documents(client, repo, notes, exclude_urls=excluded)
+        repo_results = await asyncio.gather(
+            *(
+                _fetch_repo_documents(client, repo, notes, exclude_urls=excluded)
+                for repo in selected_repos
+            ),
+            return_exceptions=True,
+        )
+        for repo_out in repo_results:
+            if isinstance(repo_out, BaseException):
+                continue
+            p_docs, s_docs = repo_out
             fetched_docs.extend(p_docs)
             raw_skills.extend(s_docs)
 
@@ -1876,3 +1930,116 @@ def render_collaborative_report(draft: CollaborativeResearchDraft) -> str:
             lines.append(f"- {lead.get('title') or lead.get('url')} — {lead.get('url')}")
 
     return redact_sensitive_text("\n".join(lines))
+
+
+# ── Stage 2 · Batch 1 (D4): Evidence conflict comparison & reconciliation ──
+
+
+class EvidenceClaim(BaseModel):
+    """Structured claim tied to scope, effective date, and version (D4)."""
+
+    claim_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    value: str = Field(min_length=1)
+    scope: str = "default"
+    version: str = ""
+    effective_date: str = ""
+    url: str = ""
+    quote: str = ""
+
+
+class ConflictResolution(BaseModel):
+    """Outcome of reconciling differing claims on the same subject (D4)."""
+
+    subject: str
+    scope: str
+    status: Literal["resolved_by_recency", "scope_partitioned", "unresolved"]
+    winner_id: str = ""
+    superseded_ids: list[str] = Field(default_factory=list)
+    conflicting_ids: list[str] = Field(default_factory=list)
+    reason: str
+
+
+def _version_rank(version: str) -> tuple[int, ...]:
+    nums = [int(n) for n in re.findall(r"\d+", version)]
+    return tuple(nums) if nums else ()
+
+
+def _recency_key(claim: EvidenceClaim) -> tuple[str, tuple[int, ...]]:
+    return (claim.effective_date.strip(), _version_rank(claim.version))
+
+
+def reconcile_evidence_conflicts(
+    claims: list[EvidenceClaim],
+) -> tuple[list[EvidenceClaim], list[ConflictResolution]]:
+    """D4: Compare scope, effective date, and version before surfacing a conflict.
+
+    - Different scopes stay side by side (`scope_partitioned`) without mixing.
+    - Same scope with differing values compares `(effective_date, version)`: strictly
+      newer claims supersede older ones (`resolved_by_recency`) so stale pricing or
+      outdated specs are excluded from the active claim set.
+    - Same scope with equal/missing date & version stays `unresolved` so D6 can
+      escalate only genuine ambiguity.
+    """
+    by_subject: dict[str, dict[str, list[EvidenceClaim]]] = {}
+    for claim in claims:
+        subj = claim.subject.strip().casefold()
+        sc = claim.scope.strip().casefold() or "default"
+        by_subject.setdefault(subj, {}).setdefault(sc, []).append(claim)
+
+    active: list[EvidenceClaim] = []
+    resolutions: list[ConflictResolution] = []
+
+    for subj, scopes in by_subject.items():
+        if len(scopes) > 1:
+            distinct_vals = {c.value.strip() for group in scopes.values() for c in group}
+            if len(distinct_vals) > 1:
+                resolutions.append(ConflictResolution(
+                    subject=next(iter(next(iter(scopes.values())))).subject,
+                    scope=",".join(sorted(scopes)),
+                    status="scope_partitioned",
+                    conflicting_ids=[c.claim_id for group in scopes.values() for c in group],
+                    reason="适用范围不同，按各自适用范围并列保留，不互相覆盖",
+                ))
+        for sc, group in scopes.items():
+            distinct_values = {c.value.strip() for c in group}
+            if len(distinct_values) <= 1:
+                # Agreeing claims — keep the newest representative
+                best = max(group, key=_recency_key)
+                active.append(best)
+                continue
+            ranked = sorted(group, key=_recency_key, reverse=True)
+            top = ranked[0]
+            top_key = _recency_key(top)
+            # Check whether `top` is strictly newer than every claim with a different value
+            has_comparable_meta = bool(top_key[0] or top_key[1])
+            tied_conflict = [
+                c for c in ranked[1:]
+                if c.value.strip() != top.value.strip() and _recency_key(c) == top_key
+            ]
+            if has_comparable_meta and not tied_conflict:
+                superseded = [c.claim_id for c in ranked[1:] if c.value.strip() != top.value.strip()]
+                active.append(top)
+                resolutions.append(ConflictResolution(
+                    subject=top.subject,
+                    scope=top.scope,
+                    status="resolved_by_recency",
+                    winner_id=top.claim_id,
+                    superseded_ids=superseded,
+                    reason=(
+                        f"以较新版本/日期为准：{top.claim_id}"
+                        f"（date={top.effective_date or '-'}, version={top.version or '-'}），"
+                        f"已剔除旧版 {', '.join(superseded)}"
+                    ),
+                ))
+            else:
+                active.extend(ranked)
+                resolutions.append(ConflictResolution(
+                    subject=top.subject,
+                    scope=top.scope,
+                    status="unresolved",
+                    conflicting_ids=[c.claim_id for c in ranked],
+                    reason="同一适用范围且日期/版本无法分出先后，需协调者或用户裁决",
+                ))
+
+    return active, resolutions

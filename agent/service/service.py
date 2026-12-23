@@ -513,6 +513,72 @@ class AgentService:
                 raise self._runtime_error(error, run_id=run_id) from error
             return self._handle(reservation.head, request.request_id)
 
+    async def preempt_non_urgent_runs(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        request_id: str,
+        keep_run_ids: set[str] | None = None,
+    ) -> list[tuple[str, str]]:
+        """B7: Pause active non-urgent runs for this user so an urgent task can run first."""
+        from .contracts import PauseRunRequest
+
+        keep = keep_run_ids or set()
+        preempted: list[tuple[str, str]] = []
+        for other_run_id, managed in list(self._runs.items()):
+            if other_run_id in keep or managed.run_context is None:
+                continue
+            ctx = managed.run_context
+            if ctx.session.tenant_id != tenant_id or ctx.session.user_id != user_id:
+                continue
+            if getattr(ctx, "_urgent", False):
+                continue
+            head = self._store.get_run_head(tenant_id, other_run_id, session_id=ctx.session.session_id)
+            if head is None or head.run_status != "RUNNING":
+                continue
+            try:
+                await self.pause_run(
+                    PauseRunRequest(
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        session_id=ctx.session.session_id,
+                        run_id=other_run_id,
+                        request_id=f"{request_id}:preempt:{other_run_id}",
+                        requested_by=user_id,
+                    )
+                )
+                preempted.append((other_run_id, ctx.session.session_id))
+            except AgentServiceError:
+                continue
+        return preempted
+
+    async def resume_preempted_runs(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        request_id: str,
+        preempted: list[tuple[str, str]],
+    ) -> list[str]:
+        """B7: Resume runs that were suspended by an urgent task once it finishes."""
+        resumed: list[str] = []
+        for other_run_id, other_session_id in preempted:
+            head = self._store.get_run_head(tenant_id, other_run_id, session_id=other_session_id)
+            if head is None or head.run_status != "SUSPENDED":
+                continue
+            await self.resume_run(
+                ResumeRunRequest(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    session_id=other_session_id,
+                    run_id=other_run_id,
+                    request_id=f"{request_id}:resume:{other_run_id}",
+                )
+            )
+            resumed.append(other_run_id)
+        return resumed
+
     async def _run_start(
         self,
         request: StartRunRequest,
@@ -522,7 +588,16 @@ class AgentService:
     ) -> None:
         import asyncio
 
+        urgent = bool(request.metadata.get("urgent") is True)
+        preempted: list[tuple[str, str]] = []
         try:
+            if urgent:
+                preempted = await self.preempt_non_urgent_runs(
+                    tenant_id=request.tenant_id,
+                    user_id=request.user_id,
+                    request_id=request.request_id,
+                    keep_run_ids={run_id},
+                )
             if context is None:
                 context = await asyncio.to_thread(
                     self._contexts.create_run,
@@ -531,6 +606,8 @@ class AgentService:
                 )
             run: RunContext = context
             run.delegation = self
+            if urgent:
+                setattr(run, "_urgent", True)
             if "desktop" in request.metadata:
                 target = cast(Mapping[str, str], request.metadata["desktop"])
                 run.desktop_target = {k: target[k] for k in ("bundle_id", "app_name", "title")}
@@ -578,6 +655,13 @@ class AgentService:
 
                     await release_run_browsers(context)
                 self._contexts.release_run(context)
+            if preempted:
+                await self.resume_preempted_runs(
+                    tenant_id=request.tenant_id,
+                    user_id=request.user_id,
+                    request_id=request.request_id,
+                    preempted=preempted,
+                )
 
     def _persist_start_failure(
         self,

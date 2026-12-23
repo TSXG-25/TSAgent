@@ -1309,8 +1309,22 @@ export interface WorkItemAttempt {
   updatedAt: string;
 }
 
+export interface WorkItemDelivery {
+  runId: string;
+  sessionId: string;
+  status: string;
+  summary: string;
+  factsCount: number;
+  skillsCount: number;
+  gaps: string[];
+  costMicroCny: number;
+  nextStep: string;
+  reportText: string;
+}
+
 export interface WorkItemDetail {
   plan?: { runId: string; sessionId: string; status: RunStatus; text: string };
+  delivery?: WorkItemDelivery;
   item: WorkItemSummary;
   runs: WorkItemAttempt[];
   verifications: WorkItemVerification[];

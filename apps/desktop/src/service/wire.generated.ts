@@ -1478,6 +1478,19 @@ export interface WireWindowSummaryDict {
   doc_generation: number;
 }
 
+export interface WireWorkItemDeliverySummary {
+  run_id: string;
+  session_id: string;
+  status: string;
+  summary: string;
+  facts_count: number;
+  skills_count: number;
+  gaps: string[];
+  cost_micro_cny: number;
+  next_step: string;
+  report_text: string;
+}
+
 export interface WireWorkItemDetail {
   item: WireWorkItemSummary;
   runs: WireWorkItemRunSummary[];
@@ -1486,6 +1499,7 @@ export interface WireWorkItemDetail {
   plan_session_id: string;
   plan_status: string;
   plan_text: string;
+  delivery: WireWorkItemDeliverySummary | null;
 }
 
 export interface WireWorkItemLookupRequest {

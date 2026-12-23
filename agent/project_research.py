@@ -1229,6 +1229,8 @@ class CollaborativeResearchDraft(BaseModel):
     cost_micro_cny: int = 0
     notes: list[str] = Field(default_factory=list)
     calls: list[dict[str, Any]] = Field(default_factory=list)
+    completed_steps: list[str] = Field(default_factory=list)
+    resumed_from_checkpoint: bool = False
 
 
 def derive_work_status(
@@ -1471,6 +1473,10 @@ async def _review_research_round(
         from agent import project_cloud
         from agent.model_policy import DEEPSEEK_MODEL
 
+        # H4: content-addressed idempotency key so duplicate review packets reuse the paid receipt.
+        payload_digest = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
         raw, receipt = await project_cloud.ask(
             _FLASH_REVIEW_PROMPT,
             payload,
@@ -1478,6 +1484,7 @@ async def _review_research_round(
             model=DEEPSEEK_MODEL,
             schema=ReviewOutput.model_json_schema(),
             limit=3072,
+            idempotency_key=f"research-review:r{round_index}:{payload_digest}",
         )
         return ReviewOutput.model_validate_json(_strip_json_fences(raw)), receipt, "deepseek-flash-reviewer"
 
@@ -1491,6 +1498,31 @@ async def _review_research_round(
     return review, receipt, "qwen-reviewer"
 
 
+def _load_research_checkpoint(
+    path: Path | None,
+    topic: str,
+    goal_items: list[str],
+) -> dict[str, Any]:
+    if path is None or not path.is_file():
+        return {"topic": topic, "goal_items": goal_items, "steps": {}, "completed_steps": [], "next_step": "r1:research"}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"topic": topic, "goal_items": goal_items, "steps": {}, "completed_steps": [], "next_step": "r1:research"}
+    if data.get("topic") != topic or list(data.get("goal_items") or []) != goal_items:
+        return {"topic": topic, "goal_items": goal_items, "steps": {}, "completed_steps": [], "next_step": "r1:research"}
+    return data
+
+
+def _save_research_checkpoint(path: Path | None, data: dict[str, Any]) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
 async def collaborative_research(
     topic: str,
     *,
@@ -1499,8 +1531,9 @@ async def collaborative_research(
     max_rounds: int = 3,
     max_repos: int = 4,
     max_web_docs: int = 3,
+    checkpoint_path: Path | None = None,
 ) -> CollaborativeResearchDraft:
-    """Batch 4 (C5–C6, D1, D3, D5): Multi-round Qwen + Flash collaborative research.
+    """Batch 4/5 (C5–C6, D1, D3, D5, H3, H4): Multi-round Qwen + Flash collaborative research.
 
     - C5: Reviewer identifies gaps; next round's Qwen researcher only queries gaps
       and mechanically excludes ``read_urls`` from earlier rounds (no re-reading).
@@ -1511,6 +1544,8 @@ async def collaborative_research(
       recommendations and inferences.
     - D5: Assembles deliverables across goal slots, leaving uncovered slots explicitly
       marked ``missing``.
+    - H3: Persists each completed step (``r{k}:research``, ``r{k}:review``) to
+      ``checkpoint_path`` so restart/resume continues only from unfinished steps.
     """
     clean_topic = topic.strip()
     if not clean_topic:
@@ -1518,6 +1553,10 @@ async def collaborative_research(
 
     bounded_rounds = max(1, min(int(max_rounds), 3))
     clean_goals = [str(g).strip() for g in goal_items if str(g).strip()]
+    checkpoint = _load_research_checkpoint(checkpoint_path, clean_topic, clean_goals)
+    saved_steps: dict[str, Any] = dict(checkpoint.get("steps") or {})
+    completed_steps: list[str] = list(checkpoint.get("completed_steps") or [])
+    resumed_from_checkpoint = bool(completed_steps)
 
     read_urls: set[str] = set()
     seen_queries: list[dict[str, Any]] = []
@@ -1529,6 +1568,8 @@ async def collaborative_research(
     work_records: list[WorkRecord] = []
     all_calls: list[dict[str, Any]] = []
     all_notes: list[str] = []
+    if resumed_from_checkpoint:
+        all_notes.append(f"已从断点恢复，跳过已完成步骤：{', '.join(completed_steps)}")
     total_cost = 0
 
     accepted_facts: dict[int, EvidenceFact] = {}
@@ -1542,15 +1583,29 @@ async def collaborative_research(
 
     for round_index in range(1, bounded_rounds + 1):
         rounds_completed = round_index
-        packet = await collect_topic_evidence(
-            clean_topic,
-            max_retry_rounds=2 if round_index == 1 else 1,
-            max_repos=max_repos,
-            max_web_docs=max_web_docs,
-            exclude_urls=set(read_urls),
-            focus_gaps=focus_gaps or None,
-            previous_queries=seen_queries or None,
-        )
+        res_step = f"r{round_index}:research"
+        if res_step in saved_steps:
+            packet = ResearchPacket.model_validate(saved_steps[res_step])
+        else:
+            packet = await collect_topic_evidence(
+                clean_topic,
+                max_retry_rounds=2 if round_index == 1 else 1,
+                max_repos=max_repos,
+                max_web_docs=max_web_docs,
+                exclude_urls=set(read_urls),
+                focus_gaps=focus_gaps or None,
+                previous_queries=seen_queries or None,
+            )
+            saved_steps[res_step] = packet.model_dump(mode="json")
+            if res_step not in completed_steps:
+                completed_steps.append(res_step)
+            _save_research_checkpoint(checkpoint_path, {
+                "topic": clean_topic,
+                "goal_items": clean_goals,
+                "steps": saved_steps,
+                "completed_steps": completed_steps,
+                "next_step": f"r{round_index}:review",
+            })
         all_calls.extend(packet.calls)
         for note in packet.notes:
             if note not in all_notes:
@@ -1595,16 +1650,37 @@ async def collaborative_research(
             all_notes.append(f"第 {round_index} 轮未取得新增原文证据，已跳过重复审查以避免重复计费")
             break
 
-        review, receipt, reviewer_name = await _review_research_round(
-            clean_topic,
-            round_index=round_index,
-            is_final_round=(round_index == bounded_rounds),
-            facts=all_facts,
-            skills=list(all_skills.values()),
-            goal_items=clean_goals,
-            local_gaps=packet.gaps,
-            allow_flash=allow_flash,
-        )
+        rev_step = f"r{round_index}:review"
+        if rev_step in saved_steps:
+            saved_rev = saved_steps[rev_step]
+            review = ReviewOutput.model_validate(saved_rev["review"])
+            receipt = dict(saved_rev["receipt"])
+            reviewer_name = str(saved_rev["reviewer"])
+        else:
+            review, receipt, reviewer_name = await _review_research_round(
+                clean_topic,
+                round_index=round_index,
+                is_final_round=(round_index == bounded_rounds),
+                facts=all_facts,
+                skills=list(all_skills.values()),
+                goal_items=clean_goals,
+                local_gaps=packet.gaps,
+                allow_flash=allow_flash,
+            )
+            saved_steps[rev_step] = {
+                "review": review.model_dump(mode="json"),
+                "receipt": receipt,
+                "reviewer": reviewer_name,
+            }
+            if rev_step not in completed_steps:
+                completed_steps.append(rev_step)
+            _save_research_checkpoint(checkpoint_path, {
+                "topic": clean_topic,
+                "goal_items": clean_goals,
+                "steps": saved_steps,
+                "completed_steps": completed_steps,
+                "next_step": f"r{round_index + 1}:research" if round_index < bounded_rounds else "done",
+            })
         all_calls.append(receipt)
         round_cost = int(receipt.get("upper_micro_cny") or 0)
         total_cost += round_cost
@@ -1694,6 +1770,8 @@ async def collaborative_research(
         cost_micro_cny=total_cost,
         notes=all_notes,
         calls=all_calls,
+        completed_steps=completed_steps,
+        resumed_from_checkpoint=resumed_from_checkpoint,
     )
 
 

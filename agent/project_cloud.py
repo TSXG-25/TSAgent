@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 from time import monotonic
@@ -17,11 +18,24 @@ GATEWAY = "https://ogrouter.ai/v1"
 
 async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
               limit: int, image: bytes | None = None, api_key: str | None = None,
-              allocation: flash_budget.Allocation | None = None) -> tuple[str, dict]:
+              allocation: flash_budget.Allocation | None = None,
+              idempotency_key: str | None = None) -> tuple[str, dict]:
     from agent import llm
 
     if model not in PROJECT_MODELS:
         raise ValueError("Unknown project model")
+    req_digest = (
+        hashlib.sha256(f"{model}\0{idempotency_key}".encode("utf-8")).hexdigest()
+        if idempotency_key
+        else ""
+    )
+    if req_digest:
+        cached = flash_budget.lookup_receipt(req_digest, allocation=allocation)
+        if cached is not None:
+            cached_text, cached_receipt = cached
+            return cached_text, {**cached_receipt, "reused": True, "upper_micro_cny": 0}
+        if flash_budget.has_unsettled_request(req_digest, allocation=allocation):
+            raise ValueError("存在未结算的同请求预留，请先查账确认用量后再继续")
     gateway = model in flash_budget.USD_CAPS
     key = api_key if api_key is not None else (os.getenv("OGROUTER_API_KEY") if gateway else llm.DEEPSEEK_API_KEY)
     if not key:
@@ -60,7 +74,10 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
             output_bound = entry["max_completion_tokens"]
             if not output_bound:
                 raise ValueError("OGrouter did not publish a completion bound")
-        ticket = flash_budget.reserve(stage, output_bound, model=model, input_limit=inputs, allocation=allocation)
+        ticket = flash_budget.reserve(
+            stage, output_bound, model=model, input_limit=inputs,
+            allocation=allocation, request_digest=req_digest,
+        )
         started = monotonic()
         try:
             response = await client.post(url + "/chat/completions", headers=headers, json=body)
@@ -88,5 +105,8 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     receipt = local_qwen.record_response(result, stage, limit, started)
     if gateway and "X-OGRouter-Cost" in response.headers:
         receipt["cost_usd"] = response.headers["X-OGRouter-Cost"]
-    receipt.update(upper_micro_cny=cost, charge_id=ticket.ident, reserved_micro_cny=ticket.ceiling)
-    return result["choices"][0]["message"]["content"], receipt
+    receipt.update(upper_micro_cny=cost, charge_id=ticket.ident, reserved_micro_cny=ticket.ceiling, reused=False)
+    content_text = result["choices"][0]["message"]["content"]
+    if req_digest:
+        flash_budget.record_receipt(ticket, req_digest, content_text, receipt)
+    return content_text, receipt

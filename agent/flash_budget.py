@@ -1,10 +1,12 @@
 """Local project ledger. One integer micro-CNY balance across providers and processes."""
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
+import json
 from pathlib import Path
 import sqlite3
+from typing import Any
 from zoneinfo import ZoneInfo
 
 LIMIT = 100_000_000
@@ -43,9 +45,145 @@ def month_now() -> str:
     return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m")
 
 
+def _ledger_path(allocation: Allocation | None = None) -> Path:
+    return allocation.ledger if allocation else Path.home() / ".tsagent" / "flash-planning.sqlite"
+
+
+def _ensure_schema(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS charges(
+        id INTEGER PRIMARY KEY, month TEXT, stage TEXT, amount INTEGER, settled INTEGER)""")
+    cols = {row[1] for row in db.execute("PRAGMA table_info(charges)")}
+    if "model" not in cols:
+        db.execute("ALTER TABLE charges ADD COLUMN model TEXT NOT NULL DEFAULT 'deepseek-flash'")
+    if "reserved" not in cols:
+        db.execute("ALTER TABLE charges ADD COLUMN reserved INTEGER")
+    if "request_digest" not in cols:
+        db.execute("ALTER TABLE charges ADD COLUMN request_digest TEXT NOT NULL DEFAULT ''")
+    db.execute("""CREATE TABLE IF NOT EXISTS receipts(
+        request_digest TEXT PRIMARY KEY,
+        month TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        model TEXT NOT NULL,
+        response_text TEXT NOT NULL,
+        receipt_json TEXT NOT NULL,
+        charge_id INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
+
+
+def budget_snapshot(
+    *,
+    month: str | None = None,
+    allocation: Allocation | None = None,
+) -> dict[str, Any]:
+    """H1: Inspect current monthly spent, reserved, and remaining budget."""
+    target_month = month or (allocation.month if allocation else month_now())
+    limit = allocation.limit if allocation else LIMIT
+    path = _ledger_path(allocation)
+    if not path.exists():
+        return {
+            "month": target_month,
+            "limit_micro_cny": limit,
+            "spent_micro_cny": 0,
+            "reserved_micro_cny": 0,
+            "remaining_micro_cny": limit,
+            "unsettled_count": 0,
+        }
+    with closing(sqlite3.connect(path)) as db:
+        _ensure_schema(db)
+        spent, = db.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM charges WHERE month=? AND settled=1",
+            (target_month,),
+        ).fetchone()
+        reserved, unsettled = db.execute(
+            "SELECT COALESCE(SUM(amount),0), COUNT(*) FROM charges WHERE month=? AND settled=0",
+            (target_month,),
+        ).fetchone()
+    return {
+        "month": target_month,
+        "limit_micro_cny": limit,
+        "spent_micro_cny": int(spent),
+        "reserved_micro_cny": int(reserved),
+        "remaining_micro_cny": max(0, limit - int(spent) - int(reserved)),
+        "unsettled_count": int(unsettled),
+    }
+
+
+def lookup_receipt(
+    request_digest: str,
+    *,
+    allocation: Allocation | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """H4: Return a settled response + receipt if this exact request was already paid for."""
+    if not request_digest:
+        return None
+    path = _ledger_path(allocation)
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path)) as db:
+        _ensure_schema(db)
+        row = db.execute(
+            "SELECT response_text, receipt_json FROM receipts WHERE request_digest=?",
+            (request_digest,),
+        ).fetchone()
+    if row is None:
+        return None
+    return str(row[0]), dict(json.loads(str(row[1])))
+
+
+def has_unsettled_request(
+    request_digest: str,
+    *,
+    allocation: Allocation | None = None,
+) -> bool:
+    """H4: Detect an in-flight/crashed reservation whose provider usage is still unknown."""
+    if not request_digest:
+        return False
+    path = _ledger_path(allocation)
+    if not path.exists():
+        return False
+    with closing(sqlite3.connect(path)) as db:
+        _ensure_schema(db)
+        row = db.execute(
+            "SELECT 1 FROM charges WHERE request_digest=? AND settled=0 LIMIT 1",
+            (request_digest,),
+        ).fetchone()
+    return row is not None
+
+
+def record_receipt(
+    ticket: Ticket,
+    request_digest: str,
+    response_text: str,
+    receipt: dict[str, Any],
+) -> None:
+    """H4: Persist a settled receipt so duplicate deliveries never pay twice."""
+    if not request_digest:
+        return
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with closing(sqlite3.connect(ticket.path)) as db, db:
+        _ensure_schema(db)
+        db.execute(
+            """INSERT OR REPLACE INTO receipts
+               (request_digest, month, stage, model, response_text, receipt_json, charge_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                request_digest,
+                month_now(),
+                str(receipt.get("stage") or ""),
+                ticket.model,
+                response_text,
+                json.dumps(receipt, ensure_ascii=False),
+                ticket.ident,
+                now,
+            ),
+        )
+
+
 def reserve(stage: str, output_limit: int, *, model: str = "deepseek-flash",
-            input_limit: int = MAX_INPUT, allocation: Allocation | None = None) -> Ticket:
-    return _hold(stage, model, amount(model, input_limit, output_limit), allocation)
+            input_limit: int = MAX_INPUT, allocation: Allocation | None = None,
+            request_digest: str = "") -> Ticket:
+    return _hold(stage, model, amount(model, input_limit, output_limit), allocation, request_digest=request_digest)
 
 
 def allocate_mini(stage: str, ceiling: int) -> Ticket:
@@ -55,21 +193,15 @@ def allocate_mini(stage: str, ceiling: int) -> Ticket:
     return _hold(stage, "mini-allocation", ceiling, None)
 
 
-def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None) -> Ticket:
-    path = Path.home() / ".tsagent" / "flash-planning.sqlite"
+def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *, request_digest: str = "") -> Ticket:
+    path = _ledger_path(allocation)
     month = month_now()
-    if allocation:
-        if month != allocation.month:
-            raise ValueError("Mini allocation expired")
-        path = allocation.ledger
+    if allocation and month != allocation.month:
+        raise ValueError("Mini allocation expired")
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute("""CREATE TABLE IF NOT EXISTS charges(
-            id INTEGER PRIMARY KEY, month TEXT, stage TEXT, amount INTEGER, settled INTEGER)""")
-        if "model" not in {row[1] for row in db.execute("PRAGMA table_info(charges)")}:
-            db.execute("ALTER TABLE charges ADD COLUMN model TEXT NOT NULL DEFAULT 'deepseek-flash'")
-            db.execute("ALTER TABLE charges ADD COLUMN reserved INTEGER")
+        _ensure_schema(db)
         if model == "mini-allocation":
             existing = db.execute("SELECT id,amount FROM charges WHERE month=? AND stage=? AND model=?",
                                   (month, stage, model)).fetchone()
@@ -80,8 +212,10 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None) -
         spent, = db.execute("SELECT COALESCE(SUM(amount),0) FROM charges WHERE month=?", (month,)).fetchone()
         if spent + ceiling > (allocation.limit if allocation else LIMIT):
             raise ValueError("本月剩余额度不足以预留项目调用费用")
-        row = db.execute("INSERT INTO charges(month,stage,amount,settled,model,reserved) VALUES(?,?,?,0,?,?)",
-                         (month, stage, ceiling, model, ceiling))
+        row = db.execute(
+            "INSERT INTO charges(month,stage,amount,settled,model,reserved,request_digest) VALUES(?,?,?,0,?,?,?)",
+            (month, stage, ceiling, model, ceiling, request_digest),
+        )
         assert row.lastrowid is not None
         return Ticket(path, row.lastrowid, ceiling, model)
 

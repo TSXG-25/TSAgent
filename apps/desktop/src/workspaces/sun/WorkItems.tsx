@@ -242,6 +242,23 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
           <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{plan.text}</pre>
         </details>}
       </div>}
+      {data.delivery && <section className="wi-fields" aria-label={t("wi.deliveryCard")}>
+        <div className="wi-actions">
+          <strong>{t("wi.deliveryCard")}</strong>
+          <span>{data.delivery.status}</span>
+          <button type="button" className="btn compact" onClick={() => ctx.openRun(data.delivery!.runId, data.delivery!.sessionId)}>
+            {t("wi.deliveryOpen")}
+          </button>
+        </div>
+        <dl className="wi-facts">
+          <dt>{t("wi.deliveryChecks")}</dt><dd>{data.delivery.summary}</dd>
+          <dt>{t("wi.deliveryGaps")}</dt><dd>{data.delivery.gaps.length ? data.delivery.gaps.join("；") : t("wi.deliveryNoGaps")}</dd>
+          <dt>{t("wi.deliveryCost")}</dt><dd>{`¥${(data.delivery.costMicroCny / 1e6).toFixed(4)}`}</dd>
+        </dl>
+        {data.delivery.reportText && <details><summary>{t("wi.deliveryReport")}</summary>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{data.delivery.reportText}</pre>
+        </details>}
+      </section>}
       {editing ? <ScopeForm planText={plan?.text} ctx={ctx} item={item} workspaces={workspaces} busy={busy} perform={perform} close={() => setEditing(false)} /> : <>
         {item.goal && <section className="wi-fields" aria-label={t("wi.goalCard")}>
           <strong>{t(item.verificationCommand ? "wi.handoff" : "wi.goalCard")}</strong>

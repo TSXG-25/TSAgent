@@ -884,6 +884,18 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
         runId: raw.plan_run_id, sessionId: raw.plan_session_id,
         status: mapStatus(raw.plan_status), text: raw.plan_text,
       } : undefined,
+      delivery: raw.delivery ? {
+        runId: raw.delivery.run_id,
+        sessionId: raw.delivery.session_id,
+        status: raw.delivery.status,
+        summary: raw.delivery.summary,
+        factsCount: raw.delivery.facts_count,
+        skillsCount: raw.delivery.skills_count,
+        gaps: [...raw.delivery.gaps],
+        costMicroCny: raw.delivery.cost_micro_cny,
+        nextStep: raw.delivery.next_step,
+        reportText: raw.delivery.report_text,
+      } : undefined,
       runs: raw.runs.map((r) => {
         const p = r.progress;
         return { runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,

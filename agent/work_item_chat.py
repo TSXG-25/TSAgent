@@ -36,6 +36,8 @@ class WorkItemChat:
         max_collab_rounds: int = 3,
     ) -> str:
         from datetime import datetime, timezone
+        import hashlib
+        from pathlib import Path
         from agent.interruption import await_interruptibly
         from agent.project_research import (
             collaborative_research,
@@ -45,6 +47,12 @@ class WorkItemChat:
         )
 
         item = self.store.get_work_item(self.tenant, self.user, task_id)
+        topic_hash = hashlib.sha256(public_topic.strip().encode("utf-8")).hexdigest()[:12]
+        checkpoint_path = (
+            Path(self.store.path).resolve().parent
+            / "research-checkpoints"
+            / f"{item.task_id}-{topic_hash}.json"
+        )
         if collaborative or allow_flash or goal_items:
             draft = await await_interruptibly(
                 collaborative_research(
@@ -52,13 +60,14 @@ class WorkItemChat:
                     goal_items=list(goal_items),
                     allow_flash=allow_flash,
                     max_rounds=max_collab_rounds,
+                    checkpoint_path=checkpoint_path,
                 ),
                 view=ctx.cancellation_view,
             )
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
                 event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
-                payload=dict(draft.model_dump(mode="json"), task_id=item.task_id),
+                payload=dict(draft.model_dump(mode="json"), task_id=item.task_id, checkpoint_path=str(checkpoint_path)),
             )
             return render_collaborative_report(draft)
 

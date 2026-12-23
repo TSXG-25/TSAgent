@@ -32,6 +32,7 @@ from .contracts import (
     TaskLookupRequest,
     TaskSnapshot,
     UpdateWorkItemRequest,
+    WorkItemDeliverySummary,
     WorkItemDetail,
     WorkItemLookupRequest, StartWorkItemRequest,
     WorkItemRunSummary,
@@ -866,11 +867,41 @@ class AgentService:
                     state["detail"] += f" · {branch} · {candidate}"
         plan_id = self._store.work_item_plan(request.tenant_id, request.user_id, request.task_id)
         plan = self._store.read_run_snapshot(request.tenant_id, plan_id) if plan_id else None
+        delivery: WorkItemDeliverySummary | None = None
+        research_row = self._store.latest_work_item_research(request.tenant_id, item.task_id)
+        if research_row is not None:
+            payload = research_row["payload"]
+            res_run_id = research_row["run_id"]
+            res_session_id = research_row["session_id"]
+            res_snap = self._store.read_run_snapshot(request.tenant_id, res_run_id)
+            accepted = payload.get("accepted_facts")
+            facts_count = len(accepted) if isinstance(accepted, dict) else len(payload.get("facts") or ())
+            skills_count = len(payload.get("skills") or ())
+            gaps = tuple(str(g) for g in (payload.get("gaps") or ()) if str(g).strip())
+            status = str(payload.get("status") or ("partial" if gaps else "completed"))
+            cost = int(payload.get("cost_micro_cny") or 0)
+            records = payload.get("work_records") or ()
+            next_step = str(records[-1].get("next_step") or "") if records else ""
+            topic = str(payload.get("topic") or item.goal or item.original_text)[:80]
+            summary = f"公开调研「{topic}」：已核验 {facts_count} 条原文事实、{skills_count} 份技能"
+            delivery = WorkItemDeliverySummary(
+                run_id=res_run_id,
+                session_id=res_session_id,
+                status=status,
+                summary=summary,
+                facts_count=facts_count,
+                skills_count=skills_count,
+                gaps=gaps,
+                cost_micro_cny=cost,
+                next_step=next_step,
+                report_text=(res_snap.output.text if res_snap and res_snap.output else ""),
+            )
         return WorkItemDetail(
             plan_run_id=plan_id,
             plan_session_id=plan.head.session_id if plan else "",
             plan_status=plan.head.run_status if plan else "",
             plan_text=plan.output.text if plan and plan.head.run_status == "COMPLETED" and plan.output else "",
+            delivery=delivery,
             item=WorkItemSummary(**asdict(item)),
             runs=tuple(
                 WorkItemRunSummary(head.run_id, head.session_id, RunStatus(head.run_status), head.updated_at, progress.get(head.run_id))

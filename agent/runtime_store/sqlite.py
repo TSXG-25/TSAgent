@@ -2074,6 +2074,27 @@ class SqliteRuntimeStore:
             ).fetchone()
             return row["run_id"] if row else ""
 
+    def latest_work_item_research(self, tenant_id: str, task_id: str) -> dict[str, Any] | None:
+        """Return the latest durable project.research event metadata for a work item."""
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """SELECT run_id, session_id, payload_json
+                   FROM run_events
+                   WHERE tenant_id = ? AND event_type = 'project.research'
+                     AND json_extract(payload_json, '$.task_id') = ?
+                   ORDER BY created_at DESC, sequence_number DESC
+                   LIMIT 1""",
+                (tenant_id, task_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "run_id": str(row["run_id"]),
+                "session_id": str(row["session_id"]),
+                "payload": json.loads(str(row["payload_json"])),
+            }
+
     def request_work_item_scope(self, tenant_id: str, user_id: str, task_id: str) -> WorkItemRecord:
         with self._write_transaction() as connection:
             connection.execute(

@@ -595,7 +595,7 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
 
     flash_calls: list[dict] = []
 
-    async def fake_flash(system, data, *, stage, model, schema, limit):
+    async def fake_flash(system, data, *, stage, model, schema, limit, idempotency_key=None):
         flash_calls.append(data)
         assert model == "deepseek-flash"
         if data["round"] == 1:
@@ -767,7 +767,7 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
         cost_micro_cny=900,
     )
 
-    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3):
+    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None):
         assert topic == "个人知识库架构对比" and allow_flash is True and list(goal_items) == ["存储格式", "多端同步冲突"]
         return fake_draft
 
@@ -803,7 +803,167 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
             payload = json.loads(res_events[0].payload_json)
             assert payload["cost_micro_cny"] == 900
             assert payload["missing_goals"] == ["G2: 多端同步冲突"]
+            # G1: get_work_item projects the delivery card directly from durable facts
+            from agent.service.contracts import WorkItemLookupRequest
+
+            detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "lk-1", item.task_id))
+            assert detail.delivery is not None
+            assert detail.delivery.run_id == handle.run_id
+            assert detail.delivery.status == "partial"
+            assert detail.delivery.facts_count == 2
+            assert detail.delivery.cost_micro_cny == 900
+            assert detail.delivery.gaps == ("目标缺失：G2: 多端同步冲突",)
+            assert "文档写了" in detail.delivery.report_text
         finally:
             await service.close()
 
     asyncio.run(scenario())
+
+
+def test_h1_monthly_budget_blocks_when_spent_plus_reserved_exceeds_100(tmp_path):
+    """H1: 91 CNY spent + 6 CNY reserved -> requesting 4 CNY fails before any network call."""
+    from agent import flash_budget
+
+    ledger = tmp_path / "budget.sqlite"
+    alloc = flash_budget.Allocation(month=flash_budget.month_now(), limit=100_000_000, ledger=ledger)
+
+    # Spend 91 CNY (settled=1)
+    t1 = flash_budget._hold("spent-91", "deepseek-flash", 91_000_000, alloc)
+    import sqlite3
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE charges SET settled=1 WHERE id=?", (t1.ident,))
+        db.commit()
+
+    # Reserve 6 CNY (settled=0, in-flight)
+    flash_budget._hold("reserved-6", "deepseek-flash", 6_000_000, alloc)
+
+    snap = flash_budget.budget_snapshot(allocation=alloc)
+    assert snap["spent_micro_cny"] == 91_000_000
+    assert snap["reserved_micro_cny"] == 6_000_000
+    assert snap["remaining_micro_cny"] == 3_000_000
+    assert snap["unsettled_count"] == 1
+
+    # Requesting 4 CNY must be refused (91 + 6 + 4 = 101 > 100)
+    with pytest.raises(ValueError, match="额度不足"):
+        flash_budget._hold("need-4", "deepseek-flash", 4_000_000, alloc)
+
+
+def test_h4_duplicate_review_reuses_paid_receipt_and_blocks_unsettled(monkeypatch, tmp_path):
+    """H4: identical review packet pays once; unsettled reservation blocks double-billing."""
+    from agent import flash_budget, project_cloud
+
+    ledger = tmp_path / "h4.sqlite"
+    alloc = flash_budget.Allocation(month=flash_budget.month_now(), limit=100_000_000, ledger=ledger)
+    http_calls = {"n": 0}
+
+    async def fake_post(self, url, *, headers, json):
+        http_calls["n"] += 1
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "model": "deepseek-flash",
+                "usage": {"prompt_tokens": 500, "completion_tokens": 200},
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"accepted_ids":[1]}'}}],
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    # First delivery calls HTTP and charges once
+    raw1, rec1 = asyncio.run(project_cloud.ask(
+        "review", {"packet": "p1"}, stage="review-r1", model="deepseek-flash",
+        schema={"type": "object"}, limit=512, api_key="fake-key",
+        allocation=alloc, idempotency_key="same-review-packet-1",
+    ))
+    assert http_calls["n"] == 1 and rec1["reused"] is False and rec1["upper_micro_cny"] > 0
+
+    # Duplicate delivery hits receipt cache: ZERO HTTP calls, ZERO extra charge
+    raw2, rec2 = asyncio.run(project_cloud.ask(
+        "review", {"packet": "p1"}, stage="review-r1", model="deepseek-flash",
+        schema={"type": "object"}, limit=512, api_key="fake-key",
+        allocation=alloc, idempotency_key="same-review-packet-1",
+    ))
+    assert raw2 == raw1 and http_calls["n"] == 1 and rec2["reused"] is True and rec2["upper_micro_cny"] == 0
+
+    # Unsettled reservation (unknown usage) blocks retry before HTTP
+    import hashlib
+    unknown_key = "crashed-mid-call"
+    req_digest = hashlib.sha256(f"deepseek-flash\0{unknown_key}".encode("utf-8")).hexdigest()
+    flash_budget.reserve("review-r2", 512, allocation=alloc, request_digest=req_digest)
+    with pytest.raises(ValueError, match="未结算"):
+        asyncio.run(project_cloud.ask(
+            "review", {"packet": "p2"}, stage="review-r2", model="deepseek-flash",
+            schema={"type": "object"}, limit=512, api_key="fake-key",
+            allocation=alloc, idempotency_key=unknown_key,
+        ))
+    assert http_calls["n"] == 1
+
+
+def test_h3_collaborative_research_resumes_from_step3_checkpoint(monkeypatch, tmp_path):
+    """H3: crash at step 3 (r2:research) -> restart skips r1:research & r1:review completely."""
+    ckpt = tmp_path / "research-ckpt.json"
+    collect_calls: list[int] = []
+    review_calls: list[int] = []
+    crash_once = {"armed": True}
+
+    async def fake_collect(topic, *, max_retry_rounds=2, max_repos=4, max_web_docs=3,
+                           exclude_urls=None, focus_gaps=None, previous_queries=None):
+        round_no = 1 if not focus_gaps else 2
+        collect_calls.append(round_no)
+        if round_no == 2 and crash_once["armed"]:
+            crash_once["armed"] = False
+            raise ConnectionError("simulated power/network loss at step 3")
+        url = f"https://github.com/org/repo-{round_no}/blob/sha{round_no}/README.md"
+        return research.ResearchPacket(
+            topic=topic,
+            attempts=[{"round": 1, "source": "github", "kind": "project", "terms": f"q{round_no}", "strategy": "", "hits": 1}],
+            facts=[research.EvidenceFact(
+                fact=f"来自仓库 {round_no} 的已核验事实",
+                quote=f"Verified line from repo {round_no}",
+                url=url,
+                kind="project",
+                version=f"sha{round_no}",
+                accessed_at="2026-12-23T00:00:00Z",
+                repo=f"org/repo-{round_no}",
+                license="MIT",
+            )],
+            read_urls=[url],
+        )
+
+    async def fake_review(topic, *, round_index, is_final_round, facts, skills, goal_items, local_gaps, allow_flash):
+        review_calls.append(round_index)
+        if round_index == 1:
+            return research.ReviewOutput(
+                accepted_ids=[1],
+                covered_goals=["G1"],
+                gaps=["需要补查第二个项目 repo-2"],
+            ), {"stage": "review-r1", "upper_micro_cny": 1000}, "deepseek-flash-reviewer"
+        return research.ReviewOutput(
+            accepted_ids=[1, 2],
+            covered_goals=["G1", "G2"],
+            gaps=[],
+        ), {"stage": "review-r2", "upper_micro_cny": 1100}, "deepseek-flash-reviewer"
+
+    monkeypatch.setattr(research, "collect_topic_evidence", fake_collect)
+    monkeypatch.setattr(research, "_review_research_round", fake_review)
+
+    # First run crashes at step 3 (r2:research) after completing r1:research & r1:review
+    with pytest.raises(ConnectionError, match="step 3"):
+        asyncio.run(research.collaborative_research(
+            "断点续跑课题", goal_items=["项目1", "项目2"], allow_flash=True, max_rounds=2, checkpoint_path=ckpt,
+        ))
+    assert collect_calls == [1, 2] and review_calls == [1] and ckpt.is_file()
+
+    # Second run resumes from checkpoint: r1:research & r1:review are NOT re-called!
+    collect_calls.clear()
+    review_calls.clear()
+    draft = asyncio.run(research.collaborative_research(
+        "断点续跑课题", goal_items=["项目1", "项目2"], allow_flash=True, max_rounds=2, checkpoint_path=ckpt,
+    ))
+    assert collect_calls == [2]  # skipped round 1 research!
+    assert review_calls == [2]   # skipped round 1 paid review!
+    assert draft.resumed_from_checkpoint is True
+    assert draft.completed_steps == ["r1:research", "r1:review", "r2:research", "r2:review"]
+    assert draft.status == "completed"
+    assert draft.cost_micro_cny == 2100

@@ -1015,6 +1015,22 @@ class WorkItemRunSummary(_ToDictMixin):
 
 
 @dataclass(frozen=True)
+class WorkItemDeliverySummary(_ToDictMixin):
+    """G1: User-facing delivery card projected from durable research/verification facts."""
+
+    run_id: str
+    session_id: str
+    status: str
+    summary: str
+    facts_count: int = 0
+    skills_count: int = 0
+    gaps: tuple[str, ...] = ()
+    cost_micro_cny: int = 0
+    next_step: str = ""
+    report_text: str = ""
+
+
+@dataclass(frozen=True)
 class WorkItemDetail:
     item: WorkItemSummary
     runs: tuple[WorkItemRunSummary, ...]
@@ -1023,6 +1039,7 @@ class WorkItemDetail:
     plan_session_id: str = ""
     plan_status: str = ""
     plan_text: str = ""
+    delivery: WorkItemDeliverySummary | None = None
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -1031,6 +1048,7 @@ class WorkItemDetail:
             "plan_session_id": self.plan_session_id,
             "plan_status": self.plan_status,
             "plan_text": self.plan_text,
+            "delivery": self.delivery.to_dict() if self.delivery is not None else None,
             "runs": [run.to_dict() for run in self.runs],
             "verifications": [receipt.to_dict() for receipt in self.verifications],
         }

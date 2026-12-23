@@ -271,3 +271,31 @@ test("only the selected idea starts, and removing a requirement changes the hand
   expect(started.map(i => i.taskId)).toEqual([ideas[0]!.taskId]);
   expect(started[0]!.goal).toBe(goal);
 });
+
+test("G1 delivery card renders open button, checks, gaps, and spend without opening logs", async () => {
+  const { service, ctx, mount } = await setup();
+  const created = await service.createWorkItem({ originalText: "调研个人知识库架构" });
+  const baseGet = service.getWorkItem.bind(service);
+  service.getWorkItem = async (req) => ({
+    ...(await baseGet(req)),
+    delivery: {
+      runId: "run-research-1",
+      sessionId: "sess-sun-1",
+      status: "partial",
+      summary: "公开调研「个人知识库」：已核验 4 条原文事实、2 份技能",
+      factsCount: 4,
+      skillsCount: 2,
+      gaps: ["目标 G2 尚缺已核验证据：多端同步冲突"],
+      costMicroCny: 2700,
+      nextStep: "补查多端同步冲突",
+      reportText: "# 协同调研报告：个人知识库",
+    },
+  });
+  mount(workItemLink(created.taskId));
+  const card = await screen.findByRole("region", { name: t("wi.deliveryCard") });
+  expect(card.textContent).toContain("已核验 4 条原文事实");
+  expect(card.textContent).toContain("多端同步冲突");
+  expect(card.textContent).toContain("¥0.0027");
+  fireEvent.click(screen.getByRole("button", { name: t("wi.deliveryOpen") }));
+  expect(ctx.openRun).toHaveBeenCalledWith("run-research-1", "sess-sun-1");
+});

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -435,6 +436,373 @@ def test_work_item_project_research_persists_durable_event(monkeypatch, tmp_path
             payload = _json.loads(research_events[0].payload_json)
             assert payload["task_id"] == item.task_id
             assert payload["facts"][0]["version"] == "1234567890ab"
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_d1_work_record_distinguishes_all_four_statuses():
+    assert research.derive_work_status(confirmed=["ok"]) == "completed"
+    assert research.derive_work_status(confirmed=["ok"], gaps=["缺一项"]) == "partial"
+    assert research.derive_work_status(failed=True, confirmed=["ok"]) == "failed"
+    assert research.derive_work_status(question_for_user="选方案 A 还是 B？", confirmed=["ok"]) == "needs_user"
+
+
+def test_d5_assemble_work_records_keeps_missing_slot_explicit():
+    """Two workers both cover G4 and neither covers G2 -> G2 stays explicitly missing."""
+    goals = ["谁分解目标", "如何处理并发锁", "谁做独立验收", "失败后如何返工"]
+    records = [
+        research.WorkRecord(
+            worker="qwen-r1",
+            role="researcher",
+            status="partial",
+            did="调研项目 A",
+            confirmed=["项目 A 通过主协调器拆分目标", "项目 A 失败后最多返工一次"],
+            evidence=[{"url": "https://github.com/a/repo/blob/111/README.md"}],
+            covered_goals=["G1", "G4"],
+        ),
+        research.WorkRecord(
+            worker="flash-r1",
+            role="reviewer",
+            status="partial",
+            did="审查项目 B",
+            confirmed=["项目 B 由独立验证器重跑测试", "项目 B 失败后退回原执行者"],
+            evidence=[{"url": "https://github.com/b/repo/blob/222/README.md"}],
+            covered_goals=["G3", "G4"],
+        ),
+        research.WorkRecord(
+            worker="broken-worker",
+            role="researcher",
+            status="failed",
+            did="尝试查并发锁失败",
+            covered_goals=["G2"],  # failed worker must not mark G2 covered
+        ),
+    ]
+    slots, missing = research.assemble_work_records(goals, records)
+    by_id = {s.goal_id: s for s in slots}
+    assert by_id["G1"].status == "covered" and by_id["G1"].contributors == ["qwen-r1"]
+    assert by_id["G2"].status == "missing" and by_id["G2"].contributors == []
+    assert by_id["G3"].status == "covered" and by_id["G3"].contributors == ["flash-r1"]
+    assert by_id["G4"].status == "covered" and by_id["G4"].contributors == ["qwen-r1", "flash-r1"]
+    assert missing == ["G2: 如何处理并发锁"]
+
+
+def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
+    """Verify Batch 4 (C5, C6, D1, D3, D5):
+    - C5: round 1 reads 4 docs from repo-alpha; Flash asks for repo-beta;
+          round 2 skips all 4 already-read URLs (never re-fetched) and reads repo-beta only.
+    - C6: side-by-side comparison links verified cells to source URLs and forces ungrounded cells to '未知'.
+    - D3: facts carry documented vs verified_run tags, recommendations stay separate and grounded.
+    - D1: unified WorkRecords emitted per worker/round with derived status & cost.
+    - D5: goal slots track covered vs missing goals honestly.
+    """
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+
+    raw_fetches: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            q = request.url.params.get("q", "")
+            items = [{
+                "full_name": "org/repo-alpha",
+                "default_branch": "main",
+                "license": {"spdx_id": "MIT"},
+                "description": "Alpha agent orchestrator",
+                "pushed_at": "2026-12-01T00:00:00Z",
+                "html_url": "https://github.com/org/repo-alpha",
+            }]
+            if "beta" in q.lower() or "verification" in q.lower():
+                items.append({
+                    "full_name": "org/repo-beta",
+                    "default_branch": "main",
+                    "license": {"spdx_id": "Apache-2.0"},
+                    "description": "Beta independent verifier",
+                    "pushed_at": "2026-12-05T00:00:00Z",
+                    "html_url": "https://github.com/org/repo-beta",
+                })
+            return httpx.Response(200, json={"items": items})
+        if request.url.host == "api.github.com" and request.url.path == "/repos/org/repo-alpha/git/trees/main":
+            return httpx.Response(200, json={
+                "sha": "aaaa111122223333",
+                "tree": [
+                    {"path": "README.md", "type": "blob"},
+                    {"path": "docs/architecture.md", "type": "blob"},
+                    {"path": "skills/s1/SKILL.md", "type": "blob"},
+                    {"path": "skills/s2/SKILL.md", "type": "blob"},
+                ],
+            })
+        if request.url.host == "api.github.com" and request.url.path == "/repos/org/repo-beta/git/trees/main":
+            return httpx.Response(200, json={
+                "sha": "bbbb444455556666",
+                "tree": [{"path": "README.md", "type": "blob"}],
+            })
+        if request.url.host == "raw.githubusercontent.com":
+            raw_fetches.append(request.url.path)
+            if "repo-alpha" in request.url.path and request.url.path.endswith("README.md"):
+                return httpx.Response(200, text="Alpha coordinator assigns tasks to specialist workers.\n")
+            if "repo-alpha" in request.url.path and request.url.path.endswith("architecture.md"):
+                return httpx.Response(200, text="Alpha retries read-only failures up to 2 times and stops on mutation errors.\n")
+            if "repo-alpha" in request.url.path and request.url.path.endswith("s1/SKILL.md"):
+                return httpx.Response(200, text="---\nname: alpha-plan\ndescription: plan tasks\n---\nBreak down tasks into scoped work items with explicit acceptance checks.\n")
+            if "repo-alpha" in request.url.path and request.url.path.endswith("s2/SKILL.md"):
+                return httpx.Response(200, text="---\nname: alpha-check\ndescription: check output\n---\nVerify produced files exist and run configured test commands before completion.\n")
+            if "repo-beta" in request.url.path and request.url.path.endswith("README.md"):
+                return httpx.Response(200, text="Beta runs an independent verifier container on candidate commits before merge.\n")
+        pytest.fail(f"Unexpected HTTP request: {request.url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+    )
+
+    qwen_round = {"n": 0}
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage.startswith("research_plan_"):
+            qwen_round["n"] += 1
+            if not data.get("focus_gaps"):
+                return schema.model_validate({
+                    "queries": [{"kind": "project", "terms": "alpha agent orchestrator", "strategy": "首轮找项目"}]
+                }), {"stage": stage, "provider": "ollama"}
+            return schema.model_validate({
+                "queries": [{"kind": "project", "terms": "beta independent verification", "strategy": "按 Flash 缺口补第二项目"}]
+            }), {"stage": stage, "provider": "ollama"}
+        if stage.startswith("inspect_skill:"):
+            return schema.model_validate({
+                "purpose": "规划或校验任务",
+                "limits": "仅只读参考",
+                "required_tools": ["read_file"],
+            }), {"stage": stage, "provider": "ollama"}
+        if stage == "extract_facts":
+            facts_out = []
+            for sid, mat in data["materials"].items():
+                if mat["kind"] == "project":
+                    first_line = int(next(iter(mat["lines"])))
+                    facts_out.append({
+                        "source_id": int(sid),
+                        "line": first_line,
+                        "fact": f"来源 {mat['url'].rsplit('/', 1)[-1]} 的已读事实",
+                        "relevance": "可参考",
+                    })
+            return schema.model_validate({"facts": facts_out, "gaps": []}), {"stage": stage, "provider": "ollama"}
+        raise AssertionError(f"Unexpected local stage: {stage}")
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+
+    flash_calls: list[dict] = []
+
+    async def fake_flash(system, data, *, stage, model, schema, limit):
+        flash_calls.append(data)
+        assert model == "deepseek-flash"
+        if data["round"] == 1:
+            return json.dumps({
+                "accepted_ids": [1, 2],
+                "comparisons": [{
+                    "project": "org/repo-alpha",
+                    "license": "MIT",
+                    "delegation": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
+                    "verification": {"summary": "未知", "evidence_ref": None},
+                    "failure_handling": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                }],
+                "recommendations": [{
+                    "decision": "保持只读失败可重试、写失败停止",
+                    "rationale": "与 Alpha 架构一致",
+                    "verify_check": "运行单测确认写失败不自动重放",
+                    "evidence_refs": [2],
+                }],
+                "inferences": ["Alpha 适合单机编排"],
+                "covered_goals": ["G1"],
+                "gaps": ["缺少第二个开源项目的独立验收对比，请补查 beta verification"],
+                "defer": [],
+                "question_for_user": "",
+            }), {"stage": stage, "model": model, "upper_micro_cny": 1200}
+        # Round 2: fact #3 from repo-beta is now present
+        return json.dumps({
+            "accepted_ids": [1, 2, 3],
+            "comparisons": [
+                {
+                    "project": "org/repo-alpha",
+                    "license": "MIT",
+                    "delegation": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
+                    "verification": {"summary": "猜测有测试", "evidence_ref": 999},  # invalid ref -> forced to 未知!
+                    "failure_handling": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                },
+                {
+                    "project": "org/repo-beta",
+                    "license": "Apache-2.0",
+                    "delegation": {"summary": "未知", "evidence_ref": None},
+                    "verification": {"summary": "独立容器验证候选提交", "evidence_ref": 3},
+                    "failure_handling": {"summary": "未知", "evidence_ref": None},
+                },
+            ],
+            "recommendations": [
+                {
+                    "decision": "派工与独立验收分离",
+                    "rationale": "结合 Alpha 派工与 Beta 独立验收",
+                    "verify_check": "独立工作树重跑验收命令",
+                    "evidence_refs": [1, 3],
+                },
+                {
+                    "decision": "无证据的臆造建议",
+                    "rationale": "应被过滤",
+                    "verify_check": "无",
+                    "evidence_refs": [888],
+                },
+            ],
+            "inferences": ["两项目互补"],
+            "covered_goals": ["G1", "G3"],
+            "gaps": [],
+            "defer": ["分布式集群调度"],
+            "question_for_user": "",
+        }), {"stage": stage, "model": model, "upper_micro_cny": 1500}
+
+    monkeypatch.setattr("agent.project_cloud.ask", fake_flash)
+
+    draft = asyncio.run(research.collaborative_research(
+        "个人 Agent 协调与独立验收",
+        goal_items=["谁负责派工", "如何做并发锁", "谁负责独立验收"],
+        allow_flash=True,
+        max_rounds=3,
+    ))
+    report = research.render_collaborative_report(draft)
+
+    # C5: Round 1 read 4 alpha docs; Round 2 NEVER re-fetched ANY of those 4 alpha docs;
+    # Round 3 found 0 new evidence so Flash was NOT re-billed a 3rd time!
+    alpha_fetches = [p for p in raw_fetches if "repo-alpha" in p]
+    beta_fetches = [p for p in raw_fetches if "repo-beta" in p]
+    assert len(alpha_fetches) == 4 and len(set(alpha_fetches)) == 4
+    assert len(beta_fetches) == 1
+    assert len(flash_calls) == 2
+    assert draft.cost_micro_cny == 2700
+
+    # C6: Side-by-side comparison grounded; invalid ref 999 forced to 未知
+    assert len(draft.comparisons) == 2
+    alpha_row, beta_row = draft.comparisons
+    assert alpha_row.delegation.url.endswith("repo-alpha/blob/aaaa111122223333/README.md")
+    assert alpha_row.verification.summary == "未知" and alpha_row.verification.url == ""
+    assert beta_row.verification.url.endswith("repo-beta/blob/bbbb444455556666/README.md")
+    assert beta_row.failure_handling.summary == "未知"
+
+    # D3: Facts vs recommendations separated; ungrounded recommendation dropped
+    assert all(f.source_type == "documented" for f in draft.accepted_facts.values())
+    assert len(draft.recommendations) == 1
+    assert "无证据的臆造建议" not in report
+    assert "文档写了" in report and "霄的建议" in report
+
+    # D1 & D5: Unified work records + G2 stays explicitly missing!
+    assert len(draft.work_records) == 5  # qwen r1, flash r1, qwen r2, flash r2, qwen r3 (0 new -> skipped flash)
+    assert draft.missing_goals == ["G2: 如何做并发锁"]
+    assert draft.status == "partial"
+    assert "| G2 | 如何做并发锁 | **缺失** |" in report
+
+
+def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
+    """Omni project_research with allow_flash / goal_items runs collaborative_research and persists event."""
+    from agent.service.contracts import EventStreamRequest, StartRunRequest
+    from tests.test_ha_r1_harness import service_at
+
+    fake_draft = research.CollaborativeResearchDraft(
+        topic="个人知识库架构对比",
+        status="partial",
+        rounds_completed=2,
+        goal_slots=[
+            research.GoalSlotResult(goal_id="G1", goal="存储格式", status="covered", contributors=["qwen-researcher-r1"]),
+            research.GoalSlotResult(goal_id="G2", goal="多端同步冲突", status="missing"),
+        ],
+        missing_goals=["G2: 多端同步冲突"],
+        accepted_facts={
+            1: research.EvidenceFact(
+                fact="本地纯 Markdown 文件存储",
+                quote="Plain local Markdown files",
+                url="https://github.com/acme/kb/blob/1234567890ab/README.md",
+                kind="project",
+                version="1234567890ab",
+                accessed_at="2026-12-23T00:00:00Z",
+                source_type="documented",
+                repo="acme/kb",
+                license="MIT",
+            ),
+            2: research.EvidenceFact(
+                fact="本地 SQLite 检索实测耗时 1.5ms",
+                quote="5000 rows indexed query 1.54ms",
+                url="local://benchmark/sqlite",
+                kind="project",
+                version="0b115012a",
+                accessed_at="2026-12-23T00:00:00Z",
+                source_type="verified_run",
+            ),
+        },
+        comparisons=[
+            research.ProjectComparisonRow(
+                project="acme/kb",
+                license="MIT",
+                delegation=research.ComparisonCell(summary="单进程本地索引", evidence_ref=1, url="https://github.com/acme/kb/blob/1234567890ab/README.md"),
+            ),
+        ],
+        recommendations=[
+            research.RecommendationItem(
+                decision="采用本地 Markdown + SQLite 索引",
+                rationale="兼顾可读性与查询速度",
+                verify_check="验证离线重开后索引一致",
+                evidence_refs=[1, 2],
+            ),
+        ],
+        work_records=[
+            research.WorkRecord(
+                worker="deepseek-flash-reviewer-r2",
+                role="reviewer",
+                status="partial",
+                did="完成两轮审查",
+                confirmed=["本地纯 Markdown 文件存储"],
+                gaps=["目标 G2 尚缺已核验证据：多端同步冲突"],
+                covered_goals=["G1"],
+                cost_micro_cny=900,
+            ),
+        ],
+        gaps=["目标缺失：G2: 多端同步冲突"],
+        cost_micro_cny=900,
+    )
+
+    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3):
+        assert topic == "个人知识库架构对比" and allow_flash is True and list(goal_items) == ["存储格式", "多端同步冲突"]
+        return fake_draft
+
+    monkeypatch.setattr(research, "collaborative_research", fake_collab)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "kb-collab", "调研个人知识库")
+            req = StartRunRequest(
+                tenant_id="t", user_id="u", session_id="omni", request_id="collab-1",
+                origin_planet="sun", user_utterance=True, request_text="协同调研个人知识库",
+                metadata={"project_research": {
+                    "task_id": item.task_id,
+                    "public_topic": "个人知识库架构对比",
+                    "allow_flash": True,
+                    "goal_items": ["存储格式", "多端同步冲突"],
+                }},
+            )
+            handle = await service.start_run(req)
+            async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id="omni", request_id="ev-c1", run_id=handle.run_id,
+            )):
+                pass
+            snap = store.read_run_snapshot("t", handle.run_id, session_id="omni")
+            assert snap.head.run_status == "COMPLETED"
+            text = snap.output.text
+            assert "文档写了" in text and "我们试过了" in text and "霄的建议" in text
+            assert "| G2 | 多端同步冲突 | **缺失** |" in text
+            events = store.read_events("t", handle.run_id, session_id="omni", after_sequence=0, limit=50)
+            res_events = [e for e in events if e.event_type == "project.research"]
+            assert len(res_events) == 1
+            payload = json.loads(res_events[0].payload_json)
+            assert payload["cost_micro_cny"] == 900
+            assert payload["missing_goals"] == ["G2: 多端同步冲突"]
         finally:
             await service.close()
 

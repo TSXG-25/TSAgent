@@ -23,12 +23,45 @@ class WorkItemChat:
     research_request: Mapping[str, Any] | None = None
     dispatch: Callable[[Any], Awaitable[Any]] | None = None
 
-    async def research(self, ctx: Any, task_id: str, public_topic: str, *, max_retry_rounds: int = 2) -> str:
+    async def research(
+        self,
+        ctx: Any,
+        task_id: str,
+        public_topic: str,
+        *,
+        max_retry_rounds: int = 2,
+        allow_flash: bool = False,
+        goal_items: tuple[str, ...] | list[str] = (),
+        collaborative: bool = False,
+        max_collab_rounds: int = 3,
+    ) -> str:
         from datetime import datetime, timezone
         from agent.interruption import await_interruptibly
-        from agent.project_research import collect_topic_evidence, render_research_report
+        from agent.project_research import (
+            collaborative_research,
+            collect_topic_evidence,
+            render_collaborative_report,
+            render_research_report,
+        )
 
         item = self.store.get_work_item(self.tenant, self.user, task_id)
+        if collaborative or allow_flash or goal_items:
+            draft = await await_interruptibly(
+                collaborative_research(
+                    public_topic,
+                    goal_items=list(goal_items),
+                    allow_flash=allow_flash,
+                    max_rounds=max_collab_rounds,
+                ),
+                view=ctx.cancellation_view,
+            )
+            self.store.append_event(
+                self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
+                event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
+                payload=dict(draft.model_dump(mode="json"), task_id=item.task_id),
+            )
+            return render_collaborative_report(draft)
+
         packet = await await_interruptibly(
             collect_topic_evidence(public_topic, max_retry_rounds=max_retry_rounds),
             view=ctx.cancellation_view,

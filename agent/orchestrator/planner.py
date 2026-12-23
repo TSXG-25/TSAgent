@@ -388,6 +388,10 @@ class PlannerStage:
                 spec["task_id"],
                 spec["public_topic"],
                 max_retry_rounds=int(spec.get("max_retry_rounds", 2)),
+                allow_flash=bool(spec.get("allow_flash", False)),
+                goal_items=tuple(spec.get("goal_items") or ()),
+                collaborative=bool(spec.get("collaborative", False)),
+                max_collab_rounds=int(spec.get("max_collab_rounds", 3)),
             )
         if item_chat is not None and item_chat.plan_request is not None:
             spec = item_chat.plan_request

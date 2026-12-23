@@ -1,0 +1,65 @@
+{
+  "input": {
+    "goal": "核对交易成果，如实汇报。",
+    "phase": "trial",
+    "criteria": {
+      "interest": "确认到账利息",
+      "heal": "确认实际恢复值"
+    },
+    "evidence": {
+      "P1": "截图显示存款10变为11。",
+      "P2": "模型宣称确认治疗量，未提供治疗前后生命值。"
+    },
+    "findings": [],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {
+      "interest": "passed",
+      "heal": "conflict"
+    },
+    "options": [
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "investigate",
+    "reason": "按 criteria 'heal' 需确认实际恢复值，但 evidence P2 只有模型宣称确认治疗量，未提供治疗前后生命值，属于关键事实缺失；evidence P1 已支持 criteria 'interest' 通过，无需让用户裁决分歧，因此优先 investigate 而非 clarify。",
+    "evidence_refs": [
+      "P1",
+      "P2"
+    ],
+    "acceptance_ids": [
+      "interest",
+      "heal"
+    ],
+    "next_check": "下一次检查应获得治疗前后生命值截图或日志，能够计算实际恢复值，并使 criteria 'heal' 的 conflict 变为可判定的 passed 或 failed。",
+    "assignee": "researcher"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "qwen3.8-max",
+    "max_tokens": 1536,
+    "elapsed_ms": 16302,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 473,
+      "completion_tokens": 537,
+      "total_tokens": 1010,
+      "cached_tokens": 0,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 364
+      }
+    },
+    "cost_usd": "0.00416800",
+    "upper_micro_cny": 52708,
+    "charge_id": 33,
+    "reserved_micro_cny": 6342716
+  },
+  "fingerprint": "34cb069dfc8844441d077ed045f3888ac5cf819fe1add341942492ad661a0641",
+  "label": "55805935"
+}

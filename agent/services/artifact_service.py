@@ -11,7 +11,7 @@ LLM 需要时才通过 ArtifactService.load() 加载具体内容。
 import time
 import uuid
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from agent.workflow.artifact import Artifact
 

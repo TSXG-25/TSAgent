@@ -40,10 +40,15 @@ export default function WorkItemResult({ ctx, attempt }: { ctx: RunCtx; attempt:
     return () => { current = false; clearTimeout(timer); };
   }, [service, runId, sessionId]);
 
+  const assignment = view?.events.find(e => e.eventType === "project.assignment")?.payload;
   const exit = view?.events.find((e) => e.eventType === "codex_event" && e.payload?.type === "process.exited");
   return <div className="wi-evidence">
     {error && <p role="alert">{error}</p>}
     {view && <>
+      {assignment && <details className="ev-block">
+        <summary>{t("wi.plan")} · {String(assignment.reason)}</summary>
+        <pre>{String(assignment.brief)}{"\n\n"}{String(assignment.plan)}</pre>
+      </details>}
       {exit && <p>{t("wi.executor-exit", { code: String(exit.payload?.exit_code) })}</p>}
       {view.failure && <p className="ws-task-fail">{view.failure.code} · {view.failure.message}</p>}
       <RunEvidence run={view} />

@@ -1,0 +1,1 @@
+({'value': 0, 'action': 'click', 'x': 500, 'y': 716}, {'completion_tokens': 22, 'prompt_tokens': 199, 'total_tokens': 221, 'prompt_tokens_details': {'cached_tokens': 0}})

@@ -83,10 +83,7 @@ class MemoryRuntime:
             from agent.memory.long_term import clear_facts
 
             fact_namespace = _validate_namespace(facts_namespace or namespace)
-            if facts_scope is None:
-                clear_facts(fact_namespace)
-            else:
-                clear_facts(fact_namespace, scope=facts_scope)
+            clear_facts(fact_namespace, scope=facts_scope)
 
         return MemoryResetReport(
             user_id=namespace,

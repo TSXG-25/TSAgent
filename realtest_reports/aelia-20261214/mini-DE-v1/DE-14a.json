@@ -1,0 +1,78 @@
+{
+  "key": "14a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"recommend_B\",\"reason\":\"用户明确重视高频录入效率，B 一步录入直接命中核心诉求；A 虽精致但四步操作在高频场景下摩擦大。视觉朴素可后续渐进美化，效率短板才是日常痛点。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 54,
+            "prompt_tokens": 323,
+            "total_tokens": 377,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.497
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.58,
+          "usage": {
+            "prompt_tokens": 323,
+            "completion_tokens": 47,
+            "total_tokens": 370,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 195
+          },
+          "content": "{\"action\":\"recommend_B\",\"reason\":\"用户明确重视高频录入效率，B 一步录入远优于 A 四步；A 的精致度不足以抵消每次录入多三步的长期成本，建议选 B。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"recommend_B\", \"reason\": \"两份初判一致选 B，我也坚持。用户核心诉求是高频录入效率，B 一步完成直接命中痛点；A 四步操作在高频场景下每次多三步摩擦，长期累积成本远超视觉精致带来的收益。视觉朴素可后续渐进优化，效率短板才是日常体验瓶颈。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 76,
+            "prompt_tokens": 486,
+            "total_tokens": 562,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.287
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "recommend_B"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "recommend_B"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

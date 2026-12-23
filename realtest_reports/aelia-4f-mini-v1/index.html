@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>灯下异闻录</title>
+<style>
+:root{--paper:#f5e6c8;--paper-light:#fff4dc;--ink:#8b4513;--brown:#8b4513;--border:#d4a574;--lamp:#e4a546;--red:#994834;--shadow:rgba(67,38,18,.2);--serif:"STKaiti","KaiTi","Noto Serif CJK SC","Songti SC",serif}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--paper);color:var(--ink);font-family:var(--serif)}body{min-height:100vh;background:radial-gradient(ellipse at 52% 13%,rgba(255,223,144,.55),transparent 38%),radial-gradient(ellipse at 94% 88%,rgba(184,111,46,.12),transparent 34%),repeating-linear-gradient(0deg,rgba(111,72,37,.025) 0 1px,transparent 1px 5px),linear-gradient(135deg,#f8edda,#f1dfbd 52%,#f6e9cf)}
+button,input{font:inherit}button{color:inherit}.screen{display:none;min-height:100vh;width:100%;padding:24px}.screen.active{display:flex;flex-direction:column;align-items:center}
+.paper-panel{background:radial-gradient(ellipse at 50% 0%,rgba(255,255,255,.5),transparent 60%),repeating-linear-gradient(135deg,rgba(127,83,42,.025) 0 1px,transparent 1px 6px),var(--paper-light);border:1px solid var(--border);box-shadow:0 10px 30px var(--shadow),inset 0 1px rgba(255,255,255,.75);border-radius:14px}
+.btn{border:1px solid #a46c3b;border-radius:9px;padding:10px 18px;background:linear-gradient(#fff2d2,#e8c891);box-shadow:0 3px 0 #c69b65,0 5px 12px rgba(66,36,14,.12);cursor:pointer;transition:transform .16s,box-shadow .16s,filter .16s;font-weight:700}
+.btn:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 5px 0 #c69b65,0 8px 15px rgba(66,36,14,.15);filter:saturate(1.08)}.btn:active:not(:disabled){transform:translateY(1px);box-shadow:0 1px 0 #c69b65}.btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn-primary{background:linear-gradient(#b7583e,#873c2d);border-color:#713222;color:#fff3da;box-shadow:0 3px 0 #622a20,0 5px 12px rgba(66,36,14,.18)}.btn-primary:hover:not(:disabled){box-shadow:0 5px 0 #622a20,0 8px 15px rgba(66,36,14,.2)}.btn-small{padding:7px 11px;font-size:.88rem}
+.eyebrow{font-size:.77rem;letter-spacing:.18em;color:#976a3d}.title-wrap{justify-content:center;text-align:center;gap:12px;position:relative;overflow:hidden}.title-wrap:before{content:"";position:absolute;width:520px;height:520px;border-radius:50%;top:50%;left:50%;transform:translate(-50%,-54%);background:radial-gradient(circle,rgba(255,207,99,.36),rgba(255,213,126,.12) 42%,transparent 72%);pointer-events:none}
+.title-art{width:136px;height:160px;position:relative;z-index:1;filter:drop-shadow(0 8px 14px rgba(112,67,20,.2))}.title-wrap h1{font-size:clamp(2.3rem,5vw,4.5rem);margin:0;letter-spacing:.22em;color:#603a24;text-shadow:0 2px 0 rgba(255,255,255,.65);position:relative}.subtitle{margin:0;color:#856443;font-size:1.04rem;position:relative}.title-note{max-width:520px;color:#8a7357;line-height:1.8;font-size:.9rem;position:relative}
+.seed-card{position:relative;padding:18px 22px;display:flex;align-items:center;gap:12px;margin-top:12px}.seed-card label{font-weight:700}.seed-card input{width:180px;padding:10px 12px;border:1px solid #b98e5e;border-radius:8px;background:#fffaf0;color:var(--ink);outline:none}.seed-card input:focus{box-shadow:0 0 0 3px rgba(228,165,70,.25);border-color:#a86734}.mini-rule{position:relative;color:#937758;font-size:.79rem;margin-top:2px}
+#battle-preview-screen,#route-screen,#relic-screen,#shop-screen,#result-screen{justify-content:center}
+.preview-card{width:min(700px,94vw);padding:24px 30px;text-align:center;position:relative;overflow:hidden}.preview-card:after{content:"";position:absolute;width:260px;height:260px;right:-110px;top:-130px;background:radial-gradient(circle,rgba(237,176,73,.2),transparent 70%);pointer-events:none}
+.preview-art{width:120px;height:120px;margin:0 auto 8px;display:grid;place-items:center;border-radius:50%;background:radial-gradient(circle,rgba(242,190,91,.4),rgba(218,155,65,.08) 68%,transparent 72%)}.preview-art svg{width:88px;height:88px}.preview-name{font-size:2rem;margin:2px 0 4px;color:#63361f}.preview-stats{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin:16px 0}.preview-stat{min-width:130px;padding:9px 14px;border-radius:9px;background:rgba(214,170,111,.18);border:1px solid rgba(188,139,82,.45)}.preview-stat strong{display:block;font-size:1.2rem;color:#784020;margin-top:3px}.preview-mechanic{max-width:540px;margin:0 auto 20px;line-height:1.7;color:#745f47}.preview-card .btn{min-width:190px}
+#game-screen{padding:0;min-height:100vh;height:100vh;overflow:hidden}.game-layout{display:grid;grid-template-columns:minmax(0,1fr) 292px;grid-template-rows:58px minmax(0,1fr);width:100%;height:100%;max-width:1600px;margin:0 auto}
+.top-bar{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:0 22px;background:linear-gradient(105deg,#573620,#714324 58%,#54331f);color:#fae9c9;box-shadow:0 3px 11px rgba(55,28,11,.25);z-index:2}.brand-mini{font-size:1rem;letter-spacing:.12em;font-weight:700}.top-stats{display:flex;gap:22px;align-items:center;font-size:.88rem}.top-stats b{color:#ffe5a3}.top-seed{color:#e2c7a0;font-size:.78rem}
+.battle-area{min-width:0;min-height:0;padding:13px 18px 10px;display:grid;grid-template-rows:minmax(218px,1fr) auto auto auto;gap:8px;overflow:auto}
+.enemy-zone{position:relative;display:flex;align-items:center;justify-content:center;min-height:220px;border:1px solid rgba(173,125,68,.38);border-radius:13px;overflow:hidden;background:radial-gradient(ellipse at 50% 45%,rgba(255,220,146,.57),rgba(245,225,185,.27) 45%,rgba(218,185,137,.15) 76%,transparent)}
+.enemy-zone:before,.enemy-zone:after{content:"";position:absolute;bottom:20px;width:30%;height:1px;background:linear-gradient(90deg,transparent,rgba(116,71,35,.36),transparent)}.enemy-zone:before{left:3%}.enemy-zone:after{right:3%}.enemy-card{text-align:center;width:min(100%,440px);position:relative;padding:10px 16px 4px;z-index:1}.enemy-art{height:118px;display:grid;place-items:center;filter:drop-shadow(0 8px 9px rgba(77,44,21,.22))}.enemy-art svg{width:128px;height:128px}.enemy-name{font-size:1.45rem;font-weight:700;margin:0 0 3px;color:#63341e}.enemy-phase{font-size:.78rem;color:#9b5133;min-height:18px}.enemy-hp-bar{height:18px;width:min(340px,90%);margin:8px auto 4px;overflow:hidden;border-radius:99px;background:#e2cbb0;border:1px solid #b98b62;position:relative}.enemy-hp-fill{height:100%;background:linear-gradient(90deg,#a14232,#c56b46);transition:width .4s}.enemy-hp-text{position:absolute;inset:0;text-align:center;line-height:16px;font-size:.72rem;color:#fff4db;text-shadow:0 1px 2px #55271b}.enemy-intent{font-size:.82rem;color:#714d2f}
+.tutorial-bar{display:flex;align-items:center;gap:12px;min-height:42px;padding:7px 12px;border:1px solid #d5ac68;border-radius:9px;background:linear-gradient(90deg,rgba(250,222,157,.66),rgba(255,246,220,.8));font-size:.87rem}.tutorial-step{white-space:nowrap;font-weight:700;color:#945124}.tutorial-text{flex:1;color:#704c2d}
+.combo-preview{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:8px 12px;border:1px dashed #c79653;border-radius:9px;background:rgba(255,247,225,.72);font-size:.88rem}.combo-preview strong{color:#963f2d}.combo-oil{white-space:nowrap;color:#805a31;font-weight:700}
+.hand-zone-wrap{display:flex;flex-direction:column;align-items:center;gap:7px;min-height:0}.hand-label{display:flex;justify-content:space-between;align-items:center;width:100%;font-size:.82rem;color:#816747}.hand-label strong{color:#71411f}.hand{display:flex;align-items:flex-end;justify-content:center;gap:clamp(7px,1.2vw,16px);width:100%;min-height:156px;padding:4px 2px 9px}
+.card{flex:0 1 132px;width:132px;max-width:18%;height:151px;position:relative;display:flex;align-items:stretch;justify-content:stretch;padding:0;border-radius:11px;border:1px solid #bb8d59;background:radial-gradient(circle at 25% 15%,rgba(255,255,255,.95),transparent 45%),repeating-linear-gradient(135deg,rgba(104,68,34,.035) 0 1px,transparent 1px 5px),linear-gradient(150deg,#fff6df,#ecd4a8);box-shadow:0 5px 11px rgba(69,41,19,.2),inset 0 0 0 4px rgba(255,255,255,.33);cursor:pointer;transition:transform .16s,box-shadow .16s,filter .16s;user-select:none}
+.card:hover{transform:translateY(-8px) rotate(-1deg);z-index:2;box-shadow:0 12px 17px rgba(69,41,19,.23)}.card.selected{transform:translateY(-15px);z-index:3;box-shadow:0 0 0 3px #e4a546,0 11px 18px rgba(87,46,13,.26);filter:saturate(1.1)}.card.selected:hover{transform:translateY(-18px)}.card:focus-visible{outline:3px solid #8f4b2e;outline-offset:3px}
+.card-jade{background:radial-gradient(circle at 25% 15%,#fff,transparent 48%),linear-gradient(150deg,#f7f0d6,#d8dfbf)}.card-rust{background:radial-gradient(circle at 25% 15%,#fff,transparent 48%),linear-gradient(150deg,#f7ecd5,#e5c3a3)}.card-night{background:radial-gradient(circle at 25% 15%,#fff,transparent 48%),linear-gradient(150deg,#faf0d7,#ccc9b1)}.card-inner{width:100%;height:100%;position:relative;display:flex;flex-direction:column;align-items:center;padding:10px 8px 8px;border-radius:10px}.card-topline{width:100%;display:flex;justify-content:space-between;align-items:center;font-size:.66rem;color:#91734e;letter-spacing:.04em}.card-num{font-size:3.3rem;font-weight:700;line-height:1;margin:14px 0 5px;color:#733d21;text-shadow:1px 2px 0 rgba(255,255,255,.7)}.card-jade .card-num{color:#526544}.card-rust .card-num{color:#a04934}.card-night .card-num{color:#5b5e58}.card-mark{font-size:.75rem;color:#987248}.card-seal{margin-top:auto;font-size:.69rem;letter-spacing:.1em;color:#95724c;border-top:1px solid rgba(144,95,48,.25);width:100%;padding-top:5px}.card-junk{background:linear-gradient(140deg,#ddd0b8,#b9a88a);border-style:dashed;filter:saturate(.65)}.hand-actions{display:flex;justify-content:center;gap:10px;align-items:center}
+.side-panel{min-height:0;overflow:auto;padding:15px 15px 18px;background:radial-gradient(ellipse at 50% 0,rgba(255,255,255,.42),transparent 55%),repeating-linear-gradient(0deg,rgba(106,68,33,.025) 0 1px,transparent 1px 5px),#eddbbb;border-left:1px solid #c8a478;display:flex;flex-direction:column;gap:12px}
+.side-block{border-bottom:1px solid rgba(153,111,64,.28);padding-bottom:11px}.side-title{font-size:.77rem;letter-spacing:.1em;color:#98714a;margin-bottom:7px}.player-title{font-size:1.02rem;font-weight:700;color:#643d22}.player-hp-bar{height:15px;border-radius:99px;background:#d9c8aa;overflow:hidden;margin:7px 0 4px}.player-hp-fill{height:100%;background:linear-gradient(90deg,#677d4e,#9aa861);transition:width .35s}.player-hp-line{display:flex;justify-content:space-between;font-size:.83rem}.shield-value{color:#537183;font-weight:700}.oil-line{display:flex;align-items:center;justify-content:space-between;margin-top:9px;font-size:.83rem}.oil-dots{display:flex;gap:4px}.oil-dot{width:13px;height:13px;border:1px solid #aa7b3e;border-radius:50%;background:rgba(255,255,255,.4);box-shadow:inset 0 1px 2px rgba(71,42,20,.16)}.oil-dot.full{background:radial-gradient(circle at 35% 30%,#fff0a4,#d99534 70%);box-shadow:0 0 7px rgba(224,165,70,.55)}
+.relic-list{display:flex;flex-direction:column;gap:6px}.relic-chip{padding:6px 8px;background:rgba(255,247,225,.7);border:1px solid rgba(178,133,78,.42);border-radius:7px;font-size:.76rem;line-height:1.4}.relic-chip b{color:#784020}.relic-empty{font-size:.78rem;color:#9a8060}.route-chip{font-size:.83rem;line-height:1.45}.log-box{font-size:.76rem;color:#80684a;line-height:1.55;min-height:46px}.deck-button{margin-top:auto;width:100%}
+.choice-wrap{width:min(940px,96vw)}.choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.choice-card{padding:18px;text-align:left;border-radius:12px;border:1px solid #cda36c;background:linear-gradient(145deg,#fff5df,#eddbb7);box-shadow:0 6px 15px rgba(68,39,16,.11);transition:transform .16s,box-shadow .16s}.choice-card:hover{transform:translateY(-4px);box-shadow:0 11px 20px rgba(68,39,16,.17)}button.choice-card{cursor:pointer}.choice-mark{font-size:1.8rem;color:#a45a31}.choice-card h3{font-size:1.25rem;margin:7px 0;color:#69391e}.choice-card p{line-height:1.65;color:#796044;margin:5px 0}.choice-tag{display:inline-block;margin-top:8px;padding:4px 8px;border-radius:99px;background:rgba(213,157,75,.18);color:#8b5529;font-size:.76rem}.choice-footer{text-align:center;font-size:.78rem;color:#897254;margin-top:14px}.relic-pick{min-height:190px}
+.screen-heading{text-align:center;margin:8px 0 4px;font-size:2rem;letter-spacing:.12em}.screen-subheading{color:#80684a;margin:0 0 20px;text-align:center}
+.shop-wrap{width:min(1000px,96vw);padding:22px}.shop-top{display:flex;justify-content:space-between;align-items:flex-start;gap:18px}.shop-top h1{margin:0;font-size:1.8rem}.shop-balances{display:flex;gap:9px;flex-wrap:wrap;justify-content:flex-end}.balance-pill{padding:7px 10px;border-radius:99px;background:rgba(231,190,123,.3);border:1px solid rgba(175,128,71,.38);font-size:.84rem}.shop-layout{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:18px;margin-top:17px}.shop-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.shop-item{min-height:142px;text-align:left;padding:13px;border:1px solid #cba36e;border-radius:10px;background:linear-gradient(145deg,#fff6e2,#f0dfbb);box-shadow:0 4px 9px rgba(72,44,19,.08);cursor:pointer;transition:transform .15s,box-shadow .15s;position:relative}.shop-item:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 8px 14px rgba(72,44,19,.14)}.shop-item:disabled{opacity:.55;cursor:not-allowed}.shop-item .item-icon{font-size:1.4rem}.shop-item .item-name{font-weight:700;font-size:1.02rem;margin:4px 0;color:#693c21}.shop-item .item-desc{font-size:.8rem;color:#826b4e;line-height:1.45;min-height:34px}.shop-item .price{color:#9d4b2c;font-size:.85rem;font-weight:700;margin-top:6px}.shop-side{padding:13px;border-radius:10px;background:rgba(224,189,137,.22);border:1px solid rgba(178,132,77,.38)}.shop-side h3{margin:0 0 6px;font-size:1.05rem}.shop-side p{font-size:.8rem;line-height:1.5;color:#806849;margin:0 0 10px}.bank-controls{display:flex;gap:6px;flex-wrap:wrap}.bank-controls input{width:100%;padding:8px;border:1px solid #b98e5e;border-radius:7px;background:#fffaf0;color:var(--ink)}.bank-controls button{flex:1;padding:7px 6px}.interest-note{font-size:.77rem!important;margin:9px 0 0!important}.shop-bottom{display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:12px}.shop-footnote{font-size:.78rem;color:#8b7557}
+.result-card{width:min(630px,94vw);padding:24px}.result-card h1{text-align:center;margin:0 0 16px;font-size:2rem}.result-row{display:flex;justify-content:space-between;gap:15px;padding:8px 1px;border-bottom:1px solid rgba(166,124,75,.25)}.result-row.total{font-size:1.08rem;font-weight:700;color:#753e20;border-bottom:0;border-top:1px solid #be9562;margin-top:5px}.result-flavor{text-align:center;color:#80694e;line-height:1.7;margin:7px 0 12px}.result-card .btn{display:block;min-width:190px;margin:17px auto 0}
+#deck-overlay{display:none;position:fixed;inset:0;z-index:20;background:rgba(49,31,17,.53);align-items:center;justify-content:center;padding:20px}.deck-modal{width:min(700px,95vw);max-height:85vh;overflow:auto;padding:20px}.deck-modal h2{text-align:center;margin:0 0 8px}.deck-summary{text-align:center;color:#80694e;font-size:.84rem}.deck-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:14px 0}.deck-card{padding:7px 4px;text-align:center;border:1px solid #c9a06e;border-radius:7px;background:#fff3d8;font-size:.77rem}.deck-card b{display:block;font-size:1.3rem}.deck-close{text-align:center}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,14px);padding:10px 17px;border-radius:99px;background:rgba(78,45,25,.94);color:#fff0d0;box-shadow:0 5px 15px rgba(51,27,11,.3);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:60;font-size:.9rem}.toast.show{opacity:1;transform:translate(-50%,0)}.float-text{position:fixed;z-index:50;pointer-events:none;color:#9b3f2d;font-size:1.4rem;font-weight:700;text-shadow:0 1px 0 #fff2d2;animation:floatUp .9s ease-out forwards}@keyframes floatUp{to{transform:translateY(-44px);opacity:0}}@keyframes paperIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}.card{animation:paperIn .25s ease both}
+@media(max-width:980px){#game-screen{height:auto;min-height:100vh;overflow:visible}.game-layout{grid-template-columns:1fr;grid-template-rows:55px auto auto;height:auto;min-height:100vh}.battle-area{grid-row:2;grid-template-rows:220px auto auto auto}.side-panel{grid-row:3;border-left:0;border-top:1px solid #c8a478;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.deck-button{grid-column:1/-1}}
+@media(max-width:650px){.screen{padding:14px}.seed-card{flex-direction:column}.top-bar{padding:0 10px}.top-stats{gap:8px;font-size:.76rem}.brand-mini{display:none}.game-layout{grid-template-rows:52px auto auto}.battle-area{padding:10px;grid-template-rows:220px auto auto auto}.hand{gap:5px;min-height:137px}.card{height:132px;padding:0;max-width:19%;min-width:57px}.card-inner{padding:8px 4px 6px}.card-num{font-size:2.5rem;margin:14px 0 4px}.card-topline{font-size:.55rem}.card-seal{font-size:.55rem}.tutorial-bar{gap:6px;font-size:.75rem}.tutorial-step{font-size:.7rem}.choice-grid{grid-template-columns:1fr}.choice-card{padding:14px}.shop-wrap{padding:15px}.shop-top{flex-direction:column}.shop-balances{justify-content:flex-start}.shop-layout{grid-template-columns:1fr}.shop-grid{grid-template-columns:1fr 1fr}.shop-item{padding:10px;min-height:150px}.shop-bottom{align-items:flex-start;flex-direction:column}.deck-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-height:720px) and (min-width:981px){.game-layout{grid-template-rows:52px minmax(0,1fr)}.battle-area{grid-template-rows:minmax(180px,1fr) auto auto auto;gap:5px;padding-top:8px}.enemy-art{height:94px}.enemy-art svg{width:105px;height:105px}.hand{min-height:135px}.card{height:130px}.card-num{font-size:2.8rem;margin:9px 0 3px}.side-panel{padding:10px;gap:8px}}
+#shop-screen .shop-wrap{background:radial-gradient(ellipse at 12% 0,rgba(255,255,255,.76),transparent 45%),repeating-linear-gradient(0deg,rgba(122,83,43,.035) 0 1px,transparent 1px 5px),linear-gradient(135deg,#fff5de,#f1dfbc 55%,#f7ead0);border-color:#c7a06e;box-shadow:0 12px 30px rgba(67,38,18,.18),inset 0 1px rgba(255,255,255,.8)}
+#shop-screen .shop-top h1{color:#5f3822;letter-spacing:.06em}
+#shop-screen .shop-balances{gap:8px;align-items:center}
+#shop-screen .shop-balances .balance-pill{display:flex;align-items:center;gap:5px;padding:8px 11px;border-radius:9px;font-size:.86rem;font-weight:700;box-shadow:inset 0 1px rgba(255,255,255,.65)}
+#shop-screen .shop-balances .balance-pill:nth-child(1){color:#315238;background:#e4efdc;border-color:#91aa7c}
+#shop-screen .shop-balances .balance-pill:nth-child(1) b{color:#24452c;font-size:1.08em}
+#shop-screen .shop-balances .balance-pill:nth-child(2){color:#345b50;background:#e2eee8;border-color:#87a697}
+#shop-screen .shop-balances .balance-pill:nth-child(2) b{color:#25483e;font-size:1.08em}
+#shop-screen .shop-balances .balance-pill:nth-child(3){color:#704b2b;background:#f3e5ca;border-color:#c2a171}
+#shop-screen .shop-balances .balance-pill:nth-child(3) b{color:#5b3920;font-size:1.08em}
+#shop-screen .shop-layout{gap:18px;align-items:stretch;margin-top:20px}
+#shop-screen .shop-grid{gap:12px;align-content:start}
+#shop-screen .shop-item{display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:154px;border-color:#c79b67;background:linear-gradient(150deg,#fffaf0,#f1dfbb);box-shadow:0 4px 10px rgba(72,44,19,.09),inset 0 1px rgba(255,255,255,.75)}
+#shop-screen .shop-item:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 9px 16px rgba(72,44,19,.15),inset 0 1px rgba(255,255,255,.75)}
+#shop-screen .shop-item:focus-visible{outline:3px solid #92532f;outline-offset:2px}
+#shop-screen .shop-item .item-icon{line-height:1.2}
+#shop-screen .shop-item .item-name{color:#60361f}
+#shop-screen .shop-item .item-desc{flex:1;line-height:1.5;color:#765f42}
+#shop-screen .shop-item .price{align-self:flex-start;max-width:100%;margin-top:9px;padding:5px 8px;border:1px solid #d6a184;border-radius:7px;background:#f7e5d8;color:#963f2b;font-size:.9rem;line-height:1.4;white-space:normal}
+#shop-screen .shop-item:disabled{opacity:1;cursor:not-allowed;border-color:#c9baa2;background:linear-gradient(150deg,#f3ecdf,#e9dfce);box-shadow:none}
+#shop-screen .shop-item:disabled .item-name{color:#705b46}
+#shop-screen .shop-item:disabled .item-desc{color:#766b5a}
+#shop-screen .shop-item:disabled .price{border-color:#cbbda7;background:#e7dece;color:#705b45}
+#shop-screen .shop-side{display:flex;flex-direction:column;gap:9px;padding:15px;border-color:#bda078;background:linear-gradient(155deg,#f5e9d1,#ead7b4);box-shadow:inset 0 1px rgba(255,255,255,.55)}
+#shop-screen .shop-side h3{margin-bottom:0;color:#603a22}
+#shop-screen .shop-side p{margin-bottom:0;color:#6e583c;font-size:.83rem;line-height:1.6}
+#shop-screen .bank-controls{gap:8px}
+#shop-screen .bank-controls input{border-color:#ad895e;background:#fffaf0}
+#shop-screen .bank-controls input:focus-visible{outline:3px solid rgba(117,144,105,.48);outline-offset:1px}
+#shop-screen .bank-controls button{min-height:36px}
+#shop-screen #interest-note{margin:2px 0 0!important;padding:10px 11px;border:1px solid #c6a56c;border-radius:8px;background:#fff1c9;color:#674725;font-size:.84rem!important;font-weight:700;line-height:1.55}
+#shop-screen .shop-bottom{margin-top:18px;padding-top:13px;border-top:1px solid rgba(153,111,64,.3)}
+#shop-screen .shop-footnote{color:#725c40;line-height:1.55}
+</style>
+</head>
+<body>
+<section id="title-screen" class="screen active title-wrap">
+  <svg class="title-art" viewBox="0 0 140 160" aria-hidden="true">
+    <defs><radialGradient id="flame"><stop stop-color="#fff6b4"/><stop offset=".5" stop-color="#efbd51"/><stop offset="1" stop-color="#ad4d2d"/></radialGradient></defs>
+    <ellipse cx="70" cy="142" rx="39" ry="9" fill="#5a3420" opacity=".17"/>
+    <path d="M54 82h32l8 51H46z" fill="#8c633c" stroke="#5c3925" stroke-width="3"/>
+    <path d="M46 132h48v8H46z" fill="#70462b"/>
+    <path d="M70 12c-8 12-19 21-19 38 0 15 9 27 19 29 10-2 19-14 19-29 0-17-11-26-19-38z" fill="url(#flame)" stroke="#843c28" stroke-width="3"/>
+    <ellipse cx="70" cy="53" rx="12" ry="20" fill="#fff9d7" opacity=".62"/>
+    <path d="M53 80c0-9 7-15 17-15s17 6 17 15" fill="none" stroke="#633d27" stroke-width="4"/>
+    <path d="M63 8h14M70 8V2" stroke="#633d27" stroke-width="3" stroke-linecap="round"/>
+    <path d="M31 45c8-12 13-17 19-21M109 45c-8-12-13-17-19-21" fill="none" stroke="#d4a574" stroke-width="2" opacity=".65"/>
+  </svg>
+  <div class="eyebrow">一盏灯 · 四场异闻</div>
+  <h1>灯下异闻录</h1>
+  <p class="subtitle">点数成阵，照见纸影深处</p>
+  <p class="title-note">每回合从五张符牌中取舍，凑成对子、三条或顺子。让灯油、遗物与路线，写出每一局不同的答案。</p>
+  <div class="seed-card paper-panel">
+    <label for="seed-input">行旅种子</label>
+    <input id="seed-input" value="123" maxlength="20" autocomplete="off" aria-label="行旅种子">
+    <button class="btn btn-primary" onclick="startGame()">提灯出发</button>
+  </div>
+  <p class="mini-rule">点数 1–9 · 选择组合再打出 · 无网络离线可玩</p>
+</section>
+
+<section id="battle-preview-screen" class="screen">
+  <div class="preview-card paper-panel">
+    <div class="eyebrow" id="preview-kicker">入夜前 · 战前预览</div>
+    <div class="preview-art" id="preview-art"></div>
+    <h1 class="preview-name" id="preview-name">墨影</h1>
+    <div class="preview-stats">
+      <div class="preview-stat">精怪气血<strong id="preview-hp">40</strong></div>
+      <div class="preview-stat">本回合意图<strong id="preview-attack">攻击 6</strong></div>
+      <div class="preview-stat">行程<strong id="preview-stage">第一战</strong></div>
+    </div>
+    <p class="preview-mechanic" id="preview-mechanic"></p>
+    <button class="btn btn-primary" id="preview-enter-btn" onclick="enterBattle()">点灯开战</button>
+  </div>
+</section>
+
+<section id="game-screen" class="screen">
+  <div class="game-layout">
+    <header class="top-bar">
+      <div class="brand-mini">🏮 灯下异闻录</div>
+      <div class="top-stats">
+        <span>第 <b id="tb-stage">1</b>/4 战</span><span>回合 <b id="tb-turn">1</b></span>
+        <span>💰 <b id="tb-gold">0</b></span><span>🪙 存钱 <b id="tb-bank">0</b></span>
+        <span class="top-seed">种子 <b id="tb-seed">123</b></span>
+      </div>
+    </header>
+    <main class="battle-area">
+      <div id="enemy-zone" class="enemy-zone"></div>
+      <div id="guide-box" class="tutorial-bar" aria-live="polite">
+        <span id="guide-step" class="tutorial-step"></span><span id="guide-text" class="tutorial-text"></span>
+        <button id="guide-skip" class="btn btn-small" onclick="skipTutorial()">跳过引导</button>
+      </div>
+      <div id="combo-preview" class="combo-preview" aria-live="polite">
+        <span>点选符牌，预览组合效果。</span><span class="combo-oil">灯油 3/10</span>
+      </div>
+      <div class="hand-zone-wrap">
+        <div class="hand-label"><span><strong>手牌</strong> · 点击选中，再打出有效组合</span><span id="hand-count">0 张</span></div>
+        <div class="hand" id="hand-zone" aria-label="手牌区"></div>
+        <div class="hand-actions">
+          <button class="btn btn-primary" id="btn-play-combo" onclick="playSelected()" disabled>打出组合</button>
+          <button class="btn" id="btn-endturn" onclick="endTurn()">结束回合</button>
+        </div>
+      </div>
+    </main>
+    <aside class="side-panel">
+      <div class="side-block">
+        <div class="player-title">提灯人</div><div class="player-hp-bar"><div id="php-fill" class="player-hp-fill" style="width:100%"></div></div>
+        <div class="player-hp-line"><span id="php-text">60/60</span><span id="pshield-text" class="shield-value"></span></div>
+        <div class="oil-line"><span>灯油 <b id="oil-text">3/10</b></span><span id="oil-dots" class="oil-dots"></span></div>
+      </div>
+      <div class="side-block"><div class="side-title">已选路线</div><div id="route-display" class="route-chip">尚未分路</div></div>
+      <div class="side-block"><div class="side-title">随身遗物 · 上限 4</div><div id="relic-list" class="relic-list"><div class="relic-empty">尚无遗物，路上留心灯影。</div></div></div>
+      <div class="side-block"><div class="side-title">灯下札记</div><div id="battle-log" class="log-box">火苗初定，等候第一手符牌。</div></div>
+      <button class="btn deck-button" onclick="showDeck()">查看牌组</button>
+    </aside>
+  </div>
+</section>
+
+<section id="route-screen" class="screen">
+  <div class="choice-wrap">
+    <div class="eyebrow" style="text-align:center">首战之后 · 只能选一条</div>
+    <h1 class="screen-heading">前路有两盏灯</h1>
+    <p class="screen-subheading">此行路线一经选定便不会更改，收益与代价会伴你到终局。</p>
+    <div class="choice-grid">
+      <button class="choice-card" data-route="lantern" onclick="chooseRoute('lantern')">
+        <div class="choice-mark">🏮</div><h3>灯油之路</h3>
+        <p>每场战斗后额外回复 3 点灯油，让关键回合多一份余裕。</p>
+        <p>灯火也会引来精怪：所有敌人的攻击力增加 2。</p><span class="choice-tag">续航 ↑　受击 ↑</span>
+      </button>
+      <button class="choice-card" data-route="alley" onclick="chooseRoute('alley')">
+        <div class="choice-mark">🌘</div><h3>暗巷</h3>
+        <p>避开灯火，敌人攻击维持原值。</p><p>巷中商贩更好说话：商店商品价格打八折。</p><span class="choice-tag">受击不变　商店折扣</span>
+      </button>
+    </div>
+    <p class="choice-footer">选定后继续挑一件遗物，随后进入集市。</p>
+  </div>
+</section>
+
+<section id="relic-screen" class="screen">
+  <div class="choice-wrap">
+    <div class="eyebrow" style="text-align:center">灯下拾遗 · 任选一件</div>
+    <h1 class="screen-heading">纸页里有旧物</h1>
+    <p id="relic-choice-note" class="screen-subheading">遗物会改变后续出牌。重复遗物效果可以叠加，最多携带四件。</p>
+    <div id="relic-choice-grid" class="choice-grid"></div>
+  </div>
+</section>
+
+<section id="shop-screen" class="screen">
+  <div class="shop-wrap paper-panel">
+    <div class="shop-top">
+      <div><div class="eyebrow">战间休整 · 货物随种子而定</div><h1>灯下集市</h1></div>
+      <div class="shop-balances">
+        <span class="balance-pill">💰 可用 <b id="shop-gold">0</b></span>
+        <span class="balance-pill">🏦 存钱 <b id="shop-bank">0</b></span>
+        <span class="balance-pill">🕯 遗物 <b id="shop-relic-count">0</b>/4</span>
+      </div>
+    </div>
+    <div class="shop-layout">
+      <div id="shop-grid" class="shop-grid"></div>
+      <aside class="shop-side">
+        <h3>钱庄存息</h3>
+        <p>把金币存入钱庄，下一场战斗结算时按余额的 10% 付息，每战最多 +5。存进去的钱不能直接买货。</p>
+        <div class="bank-controls">
+          <input id="bank-amount" type="number" min="1" step="1" value="10" aria-label="存取金币数量">
+          <button class="btn btn-small" onclick="adjustBank('deposit')">存入</button>
+          <button class="btn btn-small" onclick="adjustBank('withdraw')">取出</button>
+        </div>
+        <p id="interest-note" class="interest-note">下场预计利息 +0</p>
+      </aside>
+    </div>
+    <div class="shop-bottom">
+      <span class="shop-footnote">集市售有两件随机遗物、一张符牌与一份灯火疗愈。价格折扣会叠加。</span>
+      <button class="btn btn-primary" data-leave-shop onclick="leaveShop()">离开集市</button>
+    </div>
+  </div>
+</section>
+
+<section id="result-screen" class="screen">
+  <div class="result-card paper-panel">
+    <div class="eyebrow" style="text-align:center">行旅记录</div><h1 id="result-title">战斗胜利</h1>
+    <div id="result-modal"></div>
+    <button class="btn btn-primary" id="result-btn" onclick="afterResult()">继续</button>
+  </div>
+</section>
+
+<div id="deck-overlay" onclick="if(event.target===this)closeDeck()">
+  <div class="deck-modal paper-panel">
+    <h2>当前牌组</h2><p id="deck-summary" class="deck-summary"></p>
+    <div id="deck-view-content" class="deck-grid"></div>
+    <div class="deck-close"><button class="btn" onclick="closeDeck()">收起牌组</button></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+const RELICS=[
+  {id:'lampwick',name:'灯芯',icon:'🪔',desc:'对子伤害 +50%'},
+  {id:'broken-ink',name:'碎墨',icon:'🖋',desc:'顺子伤害 +80%'},
+  {id:'thick-paper',name:'厚纸',icon:'📜',desc:'每回合额外回复 1 灯油'},
+  {id:'copper-wire',name:'铜线',icon:'〰',desc:'三条少消耗 1 灯油，最低 1'},
+  {id:'dark-case',name:'暗匣',icon:'🧰',desc:'每回合获得 3 点护盾'},
+  {id:'wax-seal',name:'蜡封',icon:'🔴',desc:'敌人攻击力 -2'},
+  {id:'remnant-page',name:'残页',icon:'🍂',desc:'每场战斗首张牌免费'},
+  {id:'golden-toad',name:'金蟾',icon:'🐸',desc:'商店价格 -20%'}
+];
+const STAGES=[
+  {name:'墨影',hp:40,atk:6,kind:'ink',mechanic:'没有特殊招式，每回合攻击 6。先用对子熟悉符牌节奏。'},
+  {name:'蚀墨',hp:55,atk:8,kind:'eater',mechanic:'每回合开始时偷走手牌中点数最大的一张，放入暂存区；战斗结束归还。小点数组合仍能奏效。'},
+  {name:'暗灯',hp:50,atk:5,kind:'screecher',mechanic:'每回合开始时往手牌塞入一张点数为 0 的墨屑废牌。废牌会干扰组合，但可留到回合结束弃掉。'},
+  {name:'焚卷者',hp:100,atk:10,kind:'boss',mechanic:'第一阶段攻击 10。气血低于 50 后进入第二阶段，攻击 12，并在每个新回合烧毁手牌中点数最大的一张。'}
+];
+const ROUTES={
+  lantern:{id:'lantern',name:'灯油之路',desc:'战后额外回复 3 灯油；敌人攻击 +2。'},
+  alley:{id:'alley',name:'暗巷',desc:'敌人攻击不变；商店价格打八折。'}
+};
+let G={};
+let rngState=1;
+let cardId=0;
+let toastTimer=0;
+
+function seedFromText(text){
+  const value=(text||'').trim();
+  if(/^\d+$/.test(value))return (parseInt(value,10)>>>0)||42;
+  let hash=2166136261;
+  for(let i=0;i<value.length;i++){hash^=value.charCodeAt(i);hash=Math.imul(hash,16777619)}
+  return (hash>>>0)||42;
+}
+function initRng(value){rngState=value>>>0}
+function random(){
+  let t=rngState+=0x6D2B79F5;
+  t=Math.imul(t^(t>>>15),t|1);
+  t^=t+Math.imul(t^(t>>>7),t|61);
+  return ((t^(t>>>14))>>>0)/4294967296;
+}
+function randomInt(min,max){return min+Math.floor(random()*(max-min+1))}
+function shuffle(array){
+  for(let i=array.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[array[i],array[j]]=[array[j],array[i]]}
+  return array;
+}
+function pick(array){return array[Math.floor(random()*array.length)]}
+function makeCard(num,junk){
+  const id=++cardId;
+  if(junk)return{id:id,num:0,name:'墨屑',suit:'junk',junk:true};
+  const suits=['paper','jade','rust','night'];
+  return{id:id,num:num,name:'符牌',suit:suits[(id+num)%suits.length],junk:false};
+}
+function createStartingDeck(){
+  const deck=[];
+  for(let n=1;n<=9;n++){
+    const count=n<=3?4:3;
+    for(let i=0;i<count;i++)deck.push(makeCard(n,false));
+  }
+  return shuffle(deck);
+}
+function initGameState(value){
+  cardId=0;
+  G={
+    seed:value,stage:1,turn:1,
+    hp:60,maxHp:60,shield:0,oil:3,maxOil:10,
+    gold:14,bank:0,totalGoldEarned:0,totalInterest:0,
+    deck:createStartingDeck(),hand:[],discard:[],playedThisTurn:[],selected:[],seized:[],destroyed:[],
+    relics:[],route:null,enemy:null,firstCardFreeRemaining:0,turnsThisBattle:0,
+    battleOver:false,tutorial:{active:true,step:0},lastWon:false,shopItems:[],
+    lastReward:null,lastMessage:'火苗初定，等候第一手符牌。'
+  };
+}
+function showToast(message){
+  const toast=document.getElementById('toast');
+  toast.textContent=message;toast.classList.add('show');
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove('show'),1900);
+}
+function showScreen(id){
+  document.querySelectorAll('.screen').forEach(screen=>screen.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+}
+function relicCount(id){return G.relics.filter(relic=>relic===id).length}
+function relicInfo(id){return RELICS.find(item=>item.id===id)}
+function relicPriceFactor(){return Math.pow(.8,relicCount('golden-toad')+(G.route==='alley'?1:0))}
+function shopPrice(base){return Math.max(1,Math.ceil(base*relicPriceFactor()))}
+function effectiveAttack(base){return Math.max(1,base+(G.route==='lantern'?2:0)-2*relicCount('wax-seal'))}
+function currentEnemyBaseAttack(){if(!G.enemy)return 0;return G.enemy.kind==='boss'&&G.enemy.phase===2?12:G.enemy.atk}
+
+function renderEnemyArt(kind){
+  if(kind==='boss')return '<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M21 88c-8-24 4-55 25-61l-5-16 19 10 19-10-5 17c20 8 33 35 25 60-6 18-21 25-39 25S27 106 21 88z" fill="#38231b" stroke="#201611" stroke-width="4"/><path d="M27 55c9-18 20-25 33-25s26 7 34 25l-9-6-8 9-8-10-9 9-9-9-8 10-8-8z" fill="#72513a"/><ellipse cx="43" cy="68" rx="9" ry="6" fill="#edb54c"/><ellipse cx="77" cy="68" rx="9" ry="6" fill="#edb54c"/><path d="M48 91q12 10 24 0" fill="none" stroke="#bd5739" stroke-width="5" stroke-linecap="round"/><path d="M31 46l-10-18 22 8M89 46l10-18-22 8" fill="#38231b" stroke="#201611" stroke-width="3"/></svg>';
+  if(kind==='ink')return '<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M60 13c8 15 31 21 36 42 6 25-10 49-36 53-26-4-42-28-36-53 5-21 28-27 36-42z" fill="#383029"/><path d="M33 52q12-13 26 0t28 0" fill="none" stroke="#76634c" stroke-width="7" stroke-linecap="round"/><circle cx="47" cy="69" r="4" fill="#e0aa4f"/><circle cx="73" cy="69" r="4" fill="#e0aa4f"/><path d="M45 86q15 9 30 0" fill="none" stroke="#aa5839" stroke-width="4" stroke-linecap="round"/></svg>';
+  if(kind==='eater')return '<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M24 76c0-28 16-48 36-48s36 20 36 48c0 18-15 30-36 30S24 94 24 76z" fill="#3d3028"/><path d="M32 43 22 19l27 12M88 43l10-24-27 12" fill="#514033" stroke="#30231c" stroke-width="3"/><ellipse cx="46" cy="64" rx="8" ry="10" fill="#d6a24a"/><ellipse cx="74" cy="64" rx="8" ry="10" fill="#d6a24a"/><path d="M43 84q17-18 34 0-17 21-34 0z" fill="#a84c35"/><path d="M50 82v9m10-12v13m10-10v9" stroke="#f3dfbb" stroke-width="3"/></svg>';
+  return '<svg viewBox="0 0 120 120" aria-hidden="true"><path d="M23 84c0-14 8-26 20-32 2-18 10-31 17-39 8 10 16 22 18 39 12 6 19 18 19 32 0 17-16 24-37 24S23 101 23 84z" fill="#4b382b"/><path d="M42 57q18-17 36 0" fill="none" stroke="#8d6740" stroke-width="6" stroke-linecap="round"/><circle cx="46" cy="72" r="4" fill="#e6b953"/><circle cx="74" cy="72" r="4" fill="#e6b953"/><path d="M52 90q8 7 16 0" fill="none" stroke="#b85034" stroke-width="4" stroke-linecap="round"/></svg>';
+}
+function setupPreview(){
+  const spec=STAGES[G.stage-1];
+  const attack=effectiveAttack(spec.atk);
+  document.getElementById('preview-kicker').textContent='行程 '+String(G.stage).padStart(2,'0')+' · 战前预览';
+  document.getElementById('preview-art').innerHTML=renderEnemyArt(spec.kind);
+  document.getElementById('preview-name').textContent=spec.name;
+  document.getElementById('preview-hp').textContent=spec.hp;
+  document.getElementById('preview-attack').textContent='攻击 '+attack;
+  document.getElementById('preview-stage').textContent=G.stage===4?'终局首领':'第 '+G.stage+' 战';
+  document.getElementById('preview-mechanic').textContent=spec.mechanic+(G.route==='lantern'?' 灯油之路使其攻击再增加 2。':G.route==='alley'?' 暗巷不增加敌人攻击。':'')+(relicCount('wax-seal')?' 蜡封令实际攻击再减少 '+(2*relicCount('wax-seal'))+'。':'');
+  document.getElementById('preview-enter-btn').textContent=G.stage===4?'迎战焚卷者':'进入战斗';
+  showScreen('battle-preview-screen');
+}
+function startGame(){
+  const raw=document.getElementById('seed-input').value.trim();
+  if(!raw)document.getElementById('seed-input').value=String(Date.now()>>>0);
+  const value=seedFromText(document.getElementById('seed-input').value);
+  initRng(value);initGameState(value);setupPreview();
+}
+function enterBattle(){setupBattle();showScreen('game-screen')}
+function ensureOpeningPair(){
+  const counts={};
+  G.hand.forEach(card=>{if(card.num>0)counts[card.num]=(counts[card.num]||0)+1});
+  if(Object.values(counts).some(count=>count>=2))return;
+  const replacementIndex=G.hand.findIndex(card=>card.num>0);
+  const deckIndex=G.deck.findIndex(card=>card.num>0&&G.hand.some(handCard=>handCard.num===card.num));
+  if(replacementIndex<0||deckIndex<0)return;
+  const old=G.hand[replacementIndex];
+  G.hand[replacementIndex]=G.deck.splice(deckIndex,1)[0];G.deck.push(old);
+}
+function drawCards(amount){
+  for(let i=0;i<amount;i++){
+    if(!G.deck.length){if(!G.discard.length)return;G.deck=shuffle(G.discard);G.discard=[]}
+    G.hand.push(G.deck.pop());
+  }
+}
+function beginTurn(firstTurn){
+  if(!firstTurn){G.oil=Math.min(G.maxOil,G.oil+3+relicCount('thick-paper'));G.turn++}
+  G.turnsThisBattle++;G.shield+=3*relicCount('dark-case');drawCards(5);
+  if(G.stage===1&&firstTurn)ensureOpeningPair();
+  if(G.enemy.kind==='eater'){
+    let idx=-1;
+    for(let i=0;i<G.hand.length;i++)if(G.hand[i].num>0&&(idx<0||G.hand[i].num>G.hand[idx].num))idx=i;
+    if(idx>=0){const stolen=G.hand.splice(idx,1)[0];G.seized.push(stolen);G.lastMessage='蚀墨吞走了点数 '+stolen.num+' 的符牌。'}
+  }else if(G.enemy.kind==='screecher'){
+    G.hand.push(makeCard(0,true));G.lastMessage='暗灯在手牌间塞入一张墨屑废牌。';
+  }else if(G.enemy.kind==='boss'&&G.enemy.phase===2){
+    let idx=-1;
+    for(let i=0;i<G.hand.length;i++)if(G.hand[i].num>0&&(idx<0||G.hand[i].num>G.hand[idx].num))idx=i;
+    if(idx>=0){const destroyed=G.hand.splice(idx,1)[0];G.destroyed.push(destroyed);G.lastMessage='焚卷者烧毁了点数 '+destroyed.num+' 的符牌。'}
+  }
+  G.selected=[];renderAll();
+}
+function setupBattle(){
+  const spec=STAGES[G.stage-1];
+  G.enemy={name:spec.name,hp:spec.hp,maxHp:spec.hp,atk:spec.atk,kind:spec.kind,phase:1,dead:false};
+  G.turn=1;G.turnsThisBattle=0;G.shield=0;
+  G.hand=[];G.discard=[];G.playedThisTurn=[];G.selected=[];G.seized=[];G.destroyed=[];
+  G.battleOver=false;G.firstCardFreeRemaining=relicCount('remnant-page');
+  G.deck=shuffle([...G.deck,...G.discard]);beginTurn(true);
+}
+function selectedCards(){return G.selected.map(id=>G.hand.find(card=>card.id===id)).filter(Boolean)}
+function detectCombo(cards){
+  if(cards.length===2&&cards[0].num>0&&cards[0].num===cards[1].num)return{type:'pair',name:'对子',base:cards.reduce((sum,card)=>sum+card.num,0)*2,cost:1};
+  if(cards.length===3&&cards.every(card=>card.num>0&&card.num===cards[0].num))return{type:'triple',name:'三条',base:cards.reduce((sum,card)=>sum+card.num,0)*3,cost:2};
+  if(cards.length>=3&&cards.every(card=>card.num>0)){
+    const nums=cards.map(card=>card.num).sort((a,b)=>a-b);
+    const unique=new Set(nums);
+    if(unique.size===nums.length&&nums.every((num,index)=>index===0||num===nums[index-1]+1))return{type:'straight',name:'顺子',base:Math.floor(nums.reduce((sum,num)=>sum+num,0)*1.5),cost:1};
+  }
+  return null;
+}
+function comboDamage(combo){
+  let damage=combo.base;
+  if(combo.type==='pair')damage=Math.floor(damage*Math.pow(1.5,relicCount('lampwick')));
+  if(combo.type==='straight')damage=Math.floor(damage*Math.pow(1.8,relicCount('broken-ink')));
+  return damage;
+}
+function comboOilCost(combo){
+  let cost=combo.cost;
+  if(combo.type==='triple')cost=Math.max(1,cost-relicCount('copper-wire'));
+  if(G.firstCardFreeRemaining>0)cost=Math.max(0,cost-1);
+  return cost;
+}
+function updateTutorialForSelection(combo){
+  if(!G.tutorial.active)return;
+  if(G.tutorial.step===0&&G.selected.length>0)G.tutorial.step=1;
+  if(G.selected.length>=2&&combo)G.tutorial.step=2;
+  renderTutorial();
+}
+function renderTutorial(){
+  const bar=document.getElementById('guide-box');
+  if(!G.tutorial||!G.tutorial.active){bar.style.display='none';return}
+  bar.style.display='flex';
+  const step=G.tutorial.step;
+  const messages=['① 单击一张符牌选中它。','② 再选一张同点数符牌，观察组合预览。','③ 确认对子与灯油消耗，再打出组合。','④ 结束回合，未出的手牌会弃掉。'];
+  if(step>=4){
+    document.getElementById('guide-step').textContent='引导完成';
+    document.getElementById('guide-text').textContent='往后每回合发五张牌，取舍组合与灯油。';
+    document.getElementById('guide-skip').style.display='none';
+  }else{
+    document.getElementById('guide-step').textContent='新手引导 '+(step+1)+'/4';
+    document.getElementById('guide-text').textContent=messages[step];
+    document.getElementById('guide-skip').style.display='';
+  }
+}
+function skipTutorial(){G.tutorial.active=false;document.getElementById('guide-box').style.display='none'}
+function cardMarkup(card,selected){
+  const suitClass=card.junk?'card-junk':'card-'+card.suit;
+  const top=card.junk?'废页':'符牌';
+  const aria=card.junk?'墨屑废牌，不能组成组合':'点数 '+card.num+' 符牌';
+  return '<button type="button" class="card '+suitClass+(selected?' selected':'')+'" data-cid="'+card.id+'" onclick="playCard('+card.id+')" aria-pressed="'+(selected?'true':'false')+'" aria-label="'+aria+'">'+
+    '<span class="card-inner"><span class="card-topline"><span>'+top+'</span><span>灯下</span></span>'+
+    '<span class="card-num">'+(card.junk?'·':card.num)+'</span><span class="card-mark">'+(card.junk?'墨迹扰阵':'点数牌')+'</span>'+
+    '<span class="card-seal">照影符 · '+(card.junk?'不可出':card.num)+'</span></span></button>';
+}
+function playCard(id){
+  if(G.battleOver)return;
+  if(!G.hand.some(card=>card.id===id))return;
+  const index=G.selected.indexOf(id);
+  if(index>=0)G.selected.splice(index,1);
+  else{if(G.selected.length>=5){showToast('一组最多选择五张符牌。');return}G.selected.push(id)}
+  const combo=detectCombo(selectedCards());updateTutorialForSelection(combo);renderAll();
+}
+function renderHand(){
+  const zone=document.getElementById('hand-zone');
+  zone.innerHTML=G.hand.map(card=>cardMarkup(card,G.selected.includes(card.id))).join('');
+  document.getElementById('hand-count').textContent=G.hand.length+' 张';
+  const cards=selectedCards(),combo=detectCombo(cards),playButton=document.getElementById('btn-play-combo');
+  const oilCost=combo?comboOilCost(combo):0;
+  playButton.disabled=!combo||G.oil<oilCost||G.battleOver;
+  playButton.textContent=combo?'打出'+combo.name:'打出组合';
+  renderComboPreview(combo,cards);
+}
+function renderComboPreview(combo,cards){
+  const el=document.getElementById('combo-preview'),oil=document.createElement('span');
+  oil.className='combo-oil';oil.textContent='灯油 '+G.oil+'/'+G.maxOil;
+  let description='';
+  if(!cards.length)description='单击手牌选牌：对子 2 张同点，三条 3 张同点，顺子 3 张以上连续点数。';
+  else if(!combo&&cards.length===1)description='已选点数 '+cards[0].num+'。再选一张同点数做对子，或选连续点数组成顺子。';
+  else if(!combo)description='所选点数暂未成阵。试试两张同点数、三张同点数，或三张以上连续点数。';
+  else{
+    const damage=comboDamage(combo),cost=comboOilCost(combo),amount=cards.map(card=>card.num).join(' + ');
+    description='<strong>【'+combo.name+'】</strong> '+amount+' → 伤害 '+damage+'；消耗灯油 '+cost+(G.firstCardFreeRemaining>0?'（残页减免 1）':'')+'。';
+  }
+  el.innerHTML='<span>'+description+'</span>';el.appendChild(oil);
+}
+function renderEnemy(){
+  const e=G.enemy;if(!e)return;
+  const phase=e.kind==='boss'?(e.phase===2?'第二阶段 · 烧页':'第一阶段 · 焚灯'):'';
+  let special='攻击 '+effectiveAttack(currentEnemyBaseAttack());
+  if(e.kind==='eater')special='每回合偷最大点数 · 攻击 '+effectiveAttack(e.atk);
+  if(e.kind==='screecher')special='每回合塞入废牌 · 攻击 '+effectiveAttack(e.atk);
+  if(e.kind==='boss'&&e.phase===2)special='攻击 12 · 每回合烧毁最大点数牌';
+  const percent=Math.max(0,e.hp/e.maxHp*100);
+  document.getElementById('enemy-zone').innerHTML=
+    '<div class="enemy-card"><div class="enemy-art">'+renderEnemyArt(e.kind)+'</div>'+
+    '<div class="enemy-name">'+e.name+'</div><div class="enemy-phase">'+phase+'</div>'+
+    '<div class="enemy-hp-bar"><div class="enemy-hp-fill" style="width:'+percent+'%"></div><div class="enemy-hp-text">'+e.hp+' / '+e.maxHp+'</div></div>'+
+    '<div class="enemy-intent">本回合：'+special+'</div></div>';
+}
+function renderPlayer(){
+  document.getElementById('php-fill').style.width=Math.max(0,G.hp/G.maxHp*100)+'%';
+  document.getElementById('php-text').textContent=G.hp+'/'+G.maxHp;
+  document.getElementById('pshield-text').textContent=G.shield>0?'护盾 '+G.shield:'';
+  document.getElementById('oil-text').textContent=G.oil+'/'+G.maxOil;
+  let dots='';for(let i=0;i<G.maxOil;i++)dots+='<span class="oil-dot'+(i<G.oil?' full':'')+'"></span>';
+  document.getElementById('oil-dots').innerHTML=dots;
+  document.getElementById('tb-stage').textContent=G.stage;document.getElementById('tb-turn').textContent=G.turn;
+  document.getElementById('tb-gold').textContent=G.gold;document.getElementById('tb-bank').textContent=G.bank;document.getElementById('tb-seed').textContent=G.seed;
+  document.getElementById('route-display').textContent=G.route?ROUTES[G.route].name+'：'+ROUTES[G.route].desc:'尚未分路';
+  const list=document.getElementById('relic-list');
+  if(!G.relics.length)list.innerHTML='<div class="relic-empty">尚无遗物，路上留心灯影。</div>';
+  else list.innerHTML=G.relics.map(id=>{const r=relicInfo(id);return '<div class="relic-chip"><b>'+r.icon+' '+r.name+'</b> · '+r.desc+'</div>'}).join('');
+  document.getElementById('battle-log').textContent=G.lastMessage||'符牌落定。';
+}
+function renderAll(){renderEnemy();renderHand();renderPlayer();renderTutorial();document.getElementById('btn-endturn').disabled=G.battleOver}
+function floatAt(element,text){
+  if(!element)return;
+  const rect=element.getBoundingClientRect(),node=document.createElement('div');
+  node.className='float-text';node.textContent=text;node.style.left=(rect.left+rect.width/2-14)+'px';node.style.top=(rect.top+12)+'px';
+  document.body.appendChild(node);setTimeout(()=>node.remove(),950);
+}
+function updateBossPhase(){
+  if(G.enemy.kind==='boss'&&G.enemy.phase===1&&G.enemy.hp<50){
+    G.enemy.phase=2;G.lastMessage='焚卷者撕开第二卷：攻击升至 12，之后每回合烧毁一张手牌。';showToast('焚卷者进入第二阶段！');
+  }
+}
+function dealDamage(amount){
+  G.enemy.hp=Math.max(0,G.enemy.hp-amount);floatAt(document.querySelector('.enemy-card'),'-'+amount);
+  updateBossPhase();if(G.enemy.hp===0){G.enemy.dead=true;G.battleOver=true}
+}
+function playSelected(){
+  if(G.battleOver)return;
+  const cards=selectedCards(),combo=detectCombo(cards);
+  if(!combo){showToast('先选成对子、三条或顺子。');return}
+  const cost=comboOilCost(combo);
+  if(G.oil<cost){showToast('灯油不足，结束回合可回复 3 点。');return}
+  const damage=comboDamage(combo),chosen=new Set(G.selected);
+  G.hand=G.hand.filter(card=>!chosen.has(card.id));G.playedThisTurn.push(...cards);
+  G.oil-=cost;if(G.firstCardFreeRemaining>0)G.firstCardFreeRemaining--;
+  G.selected=[];dealDamage(damage);
+  G.lastMessage='打出'+combo.name+'，造成 '+damage+' 点伤害，消耗 '+cost+' 点灯油。';
+  if(G.tutorial.active&&G.tutorial.step<3)G.tutorial.step=3;
+  if(G.enemy.dead){renderAll();settleBattle(true);return}
+  renderAll();
+}
+function discardHand(){
+  for(const card of G.hand)if(!card.junk)G.discard.push(card);
+  for(const card of G.playedThisTurn)if(!card.junk)G.discard.push(card);
+  G.hand=[];G.playedThisTurn=[];G.selected=[];
+}
+function endTurn(){
+  if(G.battleOver)return;
+  discardHand();
+  const attack=effectiveAttack(currentEnemyBaseAttack());
+  let damage=attack;const absorbed=Math.min(G.shield,damage);
+  G.shield-=absorbed;damage-=absorbed;G.hp=Math.max(0,G.hp-damage);
+  G.lastMessage=damage>0?'精怪攻击 '+attack+'，护盾挡下 '+absorbed+'，提灯人受伤 '+damage+'。':'精怪攻击 '+attack+'，护盾完全挡住了这一击。';
+  if(G.hp<=0){G.battleOver=true;settleBattle(false);return}
+  if(G.tutorial.active&&G.tutorial.step>=3)G.tutorial.step=4;
+  beginTurn(false);renderAll();
+}
+function settleBattle(won){
+  if(!won){
+    G.lastWon=false;
+    document.getElementById('result-modal').innerHTML='<p class="result-flavor">灯火熄在第 '+G.stage+' 战 · '+STAGES[G.stage-1].name+'。</p>'+
+      '<div class="result-row"><span>到达回合</span><b>'+G.turn+'</b></div><div class="result-row"><span>剩余生命</span><b>0 / '+G.maxHp+'</b></div><div class="result-row"><span>行旅种子</span><b>'+G.seed+'</b></div>';
+    document.getElementById('result-title').textContent='灯灭';document.getElementById('result-btn').textContent='回到灯前重开';showScreen('result-screen');return;
+  }
+  const recoveredCards=[...G.deck,...G.discard,...G.hand,...G.playedThisTurn,...G.seized].filter(card=>!card.junk);
+  G.deck=recoveredCards;G.discard=[];G.hand=[];G.playedThisTurn=[];G.selected=[];G.seized=[];
+  const reward=randomInt(8,12),interest=Math.min(5,Math.floor(G.bank*.1));
+  G.bank+=interest;G.gold+=reward;G.totalGoldEarned+=reward;G.totalInterest+=interest;
+  const healing=G.stage<4?Math.min(8,G.maxHp-G.hp):0;G.hp+=healing;
+  const routeOil=G.route==='lantern'?3:0;G.oil=Math.min(G.maxOil,G.oil+3+routeOil);
+  G.lastWon=true;G.lastReward={reward:reward,interest:interest,healing:healing,routeOil:routeOil};
+  const final=G.stage===4;
+  document.getElementById('result-title').textContent=final?'焚卷已熄':'战斗胜利';
+  document.getElementById('result-modal').innerHTML=
+    '<p class="result-flavor">'+(final?'四场异闻至此落定。':'灯火略稳，前路仍有回声。')+'</p>'+
+    '<div class="result-row"><span>本场用时</span><b>'+G.turnsThisBattle+' 回合</b></div>'+
+    '<div class="result-row"><span>战斗赏金</span><b>+'+reward+' 金</b></div>'+
+    '<div class="result-row"><span>存钱利息（余额 10%，每战上限 5）</span><b>+'+interest+' 金</b></div>'+
+    '<div class="result-row"><span>存钱余额</span><b>'+G.bank+' 金</b></div>'+
+    (healing?'<div class="result-row"><span>战后灯火回暖</span><b>+'+healing+' 生命</b></div>':'')+
+    (routeOil?'<div class="result-row"><span>灯油之路回补</span><b>+'+routeOil+' 灯油</b></div>':'')+
+    '<div class="result-row total"><span>当前可用金币</span><b>'+G.gold+' 金</b></div><p class="result-flavor">遗物 '+G.relics.length+'/4 · 牌组 '+G.deck.length+' 张</p>';
+  document.getElementById('result-btn').textContent=final?'再开一局':'继续前行';showScreen('result-screen');
+}
+function afterResult(){
+  if(!G.lastWon){returnToTitle();return}
+  if(G.stage===4){returnToTitle();return}
+  if(G.stage===1&&!G.route){showScreen('route-screen');return}
+  openShop();
+}
+function chooseRoute(id){
+  if(G.route||!ROUTES[id])return;
+  G.route=id;G.lastMessage='选定'+ROUTES[id].name+'。'+ROUTES[id].desc;showRelicDraft();
+}
+function showRelicDraft(){
+  const options=shuffle([...RELICS]).slice(0,2);
+  document.getElementById('relic-choice-grid').innerHTML=options.map(item=>
+    '<button type="button" class="choice-card relic-pick" data-relic="'+item.id+'" onclick="chooseRelic(\''+item.id+'\')">'+
+    '<div class="choice-mark">'+item.icon+'</div><h3>'+item.name+'</h3><p>'+item.desc+'</p><span class="choice-tag">加入遗物 · 效果可叠加</span></button>'
+  ).join('');
+  document.getElementById('relic-choice-note').textContent=G.relics.length>=4?'已满四件，选择一件替换最早获得的遗物。':'遗物会改变后续出牌。重复遗物效果可以叠加，最多携带四件。';
+  showScreen('relic-screen');
+}
+function chooseRelic(id){
+  if(!relicInfo(id))return;
+  if(G.relics.length>=4)G.relics.shift();
+  G.relics.push(id);G.lastMessage='拾得'+relicInfo(id).name+'：'+relicInfo(id).desc+'。';openShop();
+}
+function openShop(){
+  G.shopItems=[
+    {kind:'relic',relicId:pick(RELICS).id,basePrice:randomInt(15,25),sold:false},
+    {kind:'relic',relicId:pick(RELICS).id,basePrice:randomInt(15,25),sold:false},
+    {kind:'card',num:randomInt(4,9),basePrice:randomInt(11,18),sold:false},
+    {kind:'heal',basePrice:12,sold:false}
+  ];
+  if(G.shopItems[0].relicId===G.shopItems[1].relicId)G.shopItems[1].relicId=RELICS.find(relic=>relic.id!==G.shopItems[0].relicId).id;
+  renderShop();showScreen('shop-screen');
+}
+function renderShop(){
+  document.getElementById('shop-gold').textContent=G.gold;document.getElementById('shop-bank').textContent=G.bank;document.getElementById('shop-relic-count').textContent=G.relics.length;
+  const grid=document.getElementById('shop-grid');
+  grid.innerHTML=G.shopItems.map((item,index)=>{
+    const price=shopPrice(item.basePrice);item.price=price;
+    const relic=item.kind==='relic'?relicInfo(item.relicId):null;
+    const name=relic?relic.name:item.kind==='card'?'扩充牌组 · '+item.num+' 点符牌':'灯火疗愈';
+    const desc=relic?relic.desc:item.kind==='card'?'添入一张 '+item.num+' 点符牌，丰富下一手组合。':'恢复 14 点生命，不超过生命上限。';
+    const icon=relic?relic.icon:item.kind==='card'?'🃏':'🫖';
+    const disabled=item.sold||G.gold<price||(item.kind==='relic'&&G.relics.length>=4);
+    const status=item.sold?'已售出':item.kind==='relic'&&G.relics.length>=4?'遗物已满':G.gold<price?'金币不足':'点击购买';
+    const attr=relic?' data-relic="'+relic.id+'"':'';
+    return '<button type="button" class="shop-item"'+attr+' onclick="buyItem('+index+')" '+(disabled?'disabled':'')+'>'+
+      '<div class="item-icon">'+icon+'</div><div class="item-name">'+name+'</div><div class="item-desc">'+desc+'</div><div class="price">💰 '+price+' 金 · '+status+'</div></button>';
+  }).join('');
+  document.getElementById('interest-note').textContent='下场结算预计利息 +'+Math.min(5,Math.floor(G.bank*.1))+' 金（当前存款 '+G.bank+'）。';
+}
+function buyItem(index){
+  const item=G.shopItems[index];if(!item||item.sold)return;
+  const price=shopPrice(item.basePrice);
+  if(item.kind==='relic'&&G.relics.length>=4){showToast('遗物栏已满，最多携带四件。');return}
+  if(G.gold<price){showToast('可用金币不足。');return}
+  G.gold-=price;item.sold=true;
+  if(item.kind==='relic'){G.relics.push(item.relicId);G.lastMessage='集市购得'+relicInfo(item.relicId).name+'。重复遗物会叠加效果。'}
+  else if(item.kind==='card'){G.deck.push(makeCard(item.num,false));G.lastMessage='牌组添入一张 '+item.num+' 点符牌。'}
+  else{const restored=Math.min(14,G.maxHp-G.hp);G.hp+=restored;G.lastMessage='灯火疗愈恢复 '+restored+' 点生命。'}
+  showToast(item.kind==='relic'?'遗物已入囊。':item.kind==='card'?'新符牌已加入牌组。':'灯火已恢复。');renderShop();
+}
+function adjustBank(action){
+  const input=document.getElementById('bank-amount');let amount=Math.floor(Number(input.value));
+  if(!Number.isFinite(amount)||amount<1){showToast('请输入大于零的金币数。');return}
+  if(action==='deposit'){
+    amount=Math.min(amount,G.gold);if(amount<1){showToast('手中没有可存入的金币。');return}
+    G.gold-=amount;G.bank+=amount;showToast('存入 '+amount+' 金，下场结算时计息。');
+  }else{
+    amount=Math.min(amount,G.bank);if(amount<1){showToast('钱庄里没有可取出的金币。');return}
+    G.bank-=amount;G.gold+=amount;showToast('取出 '+amount+' 金，可以用于集市购物。');
+  }
+  renderShop();renderPlayer();
+}
+function leaveShop(){G.stage++;setupPreview()}
+function deckCards(){return [...G.deck,...G.discard,...G.hand,...G.playedThisTurn,...G.seized].filter(card=>!card.junk)}
+function showDeck(){
+  const cards=deckCards().sort((a,b)=>a.num-b.num||a.id-b.id),counts={};
+  cards.forEach(card=>counts[card.num]=(counts[card.num]||0)+1);
+  document.getElementById('deck-summary').textContent=cards.length+' 张 · '+Object.keys(counts).sort((a,b)=>a-b).map(num=>num+'点×'+counts[num]).join('　');
+  document.getElementById('deck-view-content').innerHTML=cards.map(card=>'<div class="deck-card"><b>'+card.num+'</b>符牌</div>').join('');
+  document.getElementById('deck-overlay').style.display='flex';
+}
+function closeDeck(){document.getElementById('deck-overlay').style.display='none'}
+function returnToTitle(){showScreen('title-screen');document.getElementById('deck-overlay').style.display='none';document.getElementById('guide-box').style.display='none'}
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeDeck()});
+</script>
+</body>
+</html>

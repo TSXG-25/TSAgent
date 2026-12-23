@@ -4,7 +4,6 @@
 用户偏好事实存储到 SQLite。
 """
 import sqlite3
-import json
 import hashlib
 from pathlib import Path
 from typing import Any, Optional
@@ -89,11 +88,7 @@ def retrieve_summaries(
 ) -> str:
     """Retrieve semantically relevant long-term summaries."""
     try:
-        store = _get_store()
-    except Exception:
-        return ""
-    try:
-        docs_scores = store.similarity_search_with_score(
+        docs_scores = _get_store().similarity_search_with_score(
             query,
             k=k,
             filter={"$and": [{"user_id": user_id}, {"scope": scope}]},
@@ -102,42 +97,13 @@ def retrieve_summaries(
         # A failed scoped query must never degrade into a global query.
         return ""
 
-    if not docs_scores:
-        return ""
-
     texts = []
-    for doc, score in docs_scores:
+    for doc, _ in docs_scores:
         ts = doc.metadata.get("timestamp", "") if doc.metadata else ""
         time_tag = f"[{ts[:16]}] " if ts else ""
         texts.append(f"- {time_tag}{doc.page_content}")
 
     return "\n".join(texts)
-
-
-def retrieve_all_summaries(user_id: str, *, scope: str = "user") -> list[str]:
-    """Get all long-term summaries for a user."""
-    try:
-        store = _get_store()
-    except Exception:
-        return []
-    try:
-        results = store.get(where={"$and": [{"user_id": user_id}, {"scope": scope}]})
-    except Exception:
-        return []
-
-    if not results:
-        return []
-
-    docs = results.get("documents", [])
-    metas = results.get("metadatas", []) or []
-    output = []
-    for i, doc in enumerate(docs):
-        if not doc:
-            continue
-        ts = metas[i].get("timestamp", "") if i < len(metas) and metas[i] else ""
-        time_tag = f"[{ts[:16]}] " if ts else ""
-        output.append(f"{time_tag}{str(doc)}")
-    return output
 
 
 # === User Facts (SQLite) ===
@@ -291,21 +257,18 @@ def _persist_fact(
 
 def get_facts(user_id: str, *, scope: str | None = None) -> dict[str, dict[str, str]]:
     """Get all facts for a user, organized by category."""
-    try:
-        with sqlite3.connect(FACTS_DB_PATH) as conn:
-            if scope is None:
-                rows = conn.execute(
-                    "SELECT category, key, value FROM facts WHERE user_id = ?",
-                    (user_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """SELECT category, key, value FROM facts
-                       WHERE user_id = ? AND scope = ?""",
-                    (user_id, scope),
-                ).fetchall()
-    except Exception:
-        return {}
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        if scope is None:
+            rows = conn.execute(
+                "SELECT category, key, value FROM facts WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT category, key, value FROM facts
+                   WHERE user_id = ? AND scope = ?""",
+                (user_id, scope),
+            ).fetchall()
 
     result: dict[str, dict[str, str]] = {}
     for category, key, value in rows:
@@ -321,21 +284,18 @@ def get_fact(
     scope: str | None = None,
 ) -> str | None:
     """Read one existing fact for decision-time deduplication."""
-    try:
-        with sqlite3.connect(FACTS_DB_PATH) as conn:
-            if scope is None:
-                row = conn.execute(
-                    "SELECT value FROM facts WHERE user_id = ? AND category = ? AND key = ?",
-                    (user_id, category, key),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """SELECT value FROM facts
-                       WHERE user_id = ? AND category = ? AND key = ? AND scope = ?""",
-                    (user_id, category, key, scope),
-                ).fetchone()
-    except sqlite3.Error:
-        return None
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        if scope is None:
+            row = conn.execute(
+                "SELECT value FROM facts WHERE user_id = ? AND category = ? AND key = ?",
+                (user_id, category, key),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """SELECT value FROM facts
+                   WHERE user_id = ? AND category = ? AND key = ? AND scope = ?""",
+                (user_id, category, key, scope),
+            ).fetchone()
     return None if row is None else str(row[0])
 
 
@@ -357,15 +317,12 @@ def get_facts_text(user_id: str, *, scope: str | None = None) -> str:
 
 def clear_summaries(user_id: str, *, scope: str | None = None) -> None:
     """Clear semantic summaries for one user namespace."""
-    try:
-        where: dict[str, object] = (
-            {"user_id": user_id}
-            if scope is None
-            else {"$and": [{"user_id": user_id}, {"scope": scope}]}
-        )
-        _get_store().delete(where=where)
-    except Exception:
-        pass
+    where: dict[str, object] = (
+        {"user_id": user_id}
+        if scope is None
+        else {"$and": [{"user_id": user_id}, {"scope": scope}]}
+    )
+    _get_store().delete(where=where)
 
 
 def forget_fact(
@@ -427,20 +384,11 @@ def list_fact_records(
 
 def clear_facts(user_id: str, *, scope: str | None = None) -> None:
     """Clear extracted facts for one namespace and optional learning scope."""
-    try:
-        with sqlite3.connect(FACTS_DB_PATH) as conn:
-            if scope is None:
-                conn.execute("DELETE FROM facts WHERE user_id = ?", (user_id,))
-            else:
-                conn.execute(
-                    "DELETE FROM facts WHERE user_id = ? AND scope = ?",
-                    (user_id, scope),
-                )
-    except Exception:
-        pass
-
-
-def clear_all(user_id: str) -> None:
-    """Clear summaries and facts for one user namespace."""
-    clear_summaries(user_id)
-    clear_facts(user_id)
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        if scope is None:
+            conn.execute("DELETE FROM facts WHERE user_id = ?", (user_id,))
+        else:
+            conn.execute(
+                "DELETE FROM facts WHERE user_id = ? AND scope = ?",
+                (user_id, scope),
+            )

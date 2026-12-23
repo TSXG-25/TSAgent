@@ -1,0 +1,49 @@
+{
+  "topic": "暖色纸面风格卡牌肉鸽游戏的商店界面，商品售价、可用金币与存款利息的视觉层次。",
+  "plan": {
+    "tasks": [
+      {
+        "query": "Slay the Spire shop interface",
+        "purpose": "观察商店中商品售价、金币余额与利息的视觉层级。",
+        "accept": "界面同时显示商品价格、当前金币和利息数值，且层级清晰。",
+        "reject": "排除无商店界面、无价格或金币信息的截图。"
+      },
+      {
+        "query": "Monster Train shop screen",
+        "purpose": "对比同类卡牌肉鸽商店的售价与金币信息布局。",
+        "accept": "商店界面可见商品价格、金币余额及利息或存款相关数值。",
+        "reject": "排除战斗界面、地图界面或缺少金币信息的画面。"
+      },
+      {
+        "query": "Griftlands shop interface",
+        "purpose": "参考另一款卡牌肉鸽商店的货币与价格层次设计。",
+        "accept": "界面包含商品售价、可用金币和利息或存款数值的视觉区分。",
+        "reject": "排除非商店界面、无价格标签或货币信息缺失的截图。"
+      },
+      {
+        "query": "warm paper texture UI",
+        "purpose": "寻找暖色纸面材质与界面风格参考。",
+        "accept": "可见暖色调纸张纹理、柔和边缘和低对比度界面元素。",
+        "reject": "排除冷色调、高光塑料质感或非纸面风格的图像。"
+      }
+    ]
+  },
+  "receipt": {
+    "stage": "flash_research",
+    "model": "deepseek-flash",
+    "max_tokens": 1536,
+    "elapsed_ms": 2501,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 423,
+      "completion_tokens": 321,
+      "total_tokens": 744,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 423
+    },
+    "upper_micro_cny": 3414
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "key": "07b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"occluded_B\",\n  \"reason\": \"图B右下角的深色Help面板遮挡了蓝色主操作按钮（SAVE）的右侧部分。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 41,
+            "prompt_tokens": 561,
+            "total_tokens": 602,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.782
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.76,
+          "usage": {
+            "prompt_tokens": 703,
+            "completion_tokens": 51,
+            "total_tokens": 754,
+            "prompt_tokens_details": {
+              "cached_tokens": 512
+            },
+            "prompt_cache_hit_tokens": 512,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"occluded_A\",\"reason\":\"A 图右下角的深色 Help 面板遮住了主操作 SAVE 按钮的右侧，按钮文字只露出“SA”；B 图 SAVE 按钮完整可见，无遮挡。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"occluded_A\",\n  \"reason\": \"图A右下角的深色Help面板遮挡了蓝色主操作按钮（SAVE）的右侧部分，导致按钮文字显示不全；图B中该按钮完整可见，无遮挡。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 58,
+            "prompt_tokens": 705,
+            "total_tokens": 763,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.413
+        },
+        "flash_second": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.98,
+          "usage": {
+            "prompt_tokens": 847,
+            "completion_tokens": 49,
+            "total_tokens": 896,
+            "prompt_tokens_details": {
+              "cached_tokens": 256
+            },
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 591
+          },
+          "content": "{\"action\":\"occluded_A\",\"reason\":\"A 图右下角深色 Help 面板遮住蓝色主操作 SAVE 按钮右侧，仅露出“SA”；B 图 SAVE 按钮完整可见，无遮挡。\"}"
+        }
+      },
+      "chosen": {
+        "D": "local_second",
+        "E": "local_second"
+      },
+      "disagree": true,
+      "tiebreak": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "occluded_A"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "occluded_A"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

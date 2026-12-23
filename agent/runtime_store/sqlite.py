@@ -109,12 +109,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _now_plus(seconds: int) -> str:
-    return (
-        datetime.now(timezone.utc) + timedelta(seconds=int(seconds))
-    ).isoformat().replace("+00:00", "Z")
-
-
 def _next_fire_for_row(row: sqlite3.Row, now_iso: str) -> str:
     """Next fire after claim — trigger rule is authoritative; rows
     without one keep the legacy interval semantics."""
@@ -253,6 +247,11 @@ def _busy_error(error: BaseException) -> DurableStoreError:
     )
 
 
+# Concurrent first opens can collide while switching a new database to WAL.
+# Serialize only the journal-mode switch, never normal reads or writes.
+_wal_setup_lock = threading.Lock()
+
+
 class SqliteRuntimeStore:
     """Single-database durable primitives with one connection per instance.
 
@@ -372,9 +371,8 @@ class SqliteRuntimeStore:
         busy_timeout_ms: int,
         wal_autocheckpoint: int,
     ) -> None:
-        journal_mode = str(
-            connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-        ).lower()
+        with _wal_setup_lock:
+            journal_mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if journal_mode != "wal":
             raise DurableStoreError(
                 StoreErrorCode.SCHEMA_INCOMPATIBLE,
@@ -486,6 +484,7 @@ class SqliteRuntimeStore:
                     baseline_commit TEXT NOT NULL DEFAULT '',
                     repository_root TEXT NOT NULL DEFAULT '',
                     scope_requested INTEGER NOT NULL DEFAULT 0,
+                    aelia_managed INTEGER NOT NULL DEFAULT 0,
                     allowed_paths_json TEXT NOT NULL DEFAULT '[]',
                     verification_command TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (tenant_id, task_id),
@@ -494,6 +493,21 @@ class SqliteRuntimeStore:
                         REFERENCES task_heads (tenant_id, task_id),
                     FOREIGN KEY (tenant_id, task_id, adopted_verification_run_id)
                         REFERENCES work_item_verifications (tenant_id, task_id, run_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS work_item_progress (
+                    tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
+                    progress_json TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, task_id, run_id),
+                    FOREIGN KEY (tenant_id, task_id) REFERENCES work_items (tenant_id, task_id)
+                );
+                CREATE TABLE IF NOT EXISTS work_item_plans (
+                    tenant_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, task_id),
+                    FOREIGN KEY (tenant_id, task_id) REFERENCES work_items (tenant_id, task_id),
+                    FOREIGN KEY (tenant_id, run_id) REFERENCES run_heads (tenant_id, run_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS work_item_verifications (
@@ -1067,6 +1081,17 @@ class SqliteRuntimeStore:
                 connection.execute(
                     "ALTER TABLE model_entries ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
                 )
+            # Retired models stay visible for removal but cannot drive new runs.
+            from agent.model_policy import is_deepseek_pro
+
+            for entry in connection.execute(
+                "SELECT tenant_id, entry_id, model_id FROM model_entries WHERE provider='deepseek' AND is_default=1"
+            ).fetchall():
+                if is_deepseek_pro(entry["model_id"]):
+                    connection.execute(
+                        "UPDATE model_entries SET is_default=0 WHERE tenant_id=? AND entry_id=?",
+                        (entry["tenant_id"], entry["entry_id"]),
+                    )
             ws_columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(workspace_registry)")
@@ -1100,6 +1125,8 @@ class SqliteRuntimeStore:
             ):
                 if name not in item_columns:
                     connection.execute(f"ALTER TABLE work_items ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
+            if "aelia_managed" not in item_columns:
+                connection.execute("ALTER TABLE work_items ADD COLUMN aelia_managed INTEGER NOT NULL DEFAULT 0")
             if "scope_requested" not in item_columns:
                 connection.execute("ALTER TABLE work_items ADD COLUMN scope_requested INTEGER NOT NULL DEFAULT 0")
                 connection.execute("UPDATE work_items SET scope_requested = 1 WHERE baseline_commit <> ''")
@@ -1135,10 +1162,6 @@ class SqliteRuntimeStore:
                 )
             connection.execute("COMMIT")
             return stored_schema, generation
-        except DurableStoreError:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            raise
         except sqlite3.OperationalError as exc:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -1941,6 +1964,26 @@ class SqliteRuntimeStore:
             self._ensure_open()
             return self._read_work_item(self._connection, tenant_id, user_id, task_id)
 
+    def begin_work_item_plan(self, tenant_id: str, user_id: str, task_id: str, run_id: str) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            connection.execute(
+                """INSERT INTO work_item_plans (tenant_id, task_id, run_id) VALUES (?, ?, ?)
+                   ON CONFLICT(tenant_id, task_id) DO UPDATE SET run_id = excluded.run_id""",
+                (tenant_id, task_id, run_id),
+            )
+            return item
+
+    def work_item_plan(self, tenant_id: str, user_id: str, task_id: str) -> str:
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                """SELECT p.run_id FROM work_item_plans p JOIN work_items w USING (tenant_id, task_id)
+                   WHERE p.tenant_id = ? AND w.user_id = ? AND p.task_id = ?""",
+                (tenant_id, user_id, task_id),
+            ).fetchone()
+            return row["run_id"] if row else ""
+
     def request_work_item_scope(self, tenant_id: str, user_id: str, task_id: str) -> WorkItemRecord:
         with self._write_transaction() as connection:
             connection.execute(
@@ -1950,6 +1993,16 @@ class SqliteRuntimeStore:
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
+    def append_work_item_note(self, tenant_id: str, user_id: str, task_id: str, text: str) -> None:
+        # A chat note must not write back a stale goal or reset confirmed scope.
+        with self._write_transaction() as connection:
+            connection.execute(
+                """UPDATE work_items SET next_step =
+                   CASE WHEN next_step = '' THEN ? ELSE next_step || char(10) || ? END,
+                   updated_at = ? WHERE tenant_id = ? AND user_id = ? AND task_id = ?""",
+                (text, text, _now(), tenant_id, user_id, task_id),
+            )
+
     def update_work_item(
         self, tenant_id: str, user_id: str, task_id: str, *, goal: str, next_step: str
     ) -> WorkItemRecord:
@@ -1957,11 +2010,12 @@ class SqliteRuntimeStore:
             connection.execute(
                 """
                 UPDATE work_items SET
+                    aelia_managed = CASE WHEN goal = ? THEN aelia_managed ELSE 0 END,
                     verification_command = CASE WHEN goal = ? THEN verification_command ELSE '' END,
                     goal = ?, next_step = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
-                (goal, goal, next_step, _now(), tenant_id, user_id, task_id),
+                (goal, goal, goal, next_step, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
@@ -1978,6 +2032,7 @@ class SqliteRuntimeStore:
         goal: str,
         allowed_paths: tuple[str, ...],
         verification_command: str,
+        aelia_managed: bool = False,
     ) -> WorkItemRecord:
         with self._write_transaction() as connection:
             item = self._read_work_item(connection, tenant_id, user_id, task_id)
@@ -1993,13 +2048,44 @@ class SqliteRuntimeStore:
             connection.execute(
                 """
                 UPDATE work_items SET scope_requested = 1, repository_root = ?, baseline_commit = ?, goal = ?,
-                    allowed_paths_json = ?, verification_command = ?, updated_at = ?
+                    allowed_paths_json = ?, verification_command = ?, aelia_managed = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
                 (repository_root, item.baseline_commit or baseline_commit, goal,
-                 _canonical_json(allowed_paths), verification_command, _now(), tenant_id, user_id, task_id),
+                 _canonical_json(allowed_paths), verification_command, aelia_managed, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def work_item_progress(self, tenant_id: str, task_id: str) -> dict[str, dict]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT run_id, progress_json FROM work_item_progress WHERE tenant_id=? AND task_id=?",
+                (tenant_id, task_id),
+            )
+            return {row["run_id"]: json.loads(row["progress_json"]) for row in rows}
+
+    def save_work_item_progress(self, tenant_id: str, task_id: str, run_id: str, progress: dict,
+                                artifact: ArtifactCommitFact | None = None, *,
+                                writer_id: str, fence_token: int) -> None:
+        with self._write_transaction() as conn:
+            head = self._fetch_head_tx(conn, tenant_id, run_id)
+            self._renew_worker_lease_tx(conn, tenant_id, head["session_id"], run_id, writer_id, fence_token)
+            member = conn.execute(
+                _WORK_ITEM_TASKS + " SELECT 1 FROM item_tasks WHERE task_id = :run_task_id",
+                {"tenant_id": tenant_id, "task_id": task_id, "run_task_id": head["task_id"]},
+            ).fetchone()
+            if member is None:
+                raise DurableStoreError(StoreErrorCode.IDENTITY_MISMATCH, "Run is outside the work item")
+            conn.execute(
+                """INSERT INTO work_item_progress VALUES (?, ?, ?, ?)
+                   ON CONFLICT(tenant_id, task_id, run_id) DO UPDATE SET progress_json=excluded.progress_json""",
+                (tenant_id, task_id, run_id, json.dumps(progress, ensure_ascii=False)),
+            )
+            if artifact:
+                self._insert_artifact_facts_tx(
+                    conn, tenant_id=tenant_id, session_id=head["session_id"], run_id=run_id,
+                    revision=head["current_revision"], request_id=head["request_id"], artifacts=[artifact],
+                )
 
     def list_work_item_runs(self, tenant_id: str, task_id: str) -> list[RunHead]:
         with self._lock:
@@ -2066,6 +2152,13 @@ class SqliteRuntimeStore:
             (tenant_id, task_id, receipt.run_id, receipt.base_commit, receipt.candidate_commit,
              receipt.command, receipt.exit_code, receipt.checked_at),
         )
+
+    def work_item_base_commit(self, tenant_id: str, item: WorkItemRecord) -> str:
+        if item.adopted_verification_run_id is None:
+            return item.baseline_commit
+        return self.get_work_item_verification(
+            tenant_id, item.task_id, item.adopted_verification_run_id,
+        ).candidate_commit
 
     def get_work_item_verification(
         self, tenant_id: str, task_id: str, run_id: str
@@ -2205,6 +2298,7 @@ class SqliteRuntimeStore:
             workspace_id=row["workspace_id"],
             allowed_paths=tuple(json.loads(row["allowed_paths_json"])),
             scope_requested=bool(row["scope_requested"]),
+            aelia_managed=bool(row["aelia_managed"]),
             verification_command=row["verification_command"],
         )
 
@@ -3758,7 +3852,11 @@ class SqliteRuntimeStore:
         tenant_id = _require_text(tenant_id, "tenant_id")
         user_id = _require_text(user_id, "user_id")
         with self._write_transaction() as connection:
-            self.get_model_entry(tenant_id, user_id, entry_id)
+            from agent.model_policy import is_deepseek_pro
+
+            entry = self.get_model_entry(tenant_id, user_id, entry_id)
+            if entry.provider == "deepseek" and is_deepseek_pro(entry.model_id):
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "DeepSeek Pro is disabled. Select deepseek-flash.")
             connection.execute(
                 "UPDATE model_entries SET is_default = (entry_id = ?) WHERE tenant_id = ? AND user_id = ?",
                 (entry_id, tenant_id, user_id),
@@ -5222,6 +5320,11 @@ class SqliteRuntimeStore:
                     StoreErrorCode.REVISION_CONFLICT,
                     "cancellation control revision CAS failed",
                 )
+            connection.execute(
+                """UPDATE run_approvals SET status = 'EXPIRED', decided_at = ?
+                   WHERE tenant_id = ? AND run_id = ? AND status = 'PENDING'""",
+                (now, intent.tenant_id, intent.run_id),
+            )
             self._raise_interruption_fault(
                 failure_point,
                 InterruptionFailurePoint.AFTER_HEAD_UPDATE,
@@ -6064,6 +6167,12 @@ class SqliteRuntimeStore:
         """
         run_id = str(row["run_id"])
         revision = int(row["current_revision"])
+        connection.execute(
+            """UPDATE work_item_progress
+               SET progress_json=json_set(progress_json,'$.stage','orphan','$.error','RUN_WORKER_LOST',
+                  '$.detail','工作进程已中断，检查保留的工作树和候选分支，未确认执行状态前不再派发')
+               WHERE tenant_id=? AND run_id=? AND json_extract(progress_json,'$.stage') IN ('prepared','coding')""",
+            (tenant_id, run_id))
         payload = {
             "request_id": "",
             "failure_code": "RUN_WORKER_LOST",
@@ -7929,7 +8038,7 @@ class SqliteRuntimeStore:
             session_id = _require_text(session_id, "session_id")
         with self._lock:
             self._ensure_open()
-            try:
+            with self._connection:
                 self._connection.execute("BEGIN")
                 head = self._head_contract(
                     self._fetch_head_tx(
@@ -8045,7 +8154,6 @@ class SqliteRuntimeStore:
                     "WHERE tenant_id = ? AND task_id = ?",
                     (tenant_id, head.task_id),
                 ).fetchone()
-                self._connection.execute("COMMIT")
                 return RunReadSnapshot(
                     head=head,
                     index=index,
@@ -8057,10 +8165,6 @@ class SqliteRuntimeStore:
                         str(origin_row["origin_planet"]) if origin_row else ""
                     ),
                 )
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def read_session_summary(
         self, tenant_id: str, session_id: str
@@ -8158,24 +8262,17 @@ class SqliteRuntimeStore:
         session_id = _require_text(session_id, "session_id")
         with self._lock:
             self._ensure_open()
-            self._connection.execute("BEGIN")
-            try:
-                query = (
-                    "SELECT run_id FROM run_heads "
-                    "WHERE tenant_id = ? AND session_id = ?"
-                )
-                params: list[Any] = [tenant_id, session_id]
-                if exclude_run_id:
-                    query += " AND run_id <> ?"
-                    params.append(str(exclude_run_id))
-                query += " ORDER BY updated_at DESC, run_id DESC LIMIT 1"
-                row = self._connection.execute(query, tuple(params)).fetchone()
-                self._connection.execute("COMMIT")
-                return None if row is None else str(row["run_id"])
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
+            query = (
+                "SELECT run_id FROM run_heads "
+                "WHERE tenant_id = ? AND session_id = ?"
+            )
+            params: list[Any] = [tenant_id, session_id]
+            if exclude_run_id:
+                query += " AND run_id <> ?"
+                params.append(str(exclude_run_id))
+            query += " ORDER BY updated_at DESC, run_id DESC LIMIT 1"
+            row = self._connection.execute(query, tuple(params)).fetchone()
+            return None if row is None else str(row["run_id"])
 
     @staticmethod
     def _run_output_contract(row: sqlite3.Row) -> RunOutputRecord:
@@ -8813,7 +8910,7 @@ class SqliteRuntimeStore:
             session_id = _require_text(session_id, "session_id")
         with self._lock:
             self._ensure_open()
-            try:
+            with self._connection:
                 self._connection.execute("BEGIN")
                 head = self._fetch_head_tx(
                     self._connection,
@@ -8853,7 +8950,6 @@ class SqliteRuntimeStore:
                     """,
                     (tenant_id, run_id),
                 ).fetchone()
-                self._connection.execute("COMMIT")
                 return DurableEventHead(
                     tenant_id=tenant_id,
                     session_id=str(head["session_id"]),
@@ -8864,10 +8960,6 @@ class SqliteRuntimeStore:
                         None if terminal is None else int(terminal["sequence_number"])
                     ),
                 )
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def read_events(
         self,
@@ -8895,7 +8987,7 @@ class SqliteRuntimeStore:
             )
         with self._lock:
             self._ensure_open()
-            try:
+            with self._connection:
                 self._connection.execute("BEGIN")
                 self._fetch_head_tx(
                     self._connection,
@@ -8936,12 +9028,7 @@ class SqliteRuntimeStore:
                             params,
                         ).fetchall()
                     )
-                self._connection.execute("COMMIT")
                 return tuple(self._event_contract(row) for row in rows)
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def set_event_retention_floor(
         self,

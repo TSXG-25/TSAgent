@@ -17,6 +17,8 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from agent.model_policy import PROJECT_MODELS, check_deepseek_model
+
 if TYPE_CHECKING:
     from agent.interruption import CancelRunRequest
 
@@ -65,7 +67,7 @@ def _canonical_digest(value: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _required_identifier(value: str, label: str) -> str:
+def _required_identifier(value: object, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
     return value.strip()
@@ -408,6 +410,34 @@ class StartRunRequest:
         )
         if not isinstance(self.request_text, str) or not self.request_text.strip():
             raise ValueError("request_text must be a non-empty string")
+        if "project_plan" in self.metadata:
+            spec = self.metadata["project_plan"]
+            if (self.origin_planet != "sun" or not self.user_utterance or self.task_id
+                    or self.view_ids or self.context_refs or not isinstance(spec, Mapping)):
+                raise ValueError("Planning requires a direct Omni request")
+            _required_identifier(spec.get("task_id"), "task_id")
+            topic = spec.get("public_topic", "")
+            if not isinstance(topic, str) or len(topic) > 120:
+                raise ValueError("Expected a public topic up to 120 characters")
+            cloud = spec.get("flash_design_review", False)
+            if not isinstance(cloud, bool) or (cloud and not topic.strip()):
+                raise ValueError("Flash requires an explicit public topic")
+            for role in ("planner", "coordinator"):
+                if role not in spec:
+                    continue
+                if not cloud or spec[role] not in PROJECT_MODELS:
+                    raise ValueError("Unknown or unauthorized project role")
+                if spec[role] != "deepseek-flash" and spec.get("allow_ogrouter") is not True:
+                    raise ValueError("OGrouter requires explicit consent")
+        if "desktop" in self.metadata:
+            target = self.metadata["desktop"]
+            if (self.origin_planet != "mercury" or not self.user_utterance or self.view_ids
+                    or self.context_refs or "agent_profile" in self.metadata):
+                raise ValueError("Desktop control requires a direct, dedicated Mercury request")
+            if not isinstance(target, Mapping):
+                raise ValueError("Expected desktop window identity")
+            for field_name in ("bundle_id", "app_name", "title"):
+                _required_identifier(target.get(field_name), field_name)
         if self.animation is not None and self.origin_planet != "neptune":
             raise ValueError("animation requests must originate in Neptune")
         if self.writing is not None and self.origin_planet != "venus":
@@ -838,6 +868,43 @@ class WorkItemLookupRequest(_WorkItemRequest):
 
 
 @dataclass(frozen=True)
+class StartWorkItemRequest(WorkItemLookupRequest):
+    approved_model: str
+    feedback_run_id: str = ""
+    visual_feedback: str = ""
+    resume_run_id: str = ""
+    trial_run_id: str = ""
+    vision_model: str = ""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.approved_model not in ("gpt-6-luna/max", "aelia"):
+            raise ValueError("Select Aelia management or approve GPT-6 Luna Max")
+        if not isinstance(self.visual_feedback, str) or len(self.visual_feedback) > 4000:
+            raise ValueError("Invalid visual feedback")
+        if self.visual_feedback and (not self.visual_feedback.strip() or not self.feedback_run_id or self.approved_model != "aelia"):
+            raise ValueError("Visual rework requires a managed source Run")
+        if self.vision_model != "" and (self.vision_model not in PROJECT_MODELS or not self.trial_run_id):
+            raise ValueError("Cloud vision requires an explicit candidate trial")
+        if self.trial_run_id:
+            _required_identifier(self.trial_run_id, "trial_run_id")
+            if self.resume_run_id or self.feedback_run_id:
+                raise ValueError("Choose trial, recovery or rework")
+        if self.resume_run_id:
+            _required_identifier(self.resume_run_id, "resume_run_id")
+            if self.feedback_run_id:
+                raise ValueError("Choose recovery or rework")
+        if self.feedback_run_id != "":
+            _required_identifier(self.feedback_run_id, "feedback_run_id")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "StartWorkItemRequest":
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+                   value.get("approved_model", ""), value.get("feedback_run_id", ""), value.get("visual_feedback", ""),
+                   value.get("resume_run_id", ""), value.get("trial_run_id", ""), value.get("vision_model", ""))
+
+
+@dataclass(frozen=True)
 class UpdateWorkItemRequest(WorkItemLookupRequest):
     goal: str
     next_step: str
@@ -893,9 +960,12 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
     goal: str
     allowed_paths: tuple[str, ...]
     verification_command: str
+    aelia_managed: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if not isinstance(self.aelia_managed, bool):
+            raise ValueError("aelia_managed must be a boolean")
         object.__setattr__(self, "workspace_id", _required_identifier(self.workspace_id, "workspace_id"))
         _required_identifier(self.goal, "goal")
         _required_identifier(self.verification_command, "verification_command")
@@ -911,6 +981,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
             value["workspace_id"], value["goal"], value["allowed_paths"], value["verification_command"],
+            value.get("aelia_managed", False),
         )
 
 
@@ -930,6 +1001,7 @@ class WorkItemSummary:
     allowed_paths: tuple[str, ...]
     scope_requested: bool
     verification_command: str
+    aelia_managed: bool
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -945,6 +1017,7 @@ class WorkItemSummary:
             "repository_root": self.repository_root,
             "workspace_id": self.workspace_id,
             "scope_requested": self.scope_requested,
+            "aelia_managed": self.aelia_managed,
             "allowed_paths": list(self.allowed_paths),
             "verification_command": self.verification_command,
         }
@@ -976,6 +1049,7 @@ class WorkItemRunSummary:
     session_id: str
     status: RunStatus
     updated_at: str
+    progress: dict[str, JSONValue] | None = None
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -983,6 +1057,7 @@ class WorkItemRunSummary:
             "session_id": self.session_id,
             "status": self.status.value,
             "updated_at": self.updated_at,
+            "progress": self.progress,
         }
 
 
@@ -991,10 +1066,18 @@ class WorkItemDetail:
     item: WorkItemSummary
     runs: tuple[WorkItemRunSummary, ...]
     verifications: tuple[WorkItemVerificationSummary, ...]
+    plan_run_id: str = ""
+    plan_session_id: str = ""
+    plan_status: str = ""
+    plan_text: str = ""
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
             "item": self.item.to_dict(),
+            "plan_run_id": self.plan_run_id,
+            "plan_session_id": self.plan_session_id,
+            "plan_status": self.plan_status,
+            "plan_text": self.plan_text,
             "runs": [run.to_dict() for run in self.runs],
             "verifications": [receipt.to_dict() for receipt in self.verifications],
         }
@@ -1681,6 +1764,7 @@ class UpdateSettingsRequest:
         _required_identifier(self.user_id, "user_id")
         _required_identifier(self.session_id, "session_id")
         _required_identifier(self.request_id, "request_id")
+        check_deepseek_model(self.deepseek_model)
         if self.provider_mode and self.provider_mode not in (
             "auto", "deepseek", "ollama"
         ):
@@ -4164,6 +4248,8 @@ class UpsertModelEntryRequest:
             raise ValueError("display_name is required")
         if not str(self.model_id or "").strip():
             raise ValueError("model_id is required")
+        if self.provider == "deepseek":
+            check_deepseek_model(self.model_id)
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "UpsertModelEntryRequest":

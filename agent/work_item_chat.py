@@ -1,0 +1,120 @@
+"""Omni's work-item turn. The classifier selects a reference, never execution parameters."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Mapping
+
+from agent.runtime_store import SqliteRuntimeStore
+from agent.security import redact_sensitive_text
+
+
+def _link(task_id: str) -> str:
+    return f"[打开事项](#/w/sun?item={task_id})"
+
+
+@dataclass
+class WorkItemChat:
+    store: SqliteRuntimeStore
+    tenant: str
+    user: str
+    run_id: str
+    text: str
+    plan_request: Mapping[str, Any] | None = None
+    dispatch: Callable[[Any], Awaitable[Any]] | None = None
+
+    async def plan(self, ctx: Any, task_id: str, public_topic: str = "", allow_flash: bool = False) -> str:
+        from datetime import datetime, timezone
+        from agent.interruption import await_interruptibly
+        from agent.project_planning import make_plan
+
+        item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
+        def persist(kind: str, record: dict) -> None:
+            self.store.append_event(
+                self.tenant, ctx.session_id, self.run_id, event_id=f"{kind}:{self.run_id}",
+                event_type=f"project.{kind}", timestamp=datetime.now(timezone.utc).isoformat(),
+                payload=dict(record, task_id=task_id, baseline=item.baseline_commit),
+            )
+
+        roles = {}
+        if allow_flash:
+            assert self.plan_request is not None
+            roles = {k: self.plan_request[k] for k in ("planner", "coordinator") if k in self.plan_request}
+            roles["on_review"] = lambda record: persist("review", record)
+            roles["on_decision"] = lambda record: persist("decision", record)
+        plan, calls = await await_interruptibly(
+            make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
+                      instruction=self.text if self.plan_request is None else "", **roles),
+            view=ctx.cancellation_view,
+        )
+        self.store.append_event(
+            self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
+            event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
+            payload={"task_id": task_id, "calls": calls},
+        )
+        return plan
+
+    def candidates(self) -> list[dict[str, str]]:
+        return [
+            {
+                "id": item.task_id,
+                "idea": redact_sensitive_text(item.original_text)[:120],
+                "goal": redact_sensitive_text(item.goal)[:120],
+                "next": redact_sensitive_text(item.next_step)[-120:],
+            }
+            for item in self.store.list_work_items(self.tenant, self.user, limit=20)
+        ]
+
+    async def handle(self, ctx: Any, action: str, target: str, candidates: list[dict[str, str]]) -> str:
+        scope = self.tenant, self.user
+        if action == "capture" and not target:
+            item = self.store.create_work_item(*scope, f"chat:{self.run_id}", self.text)
+            return f"已记入收集箱，尚未开工。{_link(item.task_id)}"
+        if action == "list":
+            lines = [f"- {row['goal'] or row['idea']} {_link(row['id'])}" for row in candidates]
+            return "最近的事项\n\n" + "\n".join(lines) if lines else "收集箱里还没有事项。"
+        if action not in {"note", "status", "start", "continue", "pause", "plan"} or not any(
+            row["id"] == target for row in candidates
+        ):
+            return "还没确定对应的事项。请告诉我项目名或具体要改的部分，也可以[查看事项列表](#/w/sun)。"
+        if action == "plan":
+            return await self.plan(ctx, target)
+        item = self.store.get_work_item(*scope, target)
+        title = redact_sensitive_text(item.goal or item.original_text)[:120]
+        if action == "note":
+            self.store.append_work_item_note(*scope, target, self.text)
+            return f"已追加到「{title}」的下一步。执行目标未变，未派发。{_link(item.task_id)}"
+        if action == "start" and not item.scope_requested:
+            item = self.store.request_work_item_scope(*scope, target)
+        runs = self.store.list_work_item_runs(self.tenant, target)
+        lines = [f"「{title}」{_link(item.task_id)}"]
+        if not item.scope_requested:
+            lines.append("已记下，尚未开始。点「开始」后可确认范围。")
+        elif not item.verification_command:
+            lines.append("等待你确认仓库、允许修改的路径和核验命令。")
+        else:
+            lines.append("范围已确认。")
+        if runs:
+            lines.append(f"最近更新的尝试：{runs[0].run_status}。")
+        base = self.store.work_item_base_commit(self.tenant, item)
+        if base:
+            source = "已采用版本" if item.adopted_verification_run_id else "初始基线"
+            lines.append(f"续做起点为{source} {base[:12]}。")
+        if item.next_step:
+            lines.append(f"下一步备忘：{redact_sensitive_text(item.next_step)}")
+        if action in {"start", "continue"} and item.aelia_managed:
+            from agent.service.contracts import StartWorkItemRequest
+
+            assert self.dispatch is not None
+            if any(r.run_status in ("CREATED", "RUNNING", "SUSPENDED", "WAITING_USER") for r in runs):
+                lines.append("已有尝试在进行，没有重复派发。")
+            else:
+                handle = await self.dispatch(StartWorkItemRequest(
+                    self.tenant, self.user, f"aelia-{self.run_id}", target, "aelia",
+                ))
+                lines.append(f"霄正在按已确认范围评估是否派给 Luna Max。跟踪编号 {handle.run_id}。")
+            return "\n\n".join(lines)
+        if action == "pause":
+            lines.append("当前 Codex 尝试不支持暂停，本次没有取消任务。")
+        elif action in {"start", "continue"} and item.verification_command:
+            lines.append("本次没有派发。若要执行备忘中的新要求，先修改范围并确认目标，再从事项页派发。")
+        return "\n\n".join(lines)

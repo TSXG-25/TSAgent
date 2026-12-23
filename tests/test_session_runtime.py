@@ -1,5 +1,8 @@
 """Session/Memory lifecycle contracts (ADR-0015)."""
+import sqlite3
 import uuid
+
+import pytest
 
 
 def _namespace() -> str:
@@ -103,3 +106,28 @@ def test_memory_reset_clears_only_the_requested_fact_scope(tmp_path, monkeypatch
     assert get_fact(namespace, "personal", "location", scope="session") is None
     assert get_fact(namespace, "personal", "location", scope="user") == "user-level"
 
+
+
+def test_unreadable_facts_are_not_reported_as_missing_or_cleared(tmp_path, monkeypatch):
+    from agent.memory import long_term
+    from agent.memory.lifecycle import MemoryRuntime
+
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path)
+    with pytest.raises(sqlite3.OperationalError):
+        long_term.get_facts("alice")
+    with pytest.raises(sqlite3.OperationalError):
+        long_term.get_fact("alice", "personal", "location")
+    with pytest.raises(sqlite3.OperationalError):
+        MemoryRuntime.reset("alice", conversation=False, facts=True)
+
+
+def test_failed_summary_delete_is_reported(monkeypatch):
+    from agent.memory import long_term
+
+    class Store:
+        def delete(self, *, where):
+            raise OSError("delete failed")
+
+    monkeypatch.setattr(long_term, "_get_store", Store)
+    with pytest.raises(OSError, match="delete failed"):
+        long_term.clear_summaries("alice")

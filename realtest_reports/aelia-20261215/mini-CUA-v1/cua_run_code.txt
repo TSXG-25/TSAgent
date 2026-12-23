@@ -1,0 +1,25 @@
+{
+  platform: 'macos',
+  permissions: { accessibility: true, screenRecording: true },
+  appLevelAccessibility: true,
+  systemInput: false,
+  keyboard: [ 'app' ],
+  sessionLocked: false,
+  methods: [
+    'activate',        'click',
+    'drag',            'findApps',
+    'getActionSchema', 'getApp',
+    'getCapabilities', 'getState',
+    'invoke',          'launchApp',
+    'listActions',     'listApps',
+    'listWindows',     'mouseMove',
+    'paste',           'performAction',
+    'pressKey',        'screenshot',
+    'scroll',          'selectText',
+    'sendKeyEvent',    'setValue',
+    'show',            'toggleMouse',
+    'typeText'
+  ],
+  coordinateSpace: 'screenshot-pixels',
+  browser: false
+}

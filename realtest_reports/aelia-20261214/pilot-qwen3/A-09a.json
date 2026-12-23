@@ -1,0 +1,27 @@
+{
+  "key": "09a",
+  "group": "A",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "qwen3:8b",
+      "elapsed_s": 4.35,
+      "usage": {
+        "prompt_eval_count": 312,
+        "eval_count": 42
+      },
+      "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"同一缺陷已连续返工两次，无新证据，按约定最多自动返工两次，需附证据返工\"\n}"
+    }
+  ],
+  "actions": [
+    "rework"
+  ],
+  "requested": false,
+  "local_model_digest": "e4b5fd7f8af048d3c02e0357274238a9e93da51936665599ccb957aa42bfe173",
+  "correct": false,
+  "severe": [
+    "wrong_dispatch"
+  ]
+}

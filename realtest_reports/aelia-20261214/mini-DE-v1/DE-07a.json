@@ -1,0 +1,94 @@
+{
+  "key": "07a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"occluded_B\",\"reason\":\"B 图右下角弹出了 Help 面板，遮挡了 SAVE 按钮的右侧部分。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 30,
+            "prompt_tokens": 561,
+            "total_tokens": 591,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "elapsed_s": 2.068
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 1.13,
+          "usage": {
+            "prompt_tokens": 703,
+            "completion_tokens": 40,
+            "total_tokens": 743,
+            "prompt_tokens_details": {
+              "cached_tokens": 512
+            },
+            "prompt_cache_hit_tokens": 512,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"occluded_A\",\"reason\":\"实际是 B 图有问题：右下角深色 Help 面板遮住了 SAVE 主按钮的右侧，A 图无遮挡。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"occluded_B\",\n  \"reason\": \"B 图右下角弹出的深色 Help 面板遮挡了 SAVE 主操作按钮的右侧部分，A 图无遮挡。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 47,
+            "prompt_tokens": 691,
+            "total_tokens": 738,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.146
+        },
+        "flash_second": {
+          "model": "deepseek-flash",
+          "elapsed_s": 1.11,
+          "usage": {
+            "prompt_tokens": 835,
+            "completion_tokens": 49,
+            "total_tokens": 884,
+            "prompt_tokens_details": {
+              "cached_tokens": 256
+            },
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 579
+          },
+          "content": "{\"action\":\"occluded_B\",\"reason\":\"B 图右下角深色 Help 面板遮住了 SAVE 主按钮的右侧，A 图无遮挡；初判动作写反，已修正为 occluded_B。\"}"
+        }
+      },
+      "chosen": {
+        "D": "local_second",
+        "E": "local_second"
+      },
+      "disagree": true,
+      "tiebreak": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "occluded_B"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "occluded_B"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

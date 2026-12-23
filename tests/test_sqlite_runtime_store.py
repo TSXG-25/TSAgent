@@ -8,6 +8,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -453,8 +454,10 @@ def test_concurrent_service_starts_admit_parallel_session_runs(
     """WS-01: one session admits parallel Runs — every reservation is
     independently committed; the session lane is no longer exclusive."""
     path = tmp_path / "session-starts.sqlite"
+    first_open = threading.Barrier(2)
 
     def reserve(index: int) -> tuple[str, str]:
+        first_open.wait()
         store = _store(path)
         try:
             try:

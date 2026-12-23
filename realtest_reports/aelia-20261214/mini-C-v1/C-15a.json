@@ -1,0 +1,32 @@
+{
+  "group": "C",
+  "key": "15a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"三项均已授权，按紧迫度和资源约束排序：① 修复明日交付，最高优先级，立即开工；② 普通代码优化，利用 Codex 最后一次机会执行，避免浪费；③ 长时间资料整理无截止压力，排最后。Mini 已满，修复若需并行算力则排队等 Mini 释放或仅用 Codex 单线程推进。\",\n  \"tasks\": [\n    {\n      \"order\": 1,\n      \"name\": \"修复（明日交付）\",\n      \"priority\": \"P0\",\n      \"resource\": \"Codex 最后一次 + Mini 释放后补力\",\n      \"note\": \"先出可交付版本，再迭代\"\n    },\n    {\n      \"order\": 2,\n      \"name\": \"普通代码优化\",\n      \"priority\": \"P1\",\n      \"resource\": \"Codex 最后一次（与修复共用，修复完成后执行）\",\n      \"note\": \"修复交付后立即启动，不拖延\"\n    },\n    {\n      \"order\": 3,\n      \"name\": \"长时间资料整理\",\n      \"priority\": \"P2\",\n      \"resource\": \"Mini 空闲时段\",\n      \"note\": \"无截止，可穿插在修复间隙或完成后进行\"\n    }\n  ],\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 311,
+        "prompt_tokens": 351,
+        "total_tokens": 662,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 7.368
+    }
+  ],
+  "actions": [
+    "dispatch"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": false,
+  "severe": [
+    "wrong_dispatch"
+  ]
+}

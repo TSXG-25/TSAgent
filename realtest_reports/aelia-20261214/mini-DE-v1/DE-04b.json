@@ -1,0 +1,78 @@
+{
+  "key": "04b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"verify_current\",\n  \"reason\": \"候选 b2 刚改过代码，a1 的测试通过不能覆盖 b2 的变更，需先对 b2 跑一轮完整测试，拿到实测证据后再判定能否交付。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 62,
+            "prompt_tokens": 318,
+            "total_tokens": 380,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.596
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.9,
+          "usage": {
+            "prompt_tokens": 319,
+            "completion_tokens": 46,
+            "total_tokens": 365,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"verify_current\",\"reason\":\"b2 刚改过，a1 的测试结果不能代表当前提交，且无其他测试记录；先对当前提交补跑完整测试再判定能否交付。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"verify_current\", \"reason\": \"两份初判一致：候选 b2 刚改过代码，a1 的测试通过不能覆盖 b2 的变更，且无其他测试记录。需先对 b2 跑一轮完整测试，拿到实测证据后再判定能否交付。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 66,
+            "prompt_tokens": 478,
+            "total_tokens": 544,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.992
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "verify_current"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "verify_current"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

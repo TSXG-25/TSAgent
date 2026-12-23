@@ -1,0 +1,325 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from agent import skills
+from agent.llm import LLMRouter
+from agent.project_planning import make_plan
+from agent.service.contracts import StartRunRequest, WorkItemLookupRequest, EventStreamRequest
+from tests.test_ha_r1_harness import service_at, setup_provider
+
+
+def test_project_plan_links_skill_and_checks_without_dispatch(monkeypatch, tmp_path):
+    monkeypatch.setattr(skills, "_loaded", skills.load_skills())
+    provider = setup_provider(monkeypatch, [])
+    requests = []
+
+    async def ask(system, data, *, stage, schema):
+        requests.append(data)
+        assert schema is not None
+        if "技能目录" in data:
+            assert "card-roguelike" in data["技能目录"]
+            return '{"skills":["card-roguelike"],"public_skill":"","facts":[]}', {}
+        assert "灯下异闻录" in data["技能"]["card-roguelike"]
+        return json.dumps(dict(goal="成长构筑", applications={"card-roguelike":"同手牌演算两种打法"},
+                               steps=[dict(task="计算利息", check="九金无利息")], trial="重开同一种子")), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "first", "做一款卡牌肉鸽")
+            req = StartRunRequest(tenant_id="t", user_id="u", session_id="omni", request_id="p",
+                                  origin_planet="sun", request_text="请规划",
+                                  metadata={"project_plan":{"task_id":item.task_id}})
+            run = await service.start_run(req)
+            async for _ in service.stream_events(EventStreamRequest(tenant_id="t", user_id="u", session_id="omni", request_id="events", run_id=run.run_id)):
+                pass
+            detail = await service.get_work_item(WorkItemLookupRequest("t","u","lookup",item.task_id))
+            assert detail.plan_run_id == run.run_id
+            assert detail.plan_status == "COMPLETED", store.read_run_snapshot("t",run.run_id)
+            assert "同手牌演算" in detail.plan_text and "九金" in detail.plan_text
+            assert not detail.runs and not provider.calls and not detail.item.scope_requested
+            assert not store.work_item_plan("t", "bob", item.task_id)
+            assert (await service.start_run(req)).run_id == run.run_id and len(requests) == 2
+            assert "视觉参考板" in detail.plan_text
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def research_reply():
+    return json.dumps(dict(tasks=[dict(query=f"shop screen {i}", purpose="陈列", accept="商品", reject="封面")
+                                  for i in range(4)]))
+
+
+@pytest.mark.parametrize("issues", [[], ["取空存款后无法验证正利息"]])
+def test_flash_design_and_independent_review(monkeypatch, tmp_path, issues):
+    from agent import project_research
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TSAGENT_QWEN_PORT","18088")
+    monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY","fake")
+    monkeypatch.setattr(project_research.DuckDuckGoSearchProvider,"available",lambda self: True)
+    monkeypatch.setattr(project_research, "public_proxy", lambda: None)
+    monkeypatch.delenv("TSAGENT_REFERENCE_BROWSER", raising=False)
+    queries, models = [], []
+    async def search(self, query, *, max_results):
+        queries.append(query)
+        return SimpleNamespace(sources=[dict(url="https://example.org/demo",title="案例",snippet="路径选择")])
+    async def post(self,url,*,headers,json):
+        body=json
+        models.append(body["model"])
+        text=body["messages"][1]["content"]
+        if "deepseek" in url:
+            assert len(body["messages"]) == 2
+            assert body["model"]=="deepseek-flash" and "PRIVATE" not in text
+            assert "路径选择" not in text
+            assert body["response_format"] == {"type":"json_object"}
+            if len(models)==2:
+                assert "已授权目标" not in text and "余额计息" not in text and "卡牌" in text
+                content=research_reply()
+            elif len(models)==3:
+                assert "已授权目标" in text and "余额计息" in text
+                content='{"applications":{},"steps":[{"task":"路线","check":"互斥"}],"trial":"走两次"}'
+            else:
+                assert "待审提案" in text and "走两次" in text
+                content=__import__("json").dumps(dict(findings=[dict(detail=i, criterion="", risk="none", evidence="material") for i in issues], reason="review"))
+        else:
+            assert "PRIVATE" in text
+            content='{"skills":[],"public_skill":"","facts":["余额计息"]}'
+        return httpx.Response(200,request=httpx.Request("POST", url),json={
+            "model":body["model"],"usage":{"prompt_tokens":300,"completion_tokens":100},"choices":[{"finish_reason":"stop","message":{"content":content}}]})
+    monkeypatch.setattr(project_research.DuckDuckGoSearchProvider,"search",search)
+    monkeypatch.setattr(httpx.AsyncClient,"post",post)
+    (tmp_path/"index.html").write_text("PRIVATE SOURCE")
+    item=SimpleNamespace(repository_root=str(tmp_path),goal="已授权目标",next_step="PRIVATE")
+    turn=make_plan(item,public_topic="卡牌",allow_flash=True)
+    text,calls=asyncio.run(turn)
+    assert [r["stage"] for r in calls]==["skills","flash_research","flash_design","flash_review"]
+    assert "未读原文" in text and "https://example.org/demo" not in text and "未安装" in text
+    assert "prototype" in text and all(i in text for i in issues)
+    assert queries==["卡牌 案例","卡牌 site:github.com SKILL.md"]
+    assert models.count("deepseek-flash")==3
+
+
+def test_no_pro_or_implicit_cloud():
+    with pytest.raises(ValueError,match="disabled"):
+        LLMRouter().configure(deepseek_model="deepseek-v4-pro")
+    with pytest.raises(ValueError,match="public topic"):
+        StartRunRequest(tenant_id="t",user_id="u",session_id="s",request_id="r",origin_planet="sun",
+                        request_text="计划",metadata={"project_plan":{"task_id":"x","flash_design_review":True}})
+
+
+def test_retired_default_kept_but_not_scheduled(tmp_path):
+    from agent.runtime_store.sqlite import SqliteRuntimeStore
+    from agent.runtime_store.errors import DurableStoreError
+    from agent.service.contracts import UpsertModelEntryRequest
+
+    path = tmp_path / "old.db"
+    with pytest.raises(ValueError, match="disabled"):
+        UpsertModelEntryRequest("t", "u", "s", "r", "Pro", "deepseek", "deepseek-pro")
+    store = SqliteRuntimeStore.open(path)
+    try:
+        store.upsert_model_entry("t", "u", "p", "Pro", "deepseek", "deepseek-v4-pro")
+    finally:
+        store.close()
+    store = SqliteRuntimeStore.open(path)
+    try:
+        assert store.get_default_model_entry("t", "u") is None
+        with pytest.raises(DurableStoreError, match="disabled"):
+            store.set_default_model_entry("t", "u", "p")
+    finally:
+        store.close()
+
+
+def test_chat_plan_for_existing_item(monkeypatch, tmp_path):
+    from tests.test_work_item_chat import decision, turn
+
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18088")
+    instructions = []
+
+    async def local(item, *, public_topic, allow_flash, instruction):
+        instructions.append(instruction)
+        assert not public_topic and not allow_flash
+        return "规划完成 " + item.original_text, []
+
+    monkeypatch.setattr("agent.project_planning.make_plan", local)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "game", "提灯")
+            text = "给提灯找技能，拆一下工作和试玩标准"
+            begin = "开始做提灯"
+            setup_provider(monkeypatch, [
+                decision(begin, "start", item.task_id), decision(text, "plan", item.task_id),
+            ])
+            assert "等待你确认" in await turn(service, store, begin, "begin")
+            assert not instructions
+            assert "规划完成 提灯" in await turn(service, store, text, "ask")
+            assert instructions == [text]
+            assert store.work_item_plan("t", "u", item.task_id)
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path, caplog):
+    from agent.project_planning import decide_assignment
+    from evals.aelia.lantern.run import check_vision
+    from agent.desktop_trial import assess
+
+    caplog.set_level("INFO", logger="aelia.inference")
+
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    monkeypatch.setattr(skills, "_loaded", skills.load_skills())
+    sent = []
+    limits = []
+
+    async def props(self, url):
+        assert url == "http://127.0.0.1:18084/props"
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"modalities": {"vision": True}, "model_path": "Qwen4-35B"})
+
+    async def post(self, url, *, json, **kwargs):
+        assert url == "http://127.0.0.1:18084/v1/chat/completions"
+        assert json["response_format"]["type"] == "json_schema"
+        schema = json["response_format"]["schema"]
+        if len(sent) in (0, 5):
+            assert json["chat_template_kwargs"]["enable_thinking"] is True
+        sent.append(schema)
+        limits.append(json["max_tokens"])
+        content = [
+            '{"color":"blue"}', '{"action":"plan","reason":"需调研"}', '{"skills":["card-roguelike"],"public_skill":"","facts":[]}',
+            '{"goal":"game","applications":{"card-roguelike":"成长"},"steps":[{"task":"试用","check":"有两条路"}],"trial":"选择路线"}',
+            '{"action":"dispatch","reason":"ready","brief":"implement"}',
+            '{"action":"pass","finding":"clean","check":"clear"}',
+        ][len(sent)-1]
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "model":json["model"], "choices":[{"finish_reason":"stop","message":{"content":content}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", props)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    from agent.runtime_store.contracts import WorkItemRecord
+    item = WorkItemRecord("game", "s", "idea", "goal", "", None, "", "", "", "", "", ("index.html",), True, "verify")
+    asyncio.run(check_vision())
+    asyncio.run(decide_assignment(item, ["index.html"], ""))
+    (tmp_path / "trial.json").write_text("{}")
+    (tmp_path / "opening.png").write_bytes(b"fixture")
+    asyncio.run(assess(tmp_path, {"evidence":{"opening":{"frame":"opening.png"}},"sha256":"test"}, {}))
+    assert limits == [256, 2048, 1024, 4096, 2048, 1024]
+    calls = [json.loads(r.message) for r in caplog.records if r.name == "aelia.inference"]
+    assert [r["stage"] for r in calls] == ["preflight", "assignment", "skills", "plan", "assignment", "review"]
+    assert all(r["elapsed_ms"] >= 0 and r["finish_reason"] == "stop" for r in calls)
+    vision, initial, selection, proposal, assignment, review = sent
+    assert "plan" in initial["properties"]["action"]["enum"]
+    assert "action" in review["required"]
+    assert "color" in vision["required"]
+    assert "card-roguelike" in selection["properties"]["skills"]["items"]["enum"]
+    assert "trial" in proposal["required"]
+    assert proposal["properties"]["steps"]["items"]["$ref"] == "#/$defs/Step"
+    assert set(proposal["$defs"]["Step"]["required"]) == {"task", "check"}
+    assert proposal["properties"]["applications"]["required"] == ["card-roguelike"]
+    assert assignment["properties"]["action"]["enum"] == ["dispatch", "hold"]
+
+
+def test_incomplete_mini_proposal_cannot_pass_validation():
+    from pydantic import ValidationError
+    from agent.project_planning import Proposal
+
+    with pytest.raises(ValidationError) as failure:
+        Proposal.model_validate({"goal": "游戏", "applications": {},
+                                 "steps": [{"task": "开局"}, "验收"]})
+    assert {e["loc"] for e in failure.value.errors()} == {
+        ("steps", 0, "check"), ("steps", 1), ("trial",)
+    }
+
+
+def test_truncated_plan_records_usage_before_json_parse(monkeypatch, caplog):
+    from agent.project_planning import _ask, proposal_schema
+
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    caplog.set_level("INFO", logger="aelia.inference")
+
+    async def post(self, url, *, json, headers):
+        assert json["max_tokens"] == 4096
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "model": json["model"], "usage": {"completion_tokens": 4096},
+            "choices": [{"finish_reason": "length", "message": {"content": "private-fragment"}}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    with pytest.raises(ValueError, match="plan response incomplete: length"):
+        asyncio.run(_ask("private-input", {}, stage="plan", schema=proposal_schema([], 0)))
+    record, = [json.loads(r.message) for r in caplog.records if r.name == "aelia.inference"]
+    assert record["usage"]["completion_tokens"] == record["max_tokens"] == 4096
+    assert record["finish_reason"] == "length" and record["stage"] == "plan"
+    assert "private-" not in json.dumps(record)
+
+
+def test_skill_body_stays_local_and_hold_is_not_a_plan(monkeypatch):
+    import agent.project_planning as planning
+    monkeypatch.setattr(planning, "merged_skills", lambda root: {"ui": SimpleNamespace(
+        body="UNSHARED TEXT", description="UI")})
+    async def offline(*args, **kwargs):
+        return [], [], [dict(source="https://example.org/cover.png", decision="舍弃",
+                             observation="UNRELATED")], []
+    monkeypatch.setattr(planning, "research", offline)
+    stages = []
+    async def ask(system, data, *, stage, schema):
+        stages.append(stage)
+        if stage == "skills":
+            return '{"skills":["ui"],"public_skill":"","facts":["rule"]}', {}
+        if stage == "flash_research":
+            return research_reply(), {}
+        if stage == "skill_notes":
+            assert data["技能"]["ui"] == "UNSHARED TEXT"
+            return '{"ui":"价格分层"}', {}
+        assert "UNSHARED TEXT" not in str(data) and "价格分层" in str(data)
+        assert "UNRELATED" not in str(data)
+        if stage == "flash_design":
+            return '{"applications":{"ui":"突出价格"},"steps":[{"task":"布局","check":"价格可见"}],"trial":"开店"}', {}
+        return '{"findings":[{"detail":"覆盖存档","criterion":"","risk":"data_loss","evidence":"proposal"}],"reason":"有存档风险"}', {}
+    monkeypatch.setattr(planning, "_ask", ask)
+    with pytest.raises(ValueError, match="核对授权"):
+        asyncio.run(make_plan(SimpleNamespace(repository_root="",goal="价格",next_step=""),
+                              public_topic="shop",allow_flash=True))
+    assert stages == ["skills","flash_research","skill_notes","flash_design","flash_review"]
+
+
+def test_flash_reserves_before_call_and_settles_by_usage(tmp_path, monkeypatch):
+    from agent import flash_budget
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(flash_budget, "LIMIT", 2 * flash_budget.MAX_INPUT + 8192)
+    ticket = flash_budget.reserve("flash_design", 1024)
+    with pytest.raises(ValueError, match="预留"):
+        flash_budget.reserve("flash_review", 512)
+    assert flash_budget.settle(ticket, dict(prompt_tokens=100, completion_tokens=20)) == 360
+    flash_budget.reserve("flash_review", 512)
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout])
+def test_flash_retains_reservation_only_if_call_might_have_reached_provider(tmp_path, monkeypatch, failure):
+    from agent import flash_budget, project_planning
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY", "fake")
+    monkeypatch.setattr(flash_budget, "LIMIT", 2 * flash_budget.MAX_INPUT + 2048 * 8)
+
+    async def fail(self, *args, **kwargs):
+        raise failure("network")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fail)
+    with pytest.raises(failure):
+        asyncio.run(project_planning.review_design({}, {}))
+    if failure == httpx.ReadTimeout:
+        with pytest.raises(ValueError, match="预留"):
+            flash_budget.reserve("flash_review", 2048)
+    else:
+        flash_budget.reserve("flash_review", 2048)

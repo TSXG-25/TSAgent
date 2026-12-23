@@ -1,6 +1,6 @@
 # TSAgent Studio
 
-TSAgent Studio 通过 `AgentServiceClient` 连接本地 Python 后端或使用内存演示数据。
+TSAgent Studio 通过 `AgentServiceClient` 连接本地 Python 后端、Mac mini 常驻后端，或使用内存演示数据。
 首次安装请先按[项目首页](../../README.md)准备 Python 依赖和 Chromium。
 
 ## 本机桌面
@@ -16,6 +16,14 @@ TSAGENT_LLM_PROVIDER=ollama npm run tauri:dev
 ```
 
 开发宿主用 stdio 管理一个 Python 后端，重载界面复用同一进程。修改 Python 源码或启动配置后需要重启宿主。使用桌面端时无需另外启动 HTTP 服务。
+
+## Mac mini 常驻后端
+
+连接 Tailscale，双击仓库根目录的 [TSAgent-Mini.command](../../TSAgent-Mini.command)。也可以在 `apps/desktop` 执行 `npm run tauri:mini`。本机需要 Node.js 22.12+、Rust 和桌面端 npm 依赖。按 SSH 提示在终端输入 Mini 的登录密码，保持终端开启。单独检查健康状态和当前模型可运行 `npm run tauri:mini -- --check`。
+
+窗口标题区和侧栏显示 **Mac mini · SSH**。前端使用独立的 `127.0.0.1:4174`，本地模式继续使用 4173。Tauri 通过 Node 桥接器和私有 Unix 套接字连接 `tsxg@100.93.111.60`，SSH 将请求转发到 Mini 的 `127.0.0.1:8765/rpc`。启动器固定了 Mini 的 Ed25519 主机公钥，沿用 `tenant-local` 和 `user-local`。模型由 Mini 的服务配置决定。
+
+Mini 模式不启动本机 Python，不切换到本地后端。会话、任务和工作区路径属于 Mini，本机文件不会自动同步。退出该窗口后启动器关闭隧道，Mini 后端继续运行。隧道断开后退出并重新启动 Mini 模式。
 
 ## Local development
 

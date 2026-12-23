@@ -23,9 +23,8 @@ Compiler is a pure function (Principle 7): compile(task, context) has no side ef
 Zero tolerance: no guessing, no fixing, no fallback-repair of illegal tasks.
 Compiler is the lowering layer: each Rule is a lowering rule.
 """
-import re
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Optional
 
 from agent.task import Task, Verb, ExecutionPlan, ExecutionStep
 from agent.compiler.context import CompilerContext

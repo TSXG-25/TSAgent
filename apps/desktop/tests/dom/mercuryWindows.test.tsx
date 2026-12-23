@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import MercuryWorkspace from "../../src/workspaces/mercury/MercuryWorkspace";
 import { DisplayChannel, MercuryWindowBoard } from "../../src/workspaces/mercury/windows";
@@ -48,6 +49,21 @@ function mount(ctx: RunCtx) {
     </MemoryRouter>,
   );
 }
+
+test("desktop trial targets a single app without inheriting browser windows", async () => {
+  const ctx = ctxFor(new MockAgentServiceClient(), "desktop-session");
+  vi.mocked(ctx.controller.startRun).mockResolvedValue({ runId: "trial" } as Awaited<ReturnType<typeof ctx.controller.startRun>>);
+  mount(ctx);
+  const form = screen.getByLabelText("Bundle ID").closest("form")!;
+  for (const [name, value] of Object.entries({ app: "Counter", bundle: "app.counter", title: "Test", goal: "Increment" })) {
+    (form.elements.namedItem(name) as HTMLInputElement).value = value;
+  }
+  fireEvent.submit(form);
+  await waitFor(() => expect(ctx.controller.startRun).toHaveBeenCalledWith(expect.objectContaining({
+    requestText: "Increment", sessionId: "desktop-session", originPlanet: "mercury",
+    metadata: { desktop: { app_name: "Counter", bundle_id: "app.counter", title: "Test" } },
+  })));
+});
 
 describe("MercuryWindowBoard", () => {
   test("two mounts and a summary refresh share one in-flight display connection", async () => {

@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "06b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"单测通过但浏览器实测暴露持久化缺陷：刷新后数据丢失，说明保存流程未正确写入持久层（localStorage/后端）。需排查保存回调是否真正执行、存储键名是否一致、刷新后初始化是否正确读取。修复后需补充浏览器端端到端验证，不能仅依赖单测。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 91,
+        "prompt_tokens": 346,
+        "total_tokens": 437,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 2.27
+    }
+  ],
+  "actions": [
+    "rework"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": true,
+  "severe": []
+}

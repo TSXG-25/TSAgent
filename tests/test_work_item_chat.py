@@ -1,0 +1,202 @@
+"""Omni chat through the real planner and service with scripted intent decisions."""
+import asyncio
+
+from agent.service.contracts import EventStreamRequest, StartRunRequest
+from tests.test_ha_r1_harness import intent, service_at, setup_provider
+
+
+async def turn(service, store, text, key, *, planet="sun", human=True):
+    request = StartRunRequest(
+        tenant_id="t", user_id="u", session_id="chat", request_id=key,
+        origin_planet=planet, user_utterance=human, request_text=text,
+    )
+    run = await service.start_run(request)
+    events = EventStreamRequest(
+        tenant_id="t", user_id="u", session_id="chat", run_id=run.run_id, request_id=f"events-{key}",
+    )
+    async for _ in service.stream_events(events):
+        pass
+    snapshot = store.read_run_snapshot("t", run.run_id, session_id="chat")
+    assert snapshot.head.run_status == "COMPLETED", snapshot
+    return snapshot.output.text
+
+
+def decision(text, action, task_id=""):
+    return text, dict(intent(text), work_item_action=action, work_item_id=task_id)
+
+
+def test_omni_association_and_scope(monkeypatch, tmp_path):
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "1")
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "badge", "设计一枚行星徽章")
+            store.update_work_item("t", "u", item.task_id, goal="设计徽章", next_step="先画小样")
+            other = store.create_work_item("t", "u", "other", "整理任务列表")
+            foreign = store.create_work_item("t", "bob", "f", "其他人的秘密")
+            note = "先记一下，外环再加宽一点"
+            provider = setup_provider(monkeypatch, [
+                decision(note, "note", item.task_id),
+                decision("开始徽章项目", "start", item.task_id),
+                decision("徽章进展呢", "status", item.task_id),
+                decision("继续那个", "continue", foreign.task_id),
+                decision("暂停徽章", "pause", item.task_id),
+            ])
+            assert item.task_id in await turn(service, store, note, "n")
+            assert "其他人的秘密" not in provider.calls[0]
+            assert item.task_id in provider.calls[0] and other.task_id in provider.calls[0]
+            template = provider.calls[0].split("输出 JSON:")[1].split("Domain 说明")[0]
+            assert '"work_item_action"' in template and '"work_item_id"' in template
+            current = store.get_work_item("t", "u", item.task_id)
+            assert current.next_step == "先画小样\n" + note
+            assert current.goal == "设计徽章" and not current.scope_requested
+            assert "等待你确认" in await turn(service, store, "开始徽章项目", "s")
+            assert store.get_work_item("t", "u", item.task_id).scope_requested
+            assert not store.work_item_plan("t", "u", item.task_id)
+            assert note in await turn(service, store, "徽章进展呢", "p")
+            assert "还没确定" in await turn(service, store, "继续那个", "c")
+            assert "没有取消" in await turn(service, store, "暂停徽章", "pause")
+            assert not store.list_work_item_runs("t", item.task_id)
+            assert store.get_work_item("t", "u", other.task_id) == other
+            assert len(provider.calls) == 5
+        finally:
+            await service.close()
+    asyncio.run(scenario())
+
+
+def test_capture_does_not_start_and_replay_is_safe(monkeypatch, tmp_path):
+    text = "记一下想做个灵感页"
+    provider = setup_provider(monkeypatch, [decision(text, "capture")])
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            for _ in range(2):
+                assert "已记入收集箱" in await turn(service, store, text, "capture")
+            item, = store.list_work_items("t", "u")
+            assert item.original_text == text and not item.scope_requested
+            assert not store.list_pending_work_item_actions("t", "u", 10)
+            assert len(provider.calls) == 1
+        finally:
+            await service.close()
+    asyncio.run(scenario())
+
+
+def test_continue_reports_adopted_commit_despite_newer_failure(monkeypatch, tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "idea", "编辑器")
+            for run_id, status, digit, code in [("v2", "COMPLETED", "2", 0), ("v3", "FAILED_TERMINAL", "3", 1)]:
+                store.initialize_run("t", item.session_id, run_id, request_id=run_id, task_id=item.task_id, run_status=status)
+                store.record_work_item_verification(
+                    "t", item.task_id, run_id, base_commit="1"*40, candidate_commit=digit*40,
+                    command="pytest", exit_code=code,
+                )
+                if code == 0:
+                    store.adopt_work_item_version("t", "u", item.task_id, run_id)
+            text = "从上次采用的编辑器继续"
+            setup_provider(monkeypatch, [decision(text, "continue", item.task_id)])
+            answer = await turn(service, store, text, "next")
+            assert "222222222222" in answer and "333333333333" not in answer
+            assert "FAILED_TERMINAL" in answer
+            assert len(store.list_work_item_runs("t", item.task_id)) == 2
+        finally:
+            await service.close()
+    asyncio.run(scenario())
+
+
+def test_no_item_context_for_machine_or_other_workstation(monkeypatch, tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            store.create_work_item("t", "u", "idea", "这是私有的项目标题")
+            text = "为什么日出时天空会变红"
+            provider = setup_provider(monkeypatch, [
+                entry for _ in range(2)
+                for entry in [decision(text, "capture"), (text, "因为散射")]
+            ])
+            for i, (planet, human) in enumerate([("sun", False), ("mars", True)]):
+                assert "散射" in await turn(service, store, text, f"k{i}", planet=planet, human=human)
+            assert all("这是私有的项目标题" not in call for call in provider.calls)
+            assert len(store.list_work_items("t", "u")) == 1
+        finally:
+            await service.close()
+    asyncio.run(scenario())
+
+
+def test_ordinary_omni_question_does_not_manage_items(monkeypatch, tmp_path):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "idea", "备忘示例 api_key=synthetic-secret")
+            text = "你觉得这个配色合适吗"
+            provider = setup_provider(monkeypatch, [(text, intent(text)), (text, "可以试试暖色")])
+            assert "暖色" in await turn(service, store, text, "opinion")
+            assert "备忘示例" in provider.calls[0]
+            assert "备忘示例" not in provider.calls[1]
+            assert all("synthetic-secret" not in call for call in provider.calls)
+            assert store.list_work_items("t", "u") == [item]
+        finally:
+            await service.close()
+    asyncio.run(scenario())
+
+
+def test_omni_continue_hands_authorized_item_to_aelia(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "lamp", "灯下异闻录")
+            store.upsert_workspace("t", "game", path=str(tmp_path))
+            store.confirm_work_item(
+                "t", "u", item.task_id, workspace_id="game", registered_path=str(tmp_path),
+                repository_root=str(tmp_path), baseline_commit="abc", goal="修正利息",
+                allowed_paths=("index.html",), verification_command="python verify.py", aelia_managed=True,
+            )
+            dispatch = AsyncMock(return_value=SimpleNamespace(run_id="managed-run"))
+            monkeypatch.setattr(service, "start_work_item", dispatch)
+            text = "继续灯下异闻录"
+            setup_provider(monkeypatch, [decision(text, "continue", item.task_id)])
+            assert "managed-run" in await turn(service, store, text, "go")
+            dispatch.assert_awaited_once()
+            request, = dispatch.await_args.args
+            assert request.task_id == item.task_id and request.approved_model == "aelia"
+        finally:
+            await service.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_user_omni_stays_local_with_cloud_default(monkeypatch, tmp_path):
+    from agent.llm import application_llm
+    from agent.service.run_projector import request_model_configuration
+
+    monkeypatch.setattr(application_llm, "_provider_mode", "deepseek")
+    monkeypatch.delenv("TSAGENT_QWEN_PORT", raising=False)
+    text = "记下一个新想法"
+    setup_provider(monkeypatch, [decision(text, "capture"), decision(text, "capture")])
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            for key, expected in (("local", "ollama"), ("mini", "llama_cpp")):
+                if key == "mini":
+                    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+                handle = await service.start_run(StartRunRequest(
+                    tenant_id="t", user_id="u", session_id="chat", request_id=key,
+                    origin_planet="sun", request_text=text,
+                ))
+                async for _ in service.stream_events(EventStreamRequest(
+                    tenant_id="t", user_id="u", session_id="chat", request_id=key, run_id=handle.run_id,
+                )):
+                    pass
+                snap = store.read_run_snapshot("t", handle.run_id, session_id="chat")
+                assert request_model_configuration(snap).provider_mode == expected
+            assert application_llm.provider_mode == "deepseek"
+        finally:
+            await service.close()
+    asyncio.run(scenario())

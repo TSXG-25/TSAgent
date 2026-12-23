@@ -4,7 +4,7 @@
 Workflow 是一组 Stage 的有向无环图（DAG）。
 WorkflowExecutor 根据 Workflow 定义执行整个流程。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional
 from .stage import Stage
 

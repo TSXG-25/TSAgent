@@ -1,0 +1,335 @@
+{
+  "run": [
+    {
+      "run_id": "run-19714775adc14908becac55e0c23ced1",
+      "run_status": "COMPLETED"
+    }
+  ],
+  "approvals": [
+    {
+      "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-7443aa8d27ef45ac9d51dde77eb96b7a",
+      "action": "desktop.application",
+      "status": "APPROVED",
+      "scope": "Allow computer use to launch if needed, read, capture, and control AeliaCounter?\n\nOnce allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings.",
+      "decided_at": "2026-12-15T08:43:30.481276Z"
+    },
+    {
+      "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-c63ebffcb97e485cbec430d378daae2d",
+      "action": "desktop.observe",
+      "status": "APPROVED",
+      "scope": "AeliaCounter · Aelia Counter · 3182",
+      "decided_at": "2026-12-15T08:43:36.636428Z"
+    },
+    {
+      "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-510f3163cb05454684985f877e5b521b",
+      "action": "desktop.click",
+      "status": "APPROVED",
+      "scope": "AeliaCounter · Aelia Counter · 3182 · win.click([498,740], {relative:true})",
+      "decided_at": "2026-12-15T08:43:55.915771Z"
+    }
+  ],
+  "events": [
+    {
+      "sequence_number": 1,
+      "event_type": "run_created",
+      "timestamp": "2026-12-15T08:43:20.215063Z",
+      "payload": {
+        "request_digest": "185a502c4ecea1acafb6161c032e52e7c6e01ad95e093b7e68528e3cb319c184",
+        "request_id": "counter-test"
+      }
+    },
+    {
+      "sequence_number": 2,
+      "event_type": "run_started",
+      "timestamp": "2026-12-15T08:43:20.235913+00:00",
+      "payload": {
+        "request_id": "counter-test"
+      }
+    },
+    {
+      "sequence_number": 3,
+      "event_type": "run_waiting_user",
+      "timestamp": "2026-12-15T08:43:20.737419+00:00",
+      "payload": {
+        "action": "desktop.application",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-7443aa8d27ef45ac9d51dde77eb96b7a",
+        "params": {
+          "decision": "Allow for this session"
+        },
+        "risk_level": "R2",
+        "scope": "Allow computer use to launch if needed, read, capture, and control AeliaCounter?\n\nOnce allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings."
+      }
+    },
+    {
+      "sequence_number": 4,
+      "event_type": "approval.requested",
+      "timestamp": "2026-12-15T08:43:20.737419+00:00",
+      "payload": {
+        "action": "desktop.application",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-7443aa8d27ef45ac9d51dde77eb96b7a",
+        "params": {
+          "decision": "Allow for this session"
+        },
+        "risk_level": "R2",
+        "scope": "Allow computer use to launch if needed, read, capture, and control AeliaCounter?\n\nOnce allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings."
+      }
+    },
+    {
+      "sequence_number": 5,
+      "event_type": "run_resumed",
+      "timestamp": "2026-12-15T08:43:30.482144+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-7443aa8d27ef45ac9d51dde77eb96b7a",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 6,
+      "event_type": "approval.decided",
+      "timestamp": "2026-12-15T08:43:30.482785+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-7443aa8d27ef45ac9d51dde77eb96b7a",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 7,
+      "event_type": "run_waiting_user",
+      "timestamp": "2026-12-15T08:43:30.543299+00:00",
+      "payload": {
+        "action": "desktop.observe",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-c63ebffcb97e485cbec430d378daae2d",
+        "params": {
+          "access": "Run-local screenshots and AX",
+          "window": {
+            "appName": "AeliaCounter",
+            "bounds": {
+              "height": 312,
+              "width": 420,
+              "x": 750,
+              "y": 195
+            },
+            "isOnScreen": true,
+            "onCurrentSpace": true,
+            "title": "Aelia Counter",
+            "windowId": "3182"
+          }
+        },
+        "risk_level": "R2",
+        "scope": "AeliaCounter · Aelia Counter · 3182"
+      }
+    },
+    {
+      "sequence_number": 8,
+      "event_type": "approval.requested",
+      "timestamp": "2026-12-15T08:43:30.543299+00:00",
+      "payload": {
+        "action": "desktop.observe",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-c63ebffcb97e485cbec430d378daae2d",
+        "params": {
+          "access": "Run-local screenshots and AX",
+          "window": {
+            "appName": "AeliaCounter",
+            "bounds": {
+              "height": 312,
+              "width": 420,
+              "x": 750,
+              "y": 195
+            },
+            "isOnScreen": true,
+            "onCurrentSpace": true,
+            "title": "Aelia Counter",
+            "windowId": "3182"
+          }
+        },
+        "risk_level": "R2",
+        "scope": "AeliaCounter · Aelia Counter · 3182"
+      }
+    },
+    {
+      "sequence_number": 9,
+      "event_type": "run_resumed",
+      "timestamp": "2026-12-15T08:43:36.637138+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-c63ebffcb97e485cbec430d378daae2d",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 10,
+      "event_type": "approval.decided",
+      "timestamp": "2026-12-15T08:43:36.637943+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-c63ebffcb97e485cbec430d378daae2d",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 11,
+      "event_type": "desktop.observation",
+      "timestamp": "2026-12-15T08:43:37.643395+00:00",
+      "payload": {
+        "accessibility": "AX scope=window offsets=UTF-16\n- [0] AXWindow focused \"Aelia Counter\" actions=[\"Raise\"]\n  - AXStaticText \"Counter value\" = \"0\" selection=[0,0]\n  - [1] AXButton \"Add 1\"\n  - [2] AXButton subrole=AXCloseButton\n  - AXButton subrole=AXZoomButton disabled\n  - AXButton subrole=AXMinimizeButton disabled\n  - AXStaticText = \"Aelia Counter\" selection=[0,0]\n- [3] AXMenuBar expanded=false actions=[\"Cancel\"]\n  - [4] AXMenuBarItem expanded=false \"Apple\" actions=[\"Cancel\"]\n  - [5] AXMenuBarItem expanded=false \"AeliaCounter\" actions=[\"Cancel\"]\nMenu contents omitted; request includeMenus=true to expand.",
+        "action": {
+          "action": "click",
+          "value": 0,
+          "x": 498,
+          "y": 740
+        },
+        "model": "sc117-qwen4-35b",
+        "path": "before.png",
+        "sha256": "53957b22fba5b1a82b5aadaf11c33ef13e593c5c4e6163ecb845237c7539f690",
+        "time": "2026-12-15T08:43:37.643346+00:00",
+        "usage": {
+          "completion_tokens": 22,
+          "prompt_tokens": 212,
+          "prompt_tokens_details": {
+            "cached_tokens": 208
+          },
+          "total_tokens": 234
+        },
+        "window": {
+          "appName": "AeliaCounter",
+          "bounds": {
+            "height": 312,
+            "width": 420,
+            "x": 750,
+            "y": 195
+          },
+          "isOnScreen": true,
+          "onCurrentSpace": true,
+          "title": "Aelia Counter",
+          "windowId": "3182"
+        }
+      }
+    },
+    {
+      "sequence_number": 12,
+      "event_type": "run_waiting_user",
+      "timestamp": "2026-12-15T08:43:37.643921+00:00",
+      "payload": {
+        "action": "desktop.click",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-510f3163cb05454684985f877e5b521b",
+        "params": {
+          "observation": "53957b22fba5b1a82b5aadaf11c33ef13e593c5c4e6163ecb845237c7539f690",
+          "x": 498,
+          "y": 740
+        },
+        "risk_level": "R2",
+        "scope": "AeliaCounter · Aelia Counter · 3182 · win.click([498,740], {relative:true})"
+      }
+    },
+    {
+      "sequence_number": 13,
+      "event_type": "approval.requested",
+      "timestamp": "2026-12-15T08:43:37.643921+00:00",
+      "payload": {
+        "action": "desktop.click",
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-510f3163cb05454684985f877e5b521b",
+        "params": {
+          "observation": "53957b22fba5b1a82b5aadaf11c33ef13e593c5c4e6163ecb845237c7539f690",
+          "x": 498,
+          "y": 740
+        },
+        "risk_level": "R2",
+        "scope": "AeliaCounter · Aelia Counter · 3182 · win.click([498,740], {relative:true})"
+      }
+    },
+    {
+      "sequence_number": 14,
+      "event_type": "run_resumed",
+      "timestamp": "2026-12-15T08:43:55.916455+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-510f3163cb05454684985f877e5b521b",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 15,
+      "event_type": "approval.decided",
+      "timestamp": "2026-12-15T08:43:55.917208+00:00",
+      "payload": {
+        "approval_id": "run-19714775adc14908becac55e0c23ced1:desktop-510f3163cb05454684985f877e5b521b",
+        "decided_by": "operator",
+        "decision": "APPROVED"
+      }
+    },
+    {
+      "sequence_number": 16,
+      "event_type": "desktop.dispatched",
+      "timestamp": "2026-12-15T08:43:56.209792+00:00",
+      "payload": {
+        "action": "click",
+        "value": 0,
+        "x": 498,
+        "y": 740
+      }
+    },
+    {
+      "sequence_number": 17,
+      "event_type": "desktop.observation",
+      "timestamp": "2026-12-15T08:43:57.610810+00:00",
+      "payload": {
+        "accessibility": "AX scope=window offsets=UTF-16\n- [0] AXWindow focused \"Aelia Counter\" actions=[\"Raise\"]\n  - AXStaticText \"Counter value\" = \"1\" selection=[0,0]\n  - [1] AXButton \"Add 1\"\n  - [2] AXButton subrole=AXCloseButton\n  - AXButton subrole=AXZoomButton disabled\n  - AXButton subrole=AXMinimizeButton disabled\n  - AXStaticText = \"Aelia Counter\" selection=[0,0]\n- [3] AXMenuBar expanded=false actions=[\"Cancel\"]\n  - [4] AXMenuBarItem expanded=false \"Apple\" actions=[\"Cancel\"]\n  - [5] AXMenuBarItem expanded=false \"AeliaCounter\" actions=[\"Cancel\"]\nMenu contents omitted; request includeMenus=true to expand.",
+        "action": {
+          "value": 1
+        },
+        "model": "sc117-qwen4-35b",
+        "path": "after.png",
+        "sha256": "34fea24a620c43f2124349d1e8e65ef655500a773469d67f48adb101ba2e6739",
+        "time": "2026-12-15T08:43:57.610754+00:00",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 179,
+          "prompt_tokens_details": {
+            "cached_tokens": 13
+          },
+          "total_tokens": 186
+        },
+        "window": {
+          "appName": "AeliaCounter",
+          "bounds": {
+            "height": 312,
+            "width": 420,
+            "x": 750,
+            "y": 195
+          },
+          "isOnScreen": true,
+          "onCurrentSpace": true,
+          "title": "Aelia Counter",
+          "windowId": "3182"
+        }
+      }
+    },
+    {
+      "sequence_number": 18,
+      "event_type": "run_completed",
+      "timestamp": "2026-12-15T08:43:57.644172+00:00",
+      "payload": {
+        "counter": [
+          0,
+          1
+        ]
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "artifact_id": "before",
+      "reference": "before.png",
+      "digest": "53957b22fba5b1a82b5aadaf11c33ef13e593c5c4e6163ecb845237c7539f690",
+      "verified": 1
+    },
+    {
+      "artifact_id": "after",
+      "reference": "after.png",
+      "digest": "34fea24a620c43f2124349d1e8e65ef655500a773469d67f48adb101ba2e6739",
+      "verified": 1
+    }
+  ]
+}

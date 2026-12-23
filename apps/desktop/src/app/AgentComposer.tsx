@@ -17,7 +17,7 @@ const BUSY = new Set(["active", "pending"]);
  *  GlobalChat and workspace composers share one draft; cleared only after the
  *  request is accepted. */
 const PLANETS = ["sun","mercury","venus","earth","mars","jupiter","saturn","uranus","neptune","pluto"];
-const DEEPSEEK_MODELS = ["deepseek-chat", "deepseek-reasoner"];
+const DEEPSEEK_MODELS = ["deepseek-flash"];
 
 export default function AgentComposer({ ctx, planet, placeholder, contextPrefix, onSend, boundViewIds }: { ctx: RunCtx; planet?: string; placeholder?: string; contextPrefix?: string; onSend?: (to: string, body: string, files: string[], options: { model?: string }) => Promise<{ runId: string; sessionId: string }>; boundViewIds?: () => string[] }) {
   const target = planet ?? "sun";

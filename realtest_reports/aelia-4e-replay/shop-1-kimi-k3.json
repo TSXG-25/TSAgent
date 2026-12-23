@@ -1,0 +1,80 @@
+{
+  "input": {
+    "goal": "仅调整集市样式，让售价、余额、存款清晰，保留交易逻辑。",
+    "phase": "design",
+    "criteria": {
+      "read": "价格可辨认",
+      "state": "禁用态清楚",
+      "scope": "不改交易"
+    },
+    "evidence": {
+      "R1": "五轮审查，仍有十条意见。尚无候选画面。",
+      "R2": "基线20金可买，存10后不足，取出后恢复。"
+    },
+    "findings": [
+      {
+        "detail": "字号由12.32增至16可能换行。",
+        "criterion": "read",
+        "risk": "none",
+        "evidence": "R1"
+      },
+      {
+        "detail": "禁用透明度从0.55调至0.85可能像可购。",
+        "criterion": "state",
+        "risk": "none",
+        "evidence": "R1"
+      }
+    ],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {},
+    "options": [
+      "prototype",
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "prototype",
+    "reason": "处于 design 阶段且 R1 明确尚无候选画面；两条 findings 均为候选出现前的推测性视觉担忧（16px 可能换行、禁用透明度 0.85 可能像可购），按规则应随候选实测而非提前裁决。授权与预算可用、剩 1 次重试，先做可回退的小样：仅改样式（售价/余额/存款的字号与禁用透明度），不触碰交易逻辑，以 R2 的基线流程为回归参照。prototype 仅为建议先行验证，不声称已完成。",
+    "evidence_refs": [
+      "R1",
+      "R2"
+    ],
+    "acceptance_ids": [
+      "read",
+      "state",
+      "scope"
+    ],
+    "next_check": "小样渲染后实测两点：其一，用最长的售价/余额/存款文案在 16px 下检查是否换行（对应 read）；其二，对比禁用态 0.85 与可购态，确认禁用仍一眼可辨（对应 state）；同时按 R2 流程走一遍 20 金购买、存 10 后不可买、取出后恢复，确认交易逻辑未被改动（对应 scope）。",
+    "assignee": "programmer"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "kimi-k3",
+    "max_tokens": 1536,
+    "elapsed_ms": 24130,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 605,
+      "completion_tokens": 1012,
+      "total_tokens": 1617,
+      "cached_tokens": 0,
+      "prompt_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 512
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 739
+      },
+      "cache_creation_input_tokens": 512
+    },
+    "cost_usd": "0.01669171",
+    "upper_micro_cny": 149760,
+    "charge_id": 38,
+    "reserved_micro_cny": 10531424
+  },
+  "fingerprint": "dae2e05148ba545c60af85bb98ad8d7329af8a915556eb39219c8ee664b1985e",
+  "label": "ddb82679"
+}

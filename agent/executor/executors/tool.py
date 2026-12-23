@@ -10,7 +10,6 @@
 这是并列执行器之一，与 LLMExecutor / WorkflowExecutor 平级。
 """
 import time
-from typing import Any, Dict, Optional
 
 from agent.task import Task
 from agent.action_result import ActionResult
@@ -55,6 +54,7 @@ class ToolExecutor:
             cancellation_view=cancellation_view,
             repository_indexer=repository_indexer,
             open_browser=context.get_var("open_browser"),
+            desktop=context.get_var("desktop"),
         )
         after = snapshot_outputs(target.output_paths, workspace) if target.output_paths else {}
         changed = [path for path, digest in after.items() if before.get(path) != digest]

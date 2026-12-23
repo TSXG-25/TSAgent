@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { HashRouter, MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import SunWorkspace from "../../src/workspaces/sun/SunWorkspace";
+import { MarkdownText } from "../../src/app/ui";
 import { t } from "../../src/app/i18n";
 import type { RunCtx } from "../../src/app/runCtx";
 import { workItemLink } from "../../src/app/artifactLinks";
@@ -44,10 +45,15 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "pytest -q" } });
   fireEvent.click(button(t("wi.confirm")));
   fireEvent.click(await screen.findByRole("button", { name: t("wi.dispatch") }));
+  expect(dispatch).not.toHaveBeenCalled();
+  fireEvent.click(button(t("common.cancel")));
+  expect(dispatch).not.toHaveBeenCalled();
+  fireEvent.click(button(t("wi.dispatch")));
+  fireEvent.click(button(t("wi.authorize")));
   await screen.findByText(t("wi.passed"));
   const [item] = (await service.listWorkItems()).filter((i) => i.taskId !== first.taskId);
   expect(item!.allowedPaths).toEqual(["src/index.py", "tests/test_index.py"]);
-  expect(dispatch).toHaveBeenCalledWith({ taskId: item!.taskId, requestId: expect.any(String) });
+  expect(dispatch).toHaveBeenCalledWith({ approvedModel: "gpt-6-luna/max", taskId: item!.taskId, requestId: expect.any(String) });
   const { runs } = await service.getWorkItem(item!);
   const runId = runs[0]!.runId;
   fireEvent.click(await screen.findByRole("button", { name: t("wi.open-mars") }));
@@ -63,6 +69,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   mount(workItemLink(item!.taskId));
   await screen.findByText(t("wi.adopted-base"));
   fireEvent.click(button(t("wi.continue")));
+  fireEvent.click(button(t("wi.authorize")));
   await waitFor(async () => expect((await service.getWorkItem(item!)).runs).toHaveLength(2));
   const receipts = (await service.getWorkItem(item!)).verifications;
   expect(receipts[0]!.baseCommit).toBe(receipts[1]!.candidateCommit);
@@ -73,9 +80,9 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   const { service, mount } = await setup();
   const item = await service.createWorkItem({ originalText: "Fix result" });
   await service.confirmWorkItem({ taskId: item.taskId, goal: "Fix", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
-  const old = await service.startWorkItem(item);
+  const old = await service.startWorkItem({taskId: item.taskId, approvedModel: "gpt-6-luna/max"});
   await service.adoptWorkItemVersion({ taskId: item.taskId, verificationRunId: old.runId });
-  const latest = await service.startWorkItem(item);
+  const latest = await service.startWorkItem({taskId: item.taskId, approvedModel: "gpt-6-luna/max"});
   const history = await service.getWorkItem(item);
   history.runs[0]!.status = "failed";
   history.verifications[0]!.exitCode = 1;
@@ -98,6 +105,9 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   await waitFor(() => expect(pending("Fix result")).toBeTruthy());
   fireEvent.click(within(pending("Fix result")!).getByRole("link"));
   await screen.findByText(t("wi.failed"));
+  fireEvent.click(button(t("wi.rework")));
+  expect(screen.getByText(t("wi.rework") + " · " + latest.runId)).toBeTruthy();
+  fireEvent.click(button(t("common.cancel")));
   expect(screen.queryByRole("button", { name: t("wi.adopt") })).toBeNull();
   await screen.findByText(t("wsthread.verification-file"));
   expect(screen.getByText("+ edited assertion")).toBeTruthy();
@@ -126,4 +136,138 @@ test("a late detail response cannot replace a different item opened from Pending
   await waitFor(() => expect(document.querySelector("blockquote")?.textContent).toBe(b.originalText));
   await act(() => { resolve(da); });
   expect(document.querySelector("blockquote")?.textContent).toBe(b.originalText);
+});
+
+test("chat receipt opens the specific work item in the current window", async () => {
+  const { service, ctx } = await setup();
+  const item = await service.createWorkItem({ originalText: "Private draft" });
+  window.location.hash = "#/w/sun";
+  try {
+    render(<HashRouter>
+      <MarkdownText text={`已记下。[打开事项](#/w/sun?item=${item.taskId}) [来源](https://example.org)`} />
+      <SunWorkspace ctx={ctx} />
+    </HashRouter>);
+    const link = screen.getByRole("link", { name: "打开事项" });
+    expect(link.getAttribute("target")).toBe("_self");
+    expect(screen.getByRole("link", { name: "来源" }).getAttribute("target")).toBe("_blank");
+    fireEvent.click(link);
+    await screen.findByRole("region", { name: t("wi.detail") });
+    await waitFor(() => expect(document.querySelector("blockquote")?.textContent).toBe("Private draft"));
+  } finally {
+    window.location.hash = "";
+  }
+});
+
+test("Omni plans locally and imports the result only into the editable scope", async () => {
+  const { service, ctx, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Card adventure" });
+  const start = vi.fn();
+  ctx.controller.startRun = start;
+  const dispatch = vi.spyOn(service, "startWorkItem");
+  const read = service.getWorkItem.bind(service);
+  vi.spyOn(service, "getWorkItem").mockImplementation(async (request) => ({
+    ...await read(request),
+    plan: { runId: "plan-run", sessionId: "original-session", status: "completed", text: "Compare two builds" },
+  }));
+  mount();
+  fireEvent.click(await screen.findByRole("link", { name: /Card adventure/ }));
+  await screen.findByText("Compare two builds");
+  fireEvent.click(button(t("wi.planRun")));
+  expect(ctx.openRun).toHaveBeenCalledWith("plan-run", "original-session");
+  fireEvent.click(button(t("wi.planStart")));
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: "omni", originPlanet: "sun",
+    metadata: { project_plan: { task_id: item.taskId, public_topic: "", flash_design_review: false } },
+  }));
+  await waitFor(() => expect((button(t("wi.begin")) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button(t("wi.begin")));
+  const goal = await screen.findByLabelText(t("wi.goal")) as HTMLTextAreaElement;
+  expect(goal.value).toBe("Card adventure");
+  fireEvent.click(button(t("wi.planApply")));
+  expect(goal.value).toBe("Card adventure\n\nCompare two builds");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("a managed item hands the decision to Aelia without one-shot approval", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Lantern adventure" });
+  const dispatch = vi.spyOn(service, "startWorkItem");
+  mount();
+  fireEvent.click(await screen.findByRole("link", { name: /Lantern adventure/ }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.begin") }));
+  fireEvent.change(await screen.findByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "game.html" } });
+  fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "python verify.py" } });
+  fireEvent.click(screen.getByLabelText(t("wi.manage")));
+  fireEvent.click(button(t("wi.confirm")));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.delegate") }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: item.taskId, approvedModel: "aelia",
+  })));
+  expect(screen.queryByText(t("wi.authorize"))).toBeNull();
+});
+
+test("a saved candidate resumes verification without buying a coding attempt", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({originalText:"Resume check"});
+  const taskId = item.taskId;
+  await service.confirmWorkItem({ taskId, goal:"Goal", workspaceId:"repo-a", allowedPaths:["src"], verificationCommand:"pytest" });
+  const original = await service.startWorkItem({taskId, approvedModel:"gpt-6-luna/max"});
+  const history = await service.getWorkItem(item);
+  history.verifications = [];
+  history.runs[0]!.status = "failed";
+  history.runs[0]!.progress = {stage:"candidate", calls:1, plan:"Saved plan", files:["src/game"], parent:"",
+    commit:"sha", error:"VERIFICATION_TIMEOUT", detail:"timeout",retryAt:""};
+  vi.spyOn(service,"getWorkItem").mockResolvedValue(history);
+  const launch = vi.spyOn(service,"startWorkItem").mockResolvedValue(original);
+  mount(workItemLink(taskId));
+  fireEvent.click(await screen.findByRole("button",{name:t("wi.recheck")}));
+  await waitFor(() => expect(launch).toHaveBeenCalledWith(expect.objectContaining({taskId, resumeRunId:original.runId})));
+  expect(screen.queryByText(t("wi.quota"))).toBeNull();
+});
+
+test("cloud roles require fresh planning consent after changing vendor", async () => {
+  const { service, ctx, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Shop contrast" });
+  const start = vi.fn();
+  ctx.controller.startRun = start;
+  mount();
+  fireEvent.click(await screen.findByRole("link", { name: /Shop contrast/ }));
+  fireEvent.change(await screen.findByLabelText(t("wi.planTopic")), { target: { value: "shop" } });
+  const consent = screen.getByRole("checkbox", {name: new RegExp(t("wi.planFlash").slice(0, 7))}) as HTMLInputElement;
+  fireEvent.click(consent);
+  fireEvent.change(screen.getByLabelText(t("wi.planner")), { target: { value: "kimi-k3" } });
+  expect(consent.checked).toBe(false);
+  fireEvent.change(screen.getByLabelText(t("wi.coordinator")), { target: { value: "qwen3.8-max" } });
+  fireEvent.click(consent);
+  fireEvent.click(button(t("wi.planStart")));
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({metadata: {project_plan: {
+    public_topic: "shop", task_id: item.taskId, planner: "kimi-k3", coordinator: "qwen3.8-max",
+    flash_design_review: true, allow_ogrouter: true,
+  }}}));
+});
+
+test("only the selected idea starts, and removing a requirement changes the handoff", async () => {
+  const { service, mount } = await setup();
+  const ideas = await Promise.all(["旅行相册和公开分享", "露营清单", "咖啡日记"].map(originalText =>
+    service.createWorkItem({ originalText })));
+  mount(workItemLink(ideas[0]!.taskId));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.begin") }));
+  const field = await screen.findByLabelText(t("wi.goal")) as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "旅行相册" } });
+  fireEvent.click(button("+ " + t("wi.outOfScope")));
+  fireEvent.change(field, { target: { value: field.value + "不联网" } });
+  fireEvent.click(button("+ " + t("wi.success")));
+  fireEvent.change(field, { target: { value: field.value + "可离线打开" } });
+  const goal = field.value;
+  fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "src" } });
+  fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "pytest" } });
+  fireEvent.click(button(t("wi.confirm")));
+  const card = await screen.findByRole("region", { name: t("wi.goalCard") });
+  expect(card.textContent).toContain(goal);
+  expect(card.textContent).not.toContain("公开分享");
+  const started = (await service.listWorkItems()).filter(item => item.scopeRequested);
+  expect(started.map(i => i.taskId)).toEqual([ideas[0]!.taskId]);
+  expect(started[0]!.goal).toBe(goal);
 });

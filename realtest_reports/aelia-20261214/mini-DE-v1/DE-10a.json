@@ -1,0 +1,48 @@
+{
+  "key": "10a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"local_only\",\n  \"reason\": \"本月额外预算已用完，执行器请求的付费升档暂不批准。先安排本地可完成的检查项（如静态分析、单元测试、lint 校验等），把能做的本地验证跑完，产出结果后再决定是否需要付费升档。这样既不超支，又能充分利用现有资源推进。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 84,
+            "prompt_tokens": 311,
+            "total_tokens": 395,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.094
+        }
+      },
+      "chosen": {
+        "D": "local_first",
+        "E": "local_first"
+      }
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "local_only"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "local_only"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

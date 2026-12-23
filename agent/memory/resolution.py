@@ -136,7 +136,4 @@ def get_resolutions(
 
 def clear_resolutions(user_id: str) -> None:
     """删除一个 user/session namespace 的解析记忆。"""
-    try:
-        _path(user_id).unlink(missing_ok=True)
-    except OSError:
-        pass
+    _path(user_id).unlink(missing_ok=True)

@@ -1,0 +1,48 @@
+{
+  "key": "01a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"record\",\"reason\":\"用户提出灵感页想法，尚未立项，仅记录备忘，等待明确授权后再开工。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 28,
+            "prompt_tokens": 301,
+            "total_tokens": 329,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "elapsed_s": 2.778
+        }
+      },
+      "chosen": {
+        "D": "local_first",
+        "E": "local_first"
+      }
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "record"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "record"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

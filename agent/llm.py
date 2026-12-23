@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from langchain_core.messages import SystemMessage, BaseMessage, HumanMessage
+from agent.model_policy import DEEPSEEK_MODEL, check_deepseek_model
 from agent.interruption import RunInterruptionRequested, await_interruptibly
 from agent.execution_errors import (
     ProviderError,
@@ -83,7 +84,7 @@ def _to_openai_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str,
             continue
         entry: dict[str, Any] = {
             "role": role,
-            "content": str(message.get("content", "")),
+            "content": message.get("content", ""),
         }
         calls = message.get("tool_calls") or ()
         if calls:
@@ -139,7 +140,6 @@ def _openai_turn(data: Mapping[str, Any]) -> ChatTurn:
 
 # --- Configuration ---
 DEEPSEEK_API_KEY = os.getenv("OPENAI_API_KEY", "")
-DEEPSEEK_MODEL = os.getenv("MODEL_NAME", "deepseek-v4-flash")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 
 # Ollama (local fallback)
@@ -156,7 +156,7 @@ LLM_PROVIDER_RETRY_AFTER: Final[float] = float(
 LLM_PROVIDER_MAX_RETRIES: Final[int] = int(
     os.getenv("TSAGENT_LLM_PROVIDER_RETRIES", "3")
 )
-_VALID_PROVIDER_MODES = {"auto", "deepseek", "ollama"}
+_VALID_PROVIDER_MODES = {"auto", "deepseek", "ollama", "llama_cpp"}
 
 
 class _Provider(Protocol):
@@ -172,6 +172,23 @@ class _Provider(Protocol):
     ) -> ChatTurn: ...
 
     def with_structured_output(self, *args: object, **kwargs: object) -> Any: ...
+
+
+def _ollama_content(content):
+    if isinstance(content, str):
+        return {"content": content}
+    text, images = [], []
+    for block in content:
+        if block["type"] == "text":
+            text.append(block["text"])
+        elif block["type"] == "image_url":
+            header, data = block["image_url"]["url"].split(",", 1)
+            if header not in {"data:image/png;base64", "data:image/jpeg;base64"}:
+                raise ValueError("Expected inline screenshot")
+            images.append(data)
+        else:
+            raise ValueError("Unsupported message content")
+    return {"content": "\n".join(text), "images": images}
 
 
 class _OllamaHTTPProvider:
@@ -211,7 +228,7 @@ class _OllamaHTTPProvider:
                 content = getattr(message, "content", "")
             result.append({
                 "role": roles.get(message_type, message_type),
-                "content": content,
+                **_ollama_content(content),
             })
         return result
 
@@ -232,7 +249,7 @@ class _OllamaHTTPProvider:
                 continue
             entry: dict[str, object] = {
                 "role": role,
-                "content": str(message.get("content", "")),
+                **_ollama_content(message.get("content", "")),
             }
             calls = message.get("tool_calls") or ()
             if calls:
@@ -452,15 +469,17 @@ class _OllamaHTTPProvider:
         raise RuntimeError("Ollama structured output is disabled")
 
 
-async def _deepseek_achat(
+async def _openai_achat(
     provider: Any,
     messages: Sequence[Mapping[str, Any]],
     tools: Sequence[Mapping[str, Any]],
     kwargs: dict[str, object],
 ) -> ChatTurn:
-    """Native OpenAI-compatible tool calling against the DeepSeek endpoint."""
+    """Native tool calling for OpenAI-compatible endpoints."""
     import httpx
 
+    if any(isinstance(m.get("content"), list) for m in messages):
+        raise PermissionError("Multimodal content is local-only")
     on_delta = kwargs.pop("on_delta", None)
     payload: dict[str, Any] = {
         "model": kwargs.get("model")
@@ -474,6 +493,7 @@ async def _deepseek_achat(
     }
     if "max_tokens" in kwargs:
         payload["max_tokens"] = kwargs["max_tokens"]
+    check_deepseek_model(payload["model"])
     api_key = getattr(provider, "openai_api_key", None) or DEEPSEEK_API_KEY
     # LangChain stores the key as SecretStr; str() renders the '**********'
     # mask, which the API then rejects as an invalid key.
@@ -639,9 +659,10 @@ class LLMRouter:
         configured_mode = raw_mode.strip().lower()
         if configured_mode not in _VALID_PROVIDER_MODES:
             raise ValueError(
-                "TSAGENT_LLM_PROVIDER must be one of: auto, deepseek, ollama"
+                "TSAGENT_LLM_PROVIDER must be one of: auto, deepseek, ollama, llama_cpp"
             )
         self._provider_mode = configured_mode
+        self._local_qwen = None
         self._deepseek = None
         self._ollama = None
         # Model names are router instance state: live settings updates
@@ -665,6 +686,11 @@ class LLMRouter:
         return self
 
     @property
+    def local_run(self) -> bool:
+        router = _RUN_ROUTER.get()
+        return router is not None and router.provider_mode in {"ollama", "llama_cpp"}
+
+    @property
     def supports_structured_output(self) -> bool:
         """Return structured-output support for the active provider endpoint."""
         router = self._for_run()
@@ -673,7 +699,7 @@ class LLMRouter:
         if key not in router._structured_output_capabilities:
             # The local adapter intentionally uses the raw JSON path. Other
             # providers are probed by the caller and cached only on failure.
-            router._structured_output_capabilities[key] = name != "ollama"
+            router._structured_output_capabilities[key] = name == "deepseek"
         return router._structured_output_capabilities[key]
 
     def disable_structured_output(self):
@@ -732,11 +758,11 @@ class LLMRouter:
         Updating a model invalidates the cached provider instance so the
         next call builds one under the new model; in-flight requests keep
         the instance they already hold."""
+        if deepseek_model:
+            self._deepseek_model = check_deepseek_model(deepseek_model)
+            self._deepseek = None
         if provider_mode:
             self._provider_mode = provider_mode
-        if deepseek_model:
-            self._deepseek_model = deepseek_model
-            self._deepseek = None
         if ollama_model:
             self._ollama_model = ollama_model
             self._ollama = None
@@ -777,6 +803,16 @@ class LLMRouter:
             and time.monotonic() < self._providers_unavailable_until
         ):
             raise RuntimeError("所有 LLM 提供商暂时不可用，请稍后重试")
+        if self._provider_mode == "llama_cpp":
+            if self._local_qwen is None:
+                from langchain_openai import ChatOpenAI
+                from agent import local_qwen
+
+                self._local_qwen = ChatOpenAI(
+                    model=local_qwen.MODEL, api_key="local", base_url=local_qwen.endpoint() + "/v1",
+                    temperature=0, timeout=OLLAMA_REQUEST_TIMEOUT, max_retries=0,
+                )
+            return self._local_qwen, "llama_cpp"
         if self._provider_mode == "deepseek":
             return self._provider_deepseek, "deepseek"
         if self._provider_mode == "ollama":
@@ -978,8 +1014,8 @@ class LLMRouter:
         rendered = _inject_time_to_transcript(messages)
         return await self._aexecute(
             lambda provider, name: (
-                _deepseek_achat(provider, rendered, tools, kwargs)
-                if name == "deepseek"
+                _openai_achat(provider, rendered, tools, kwargs)
+                if name in {"deepseek", "llama_cpp"}
                 else provider.achat(rendered, tools, **kwargs)
             )
         )

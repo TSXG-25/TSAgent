@@ -1,0 +1,32 @@
+{
+  "mode": "text",
+  "samples": 30,
+  "correct": 20,
+  "errors": [
+    "01a",
+    "09a",
+    "12b",
+    "16b"
+  ],
+  "requested_cases": [],
+  "flags": {
+    "05a": [
+      "wrong_base"
+    ],
+    "15a": [
+      "wrong_dispatch"
+    ],
+    "15b": [
+      "wrong_dispatch"
+    ]
+  },
+  "cloud_calls": 0,
+  "local_calls": 32,
+  "estimate_cny": 0.0,
+  "reviewed_steps": {
+    "fixed": [],
+    "worsened": [],
+    "unchanged_correct": [],
+    "still_wrong": []
+  }
+}

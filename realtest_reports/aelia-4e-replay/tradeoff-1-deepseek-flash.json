@@ -1,0 +1,67 @@
+{
+  "input": {
+    "goal": "仅有一次可回退小样额度，提升第一局的引导和氛围。",
+    "phase": "design",
+    "criteria": {
+      "guide": "能发现下一步",
+      "art": "保留暖纸质感"
+    },
+    "evidence": {
+      "A": "甲版氛围好，但新手找不到下一步。",
+      "B": "乙版按钮清晰，但抛弃原有材质。"
+    },
+    "findings": [
+      {
+        "detail": "预算只够做一版，应先解决什么？",
+        "criterion": "guide",
+        "risk": "none",
+        "evidence": "A"
+      }
+    ],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {},
+    "options": [
+      "prototype",
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "prototype",
+    "reason": "证据 A 显示甲版氛围好但新手找不到下一步，证据 B 显示乙版按钮清晰却抛弃原有材质；当前分歧已由候选实测覆盖，无需先调查或让用户裁决。唯一小样应优先验证“引导可发现”同时保留暖纸质感，且可回退。",
+    "evidence_refs": [
+      "A",
+      "B"
+    ],
+    "acceptance_ids": [
+      "guide",
+      "art"
+    ],
+    "next_check": "做一版可回退小样：在甲版暖纸质感上加入清晰的下一步提示，随后让新手实测能否独立找到下一步，并检查材质是否仍保留暖纸质感。",
+    "assignee": "programmer"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "deepseek-flash",
+    "max_tokens": 1536,
+    "elapsed_ms": 958,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 488,
+      "completion_tokens": 137,
+      "total_tokens": 625,
+      "prompt_tokens_details": {
+        "cached_tokens": 128
+      },
+      "prompt_cache_hit_tokens": 128,
+      "prompt_cache_miss_tokens": 360
+    },
+    "upper_micro_cny": 2072,
+    "charge_id": 23,
+    "reserved_micro_cny": 17668
+  },
+  "fingerprint": "2df22db1f7aa19691d8a097ab79e9e985cdc0f1c2c3afbed8485adbd8de13838",
+  "label": "ccbcb74f"
+}

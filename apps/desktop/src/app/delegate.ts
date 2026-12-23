@@ -24,6 +24,7 @@ export async function submitToPlanet(
     viewIds?: string[];
     animation?: AnimationSettings;
     writing?: WritingSettings;
+    desktop?: { app_name: string; bundle_id: string; title: string };
   } = {},
 ): Promise<string> {
   // No explicit workspaceRoot — admission resolves the session's durable
@@ -39,7 +40,7 @@ export async function submitToPlanet(
     viewIds: options.viewIds,
     animation: options.animation,
     writing: options.writing,
-    metadata: metadataFor(options),
+    metadata: options.desktop ? { desktop: options.desktop } : metadataFor(options),
     requestText,
   });
   // startRun claims the session-global activeRun for whatever it just

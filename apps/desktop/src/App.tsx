@@ -23,7 +23,8 @@ import "./styles.css";
 function App() {
   const service = useMemo(() => createAgentServiceClient(), []);
   const controller = useMemo(() => new RunController(service), [service]);
-  const runtimeLabel = service.mode === "local" ? "Local AgentService" : "Mock AgentService";
+  const mini = import.meta.env.MODE === "mini";
+  const runtimeLabel = mini ? "Mac mini · SSH" : service.mode === "local" ? "Local AgentService" : "Mock AgentService";
   const navigate = useNavigate();
   const location = useLocation();
   const sceneId = location.pathname.startsWith("/w/") ? location.pathname.slice(3) : null;
@@ -298,12 +299,13 @@ function App() {
   return (
     <>
       <div className="app-shell" data-planet={scene?.id ?? "selector"} style={{ "--workspace-tint": scene?.accent } as CSSProperties} inert={!!modal}>
-        <PlanetSwitcher scene={scene ?? null} mode={service.mode} latency={latency} running={runningCount}
+        <PlanetSwitcher scene={scene ?? null} mode={mini ? "mini" : service.mode} latency={latency} running={runningCount}
           onSettings={() => openModal("settings")} />
         <div className="studio-body">
           <header className="studio-header">
             <div className="studio-heading">
               <h1>{scene?.workspace ?? t("ps.starmap")}</h1>
+              {mini && <span>{runtimeLabel}</span>}
               {scene && <span>{lang === "zh" ? scene.nameZh : scene.name}</span>}
             </div>
             <div className="studio-actions">

@@ -1,5 +1,22 @@
 # 项目协作约定
 
+## Agent Harness Architecture Principles
+
+本项目是一个通用自主 Agent，不是传统的确定性工作流系统。
+
+1. 优先保证真实用户任务能够端到端完成，而不是优先增加抽象层和防御性检查。
+2. Harness 提供能力，LLM 负责决策。不要通过硬编码意图分类、关键词匹配或固定工作流限制模型。
+3. 不要强制所有任务经过 Planner、Reflector、Verifier 等模块。由模型根据任务复杂度决定是否使用。
+4. 普通工具执行失败应作为 Observation 返回模型，使其能够自主修复或选择替代方案。
+5. 保留必要的权限控制、沙箱隔离、资源预算和不可逆操作确认，但不要增加无实际价值的业务层拦截。
+6. 优先使用模型原生 Tool Calling，不要无必要地强制自然语言输出符合复杂 JSON Schema。
+7. 不要为假设中的未来需求提前构建复杂架构。
+8. 每增加一个模块，必须说明它解决了什么已经存在的实际问题。
+9. 测试必须包含真实模型、自然语言输入和端到端任务完成率，而不仅是 Mock 和单元测试。
+10. 在修改前检查现有架构，优先删除冗余限制，而不是通过增加更多模块解决已有模块造成的问题。
+
+核心原则：最大化模型有效能力，而不是最大化程序对模型行为的控制程度。
+
 ## 项目职责
 
 本项目主要负责：
@@ -11,7 +28,7 @@
 
 ## 测试边界
 
-本项目不负责真实场景测试或生产环境验证，例如真实业务流程、真实用户操作、真实外部服务、现场设备或线上部署环境中的测试。
+Agent 行为变更除离线回归外，还要用真实模型执行自然语言任务，报告完成数、总数、完成率和失败原因。用隔离测试目录运行，按可观察的任务结果判定。生产部署、真实用户数据和现场设备验收另列。
 
 如变更需要真实场景验证，应明确提出测试需求，并尽可能说明：
 
@@ -223,3 +240,10 @@ This repository is under active development. Unless backward compatibility is ex
 A breaking internal change is preferable to permanent architectural complexity.
 
 Keep the patch structurally minimal. Do not add compatibility, fallback, validation, recovery, or abstraction unless required by an existing contract or demonstrated failing case. Trust established internal invariants and prefer fail-fast behavior.
+
+## Mac mini 验收包交付
+
+用户已授权本项目的 Mini 验收包打包后自动发到其 Mac mini，除非本次明确要求暂不发送。
+用 `python3 scripts/deliver_mini.py Aelia-Mini-<名称>.zip <交付文件...>` 打包、校验并通过 Taildrop 发送。
+定制脚本生成的 ZIP 在打包完成后立即调用同一命令，仅传 ZIP 路径。只发送本次指定给 Mini 的交付物。
+以 Taildrop 结果报告发送状态，传输失败时保留原包并说明原因。发送成功不代表对端已经验收。

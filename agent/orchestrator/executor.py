@@ -110,6 +110,7 @@ class ExecutionStage:
         if run_context is not None:
             from agent.persona import ensure_persona_prompt
             context.set_var("persona_text", ensure_persona_prompt(run_context))
+            context.set_var("desktop", run_context.desktop)
             context.set_var("artifact_store", run_context.artifacts)
             context.set_var("event_bus", run_context.event_bus)
             context.set_var("cancellation_view", run_context.cancellation_view)

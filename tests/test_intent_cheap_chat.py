@@ -19,7 +19,7 @@ def test_cheap_chat_matches_greetings(text):
 
 @pytest.mark.parametrize("text", [
     "帮我写个脚本", "你好帮我改下文件", "分析 output/x.py",
-    "你好" * 20, "hi, can you refactor this",
+    "好", "好的", "收到", "OK", "嗯", "你好" * 20, "hi, can you refactor this",
 ])
 def test_cheap_chat_rejects_real_requests(text):
     assert _cheap_chat_intent(_Ctx(text)) is None
@@ -111,20 +111,19 @@ def _chat_only_result():
     "滚动页面到底部",
     "click the submit button",
 ])
-def test_browser_action_demand_repairs_missing_outcome(text):
-    """Classifier gap: an imperative browser action judged chat-only must
-    still enter execution — the user's plain '点击按钮' run was completing
-    with task_count=0."""
+def test_declared_browser_action_enters_execution(text):
     from agent.cognition.execution_need import RequestedOutcome
 
-    merged = IntentEngine._merge_llm_analysis(
-        _chat_only_result(), _ctx(text),
-    )
+    intent = _chat_only_result()
+    intent.requested_outcomes = (RequestedOutcome.REMOTE_INTERACTION,)
+    merged = IntentEngine._merge_llm_analysis(intent, _ctx(text))
     assert RequestedOutcome.REMOTE_INTERACTION in merged.requested_outcomes
     assert merged.requires_execution is True
 
 
 @pytest.mark.parametrize("text", [
+    "总结通知：点击按钮后会出现确认框。",
+    "翻译：click the submit button",
     "如何在网页上点击按钮？",
     "不要点击那个按钮",
     "什么是点击事件",
@@ -132,7 +131,7 @@ def test_browser_action_demand_repairs_missing_outcome(text):
     "帮我看看这个网页写了什么",
     "搜索最新的行星探测新闻",
 ])
-def test_browser_action_repair_skips_questions_and_negations(text):
+def test_browser_words_cannot_override_text_only_intent(text):
     from agent.cognition.execution_need import RequestedOutcome
 
     merged = IntentEngine._merge_llm_analysis(

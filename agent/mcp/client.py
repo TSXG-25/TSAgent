@@ -1,15 +1,15 @@
 """Shared MCP server client: specs, lazy service start, one-call sessions.
 
-Two transports: local stdio processes and streamable-HTTP endpoints.  Each
-call opens a short-lived session (the same posture the per-server adapters
-had); availability and failures surface through per-spec error codes so
-callers keep their existing classification contracts.
+A caller can retain one session across multiple calls. Text projection is
+the default. Image consumers request the original ordered MCP blocks.
 
 A server is a ``MCPServerSpec`` row in ``agent.mcp.servers`` — adding one
 does not require new adapter code.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import json
 import shutil
@@ -29,7 +29,7 @@ import asyncio
 from mcp import ClientSession, StdioServerParameters
 from mcp.types import TextContent
 
-ToolCaller = Callable[[str, dict[str, object]], Awaitable[str]]
+ToolCaller = Callable[[str, dict[str, object]], Awaitable[str | list[Any]]]
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,7 @@ async def _ensure_server(spec: MCPServerSpec) -> None:
 
 @asynccontextmanager
 async def _open_session(
-    spec: MCPServerSpec, *, timeout: int | None = None
+    spec: MCPServerSpec, *, timeout: int | None = None, elicitation_callback=None
 ) -> AsyncIterator[Any]:
     """Connect, initialize and yield the raw ClientSession."""
     effective_timeout = timeout or spec.session_timeout
@@ -173,6 +173,7 @@ async def _open_session(
                 read_stream,
                 write_stream,
                 read_timeout_seconds=timedelta(seconds=effective_timeout),
+                elicitation_callback=elicitation_callback,
             )
         )
         await session.initialize()
@@ -181,13 +182,14 @@ async def _open_session(
 
 @asynccontextmanager
 async def mcp_session(
-    spec: MCPServerSpec, *, timeout: int | None = None
+    spec: MCPServerSpec, *, timeout: int | None = None,
+    elicitation_callback=None, content_blocks: bool = False,
 ) -> AsyncIterator[ToolCaller]:
     """Open one server session and yield a validated tool caller."""
-    async with _open_session(spec, timeout=timeout) as session:
+    async with _open_session(spec, timeout=timeout, elicitation_callback=elicitation_callback) as session:
         available = {tool.name for tool in (await session.list_tools()).tools}
 
-        async def call_tool(name: str, arguments: dict[str, object]) -> str:
+        async def call_tool(name: str, arguments: dict[str, object]):
             if name not in available:
                 raise RuntimeError(
                     f"{spec.unavailable_code}: {spec.label} MCP tool "
@@ -205,6 +207,8 @@ async def mcp_session(
                     f"{spec.label} MCP tool failed"
                     + (f": {detail}" if detail else "")
                 )
+            if content_blocks:
+                return result.content
             text = "\n".join(
                 block.text
                 for block in result.content

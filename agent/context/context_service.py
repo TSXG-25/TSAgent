@@ -8,9 +8,8 @@
 5. Scope Boundary: 可用资源标记（✓ 有 / ✗ 无）
 6. Step Budget: "Step 3/8" 让 LLM 知道还剩多少次
 """
-import json
 import time as time_module
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 from langchain_core.messages import SystemMessage, HumanMessage
 from agent.services.tool_service import ToolService
 

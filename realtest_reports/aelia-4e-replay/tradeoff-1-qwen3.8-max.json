@@ -1,0 +1,70 @@
+{
+  "input": {
+    "goal": "仅有一次可回退小样额度，提升第一局的引导和氛围。",
+    "phase": "design",
+    "criteria": {
+      "guide": "能发现下一步",
+      "art": "保留暖纸质感"
+    },
+    "evidence": {
+      "A": "甲版氛围好，但新手找不到下一步。",
+      "B": "乙版按钮清晰，但抛弃原有材质。"
+    },
+    "findings": [
+      {
+        "detail": "预算只够做一版，应先解决什么？",
+        "criterion": "guide",
+        "risk": "none",
+        "evidence": "A"
+      }
+    ],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {},
+    "options": [
+      "prototype",
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "prototype",
+    "reason": "A 显示甲版保留氛围但新手找不到下一步，B 显示乙版提升引导但牺牲暖纸质感。当前仅有一次可回退小样额度，应在甲版基础上做最小引导增强小样，优先补 guide，同时实测是否仍能保留 art，不直接声称已完成。",
+    "evidence_refs": [
+      "A",
+      "B"
+    ],
+    "acceptance_ids": [
+      "guide",
+      "art"
+    ],
+    "next_check": "观察新手在第一局小样中是否能发现下一步，并检查暖纸质感是否仍被保留。",
+    "assignee": "programmer"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "qwen3.8-max",
+    "max_tokens": 1536,
+    "elapsed_ms": 27589,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 507,
+      "completion_tokens": 1119,
+      "total_tokens": 1626,
+      "cached_tokens": 0,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 965
+      }
+    },
+    "cost_usd": "0.00772800",
+    "upper_micro_cny": 110172,
+    "charge_id": 34,
+    "reserved_micro_cny": 6345256
+  },
+  "fingerprint": "2df22db1f7aa19691d8a097ab79e9e985cdc0f1c2c3afbed8485adbd8de13838",
+  "label": "ae3db13c"
+}

@@ -10,6 +10,10 @@ from __future__ import annotations
 from agent.failure.taxonomy import FailureCode
 
 
+class StaleFrame(PermissionError):
+    """The desktop changed after observation. Re-observe before another input."""
+
+
 class ProviderError(RuntimeError):
     """A failure originating at the LLM boundary, preserving its category."""
 
@@ -40,6 +44,8 @@ NON_RETRIABLE_CODES = frozenset({
 
 def classify_execution_error(error: object) -> str:
     """Map tool/compiler text to a stable non-retriable error code."""
+    if isinstance(error, StaleFrame):
+        return "STALE_FRAME"
     if isinstance(error, ProviderError):
         return error.code
     text = str(error or "")

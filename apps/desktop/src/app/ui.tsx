@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode, type SVGProps } from "react";
+import { useState, type ReactNode, type SVGProps } from "react";
 import type { EventTone, RunStatus, StageStatus } from "../types";
 import { AgentServiceClientError, type ServiceErrorDTO } from "../types/service";
 import { t, type I18nKey } from "./i18n";
@@ -270,7 +270,11 @@ function renderInline(s: string): ReactNode[] {
     if (t === "\n") out.push(<br key={k++} />);
     else if (t.startsWith("**")) out.push(<strong key={k++}>{t.slice(2, -2)}</strong>);
     else if (t.startsWith("*")) out.push(<em key={k++}>{t.slice(1, -1)}</em>);
-    else if (t.startsWith("[")) { const lm = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/); out.push(lm ? <a className="md-link" href={lm[2]} key={k++} rel="noreferrer" target="_blank">{lm[1]}</a> : t); }
+    else if (t.startsWith("[")) {
+      const [, label, href] = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!;
+      out.push(<a className="md-link" href={href} key={k++} rel="noreferrer"
+        target={href.startsWith("#/w/sun") ? "_self" : "_blank"}>{label}</a>);
+    }
     else out.push(<code className="md-inline" key={k++}>{t.slice(1, -1)}</code>);
     last = m.index + t.length;
   }

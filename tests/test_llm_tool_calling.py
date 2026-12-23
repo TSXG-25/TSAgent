@@ -151,7 +151,7 @@ def test_ollama_achat_sends_native_tools(monkeypatch):
     assert turn.tool_calls[0].arguments == {"query": "news"}
 
 
-def test_deepseek_achat_posts_openai_schema(monkeypatch):
+def test_openai_achat_posts_openai_schema(monkeypatch):
     from agent import llm as llm_module
 
     captured = {}
@@ -194,7 +194,7 @@ def test_deepseek_achat_posts_openai_schema(monkeypatch):
         openai_api_key = "sk-test"
         timeout = 45
 
-    turn = asyncio.run(llm_module._deepseek_achat(
+    turn = asyncio.run(llm_module._openai_achat(
         FakeDeepSeek(),
         [{"role": "user", "content": "写文件"}],
         [function_tool_spec("write_file", "write", {"type": "object"})],
@@ -230,7 +230,7 @@ def test_router_achat_falls_back_to_ollama(monkeypatch):
     async def failing_deepseek(provider, messages, tools, kwargs):
         raise RuntimeError("deepseek down")
 
-    monkeypatch.setattr(llm_module, "_deepseek_achat", failing_deepseek)
+    monkeypatch.setattr(llm_module, "_openai_achat", failing_deepseek)
     turn = asyncio.run(router.achat([{"role": "user", "content": "hi"}], []))
     assert turn.content == "fallback"
 
@@ -272,3 +272,34 @@ def test_function_tool_spec_shape():
             },
         },
     }
+
+
+def test_mini_text_and_tool_calls_share_the_local_endpoint(monkeypatch):
+    from langchain_core.messages import HumanMessage
+    from agent import local_qwen
+    from agent.llm import application_llm, llm_configuration_scope
+
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    seen = []
+
+    async def send(client, request, **kwargs):
+        assert str(request.url) == "http://127.0.0.1:18084/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer local"
+        body = json.loads(request.content)
+        assert body["model"] == local_qwen.MODEL
+        seen.append("tools" in body)
+        return httpx.Response(200, request=request, json={
+            "model": local_qwen.MODEL, "choices": [{"index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "收到"}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+    async def scenario():
+        with llm_configuration_scope(local_qwen.omni_configuration(application_llm.configuration)):
+            answer = await application_llm.ainvoke([HumanMessage(content="你好")])
+            assert answer.content == "收到"
+            turn = await application_llm.achat([{"role": "user", "content": "读文件"}],
+                [function_tool_spec("read_file", "read", {"type": "object"})])
+            assert turn.content == "收到"
+    asyncio.run(scenario())
+    assert seen == [False, True]

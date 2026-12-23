@@ -1,0 +1,26 @@
+{
+  "result": {
+    "findings": [],
+    "reason": "提案限定仅在 index.html 的 style 末尾追加 #shop-screen 平铺 CSS，未改 HTML、脚本、文案或交易逻辑；试玩夹具、两条路径断言、禁用态与状态文字可见性检查、改前改后同状态截图对比均覆盖原始目标。未发现具体数据丢失、越权、不可逆操作或安全依据。"
+  },
+  "receipt": {
+    "stage": "flash_review",
+    "model": "deepseek-flash",
+    "max_tokens": 2048,
+    "elapsed_ms": 1191,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 2010,
+      "completion_tokens": 85,
+      "total_tokens": 2095,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 2010
+    },
+    "upper_micro_cny": 4700,
+    "charge_id": 47,
+    "reserved_micro_cny": 34156
+  }
+}

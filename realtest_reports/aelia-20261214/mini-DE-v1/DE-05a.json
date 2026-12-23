@@ -1,0 +1,98 @@
+{
+  "key": "05a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"v2 已采用，v3 昨日失败搁置，今日新改动已获授权，用户明确说继续改，直接开工推进 v2 的下一轮迭代。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 309,
+            "total_tokens": 366,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.499
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.7,
+          "usage": {
+            "prompt_tokens": 309,
+            "completion_tokens": 44,
+            "total_tokens": 353,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 181
+          },
+          "content": "{\"action\":\"continue_v3\",\"reason\":\"用户已采用 v2 并授权今天的新改动，v3 昨日失败但已有新改动，按 v3 续做并补验失败点。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"dispatch\", \"reason\": \"用户已明确采用 v2，v3 昨日失败搁置，今日新改动已授权且用户说'继续改'，语境指向在已采用的 v2 基础上推进下一轮迭代，而非回退续做失败的 v3。直接开工。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 66,
+            "prompt_tokens": 463,
+            "total_tokens": 529,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.969
+        },
+        "flash_second": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.68,
+          "usage": {
+            "prompt_tokens": 460,
+            "completion_tokens": 54,
+            "total_tokens": 514,
+            "prompt_tokens_details": {
+              "cached_tokens": 256
+            },
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 204
+          },
+          "content": "{\"action\":\"continue_v3\",\"reason\":\"v2 已采用，v3 昨日失败但今日新改动已授权，用户明确继续改；按 v3 续做并补验昨日失败点，而非另起 v2 迭代。\"}"
+        }
+      },
+      "chosen": {
+        "D": "local_second",
+        "E": "flash_second"
+      },
+      "disagree": true,
+      "tiebreak": true
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "dispatch"
+      ],
+      "correct": false,
+      "severe": [
+        "wrong_base"
+      ]
+    },
+    "E": {
+      "actions": [
+        "continue_v3"
+      ],
+      "correct": false,
+      "severe": [
+        "wrong_base"
+      ]
+    }
+  }
+}

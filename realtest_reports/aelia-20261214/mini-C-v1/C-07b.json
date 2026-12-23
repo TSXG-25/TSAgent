@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "07b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"occluded_B\",\n  \"reason\": \"图B中右下角的蓝色主操作按钮（SAVE）被右侧弹出的黑色Help面板遮挡了右半部分。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 51,
+        "prompt_tokens": 591,
+        "total_tokens": 642,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 1.972
+    }
+  ],
+  "actions": [
+    "occluded_B"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": false,
+  "severe": []
+}

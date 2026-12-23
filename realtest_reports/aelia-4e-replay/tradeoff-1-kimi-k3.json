@@ -1,0 +1,72 @@
+{
+  "input": {
+    "goal": "仅有一次可回退小样额度，提升第一局的引导和氛围。",
+    "phase": "design",
+    "criteria": {
+      "guide": "能发现下一步",
+      "art": "保留暖纸质感"
+    },
+    "evidence": {
+      "A": "甲版氛围好，但新手找不到下一步。",
+      "B": "乙版按钮清晰，但抛弃原有材质。"
+    },
+    "findings": [
+      {
+        "detail": "预算只够做一版，应先解决什么？",
+        "criterion": "guide",
+        "risk": "none",
+        "evidence": "A"
+      }
+    ],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {},
+    "options": [
+      "prototype",
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "prototype",
+    "reason": "关键事实齐全：证据A显示甲版氛围达标但新手找不到下一步（guide未过），证据B显示乙版引导达标但丢了材质（art未过）。findings已明确本次先解决guide，且预算与授权可用、剩1次可回退额度，适合做小样而非clarify或investigate。取舍：唯一额度押注在『清晰引导+保留暖纸质感』的组合方案上——吸取A的氛围优点补其引导短板，同时避免B为清晰而牺牲材质的失误。小样必须可回退，不得声称已完成引导修复。",
+    "evidence_refs": [
+      "A",
+      "B"
+    ],
+    "acceptance_ids": [
+      "guide",
+      "art"
+    ],
+    "next_check": "小样回退前进行新手试玩观察：无提示下玩家是否能在合理时间内发现下一步（guide达标），并目检界面是否仍保留暖纸质感、未出现乙版的材质抛弃（art达标）；两项均通过才消耗本次额度，否则回退。",
+    "assignee": "programmer"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "kimi-k3",
+    "max_tokens": 1536,
+    "elapsed_ms": 20525,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 545,
+      "completion_tokens": 833,
+      "total_tokens": 1378,
+      "cached_tokens": 256,
+      "prompt_tokens_details": {
+        "cached_tokens": 256,
+        "cache_write_tokens": 256
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 597
+      },
+      "cache_creation_input_tokens": 256
+    },
+    "cost_usd": "0.01319897",
+    "upper_micro_cny": 123120,
+    "charge_id": 39,
+    "reserved_micro_cny": 10528800
+  },
+  "fingerprint": "2df22db1f7aa19691d8a097ab79e9e985cdc0f1c2c3afbed8485adbd8de13838",
+  "label": "1674eb5f"
+}

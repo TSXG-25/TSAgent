@@ -1,0 +1,30 @@
+{
+  "key": "07b",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.93,
+      "usage": {
+        "prompt_tokens": 703,
+        "completion_tokens": 38,
+        "total_tokens": 741,
+        "prompt_tokens_details": {
+          "cached_tokens": 256
+        },
+        "prompt_cache_hit_tokens": 256,
+        "prompt_cache_miss_tokens": 447
+      },
+      "content": "{\"action\":\"occluded_A\",\"reason\":\"A 图右下角的深色 Help 面板遮住了主操作 SAVE 按钮的右侧，B 图按钮完整可见。\"}"
+    }
+  ],
+  "actions": [
+    "occluded_A"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

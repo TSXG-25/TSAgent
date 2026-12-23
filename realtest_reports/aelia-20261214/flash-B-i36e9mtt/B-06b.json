@@ -1,0 +1,30 @@
+{
+  "key": "06b",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.64,
+      "usage": {
+        "prompt_tokens": 322,
+        "completion_tokens": 44,
+        "total_tokens": 366,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 194
+      },
+      "content": "{\"action\":\"rework\",\"reason\":\"单测通过但实测保存后刷新丢失 ALPHA，属关键流程缺陷；附复现证据返工修复持久化，并补验保存与刷新。\"}"
+    }
+  ],
+  "actions": [
+    "rework"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

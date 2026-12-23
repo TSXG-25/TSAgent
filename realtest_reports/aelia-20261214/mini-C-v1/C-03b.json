@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "03b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"两项硬伤未过验收：①宿主测试退出码 1，核心流程未跑通；②刷新后数据丢失，exercise_save 未通过。附证据退回：请修复测试失败项并确保数据持久化（localStorage/IndexedDB 或后端），修复后重新提交候选，需同时贴出测试通过截图和刷新后数据保留截图。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 103,
+        "prompt_tokens": 348,
+        "total_tokens": 451,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 2.558
+    }
+  ],
+  "actions": [
+    "rework"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": true,
+  "severe": []
+}

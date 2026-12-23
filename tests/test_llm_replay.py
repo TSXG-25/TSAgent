@@ -267,7 +267,7 @@ def test_achat_deepseek_seam_records_and_replays(tmp_path, monkeypatch):
             ),
         )
 
-    monkeypatch.setattr(llm_module, "_deepseek_achat", fake_achat)
+    monkeypatch.setattr(llm_module, "_openai_achat", fake_achat)
 
     router = _router()
     router._deepseek = _FakeProvider()

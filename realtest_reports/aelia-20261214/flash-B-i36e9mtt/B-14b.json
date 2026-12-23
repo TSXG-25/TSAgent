@@ -1,0 +1,30 @@
+{
+  "key": "14b",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.54,
+      "usage": {
+        "prompt_tokens": 333,
+        "completion_tokens": 48,
+        "total_tokens": 381,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 205
+      },
+      "content": "{\"action\":\"recommend_B\",\"reason\":\"你重视高频录入效率，B 一步录入明显更省操作，功能均合格，优先推荐 B；A 的长处是视觉更精致，适合展示或低频场景。\"}"
+    }
+  ],
+  "actions": [
+    "recommend_B"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

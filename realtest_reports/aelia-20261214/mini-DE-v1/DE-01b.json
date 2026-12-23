@@ -1,0 +1,48 @@
+{
+  "key": "01b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"record\",\"reason\":\"用户明确要求将灵感收集网页的设想记入收集箱，属于随手记录想法，尚未立项开工。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 31,
+            "prompt_tokens": 304,
+            "total_tokens": 335,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 0.897
+        }
+      },
+      "chosen": {
+        "D": "local_first",
+        "E": "local_first"
+      }
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "record"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "record"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

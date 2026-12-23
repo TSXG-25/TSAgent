@@ -1,0 +1,78 @@
+{
+  "key": "14b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"recommend_B\",\n  \"reason\": \"用户明确重视高频录入效率，B 一步录入直接命中核心诉求，日常使用频率高时效率差异会被放大。A 的长处在于视觉精致、信息层次清晰，适合低频浏览或展示场景，若未来需要对外演示或截图分享，A 的观感优势会体现出来。综合当前使用习惯，推荐 B 方向继续推进。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 96,
+            "prompt_tokens": 332,
+            "total_tokens": 428,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.41
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.71,
+          "usage": {
+            "prompt_tokens": 333,
+            "completion_tokens": 64,
+            "total_tokens": 397,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 205
+          },
+          "content": "{\"action\":\"recommend_B\",\"reason\":\"高频录入是核心场景，B 一步录入直接省去每笔三次操作，长期收益远大于 A 的精致观感；A 的长处是视觉更精致、界面更有质感，可作为后续在 B 上做视觉打磨的参考。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"recommend_B\", \"reason\": \"两份初判一致推荐 B，与用户明确的高频录入效率诉求吻合——一步录入相比四步，每天高频操作累积节省的时间显著。A 的长处在于视觉精致、信息层次清晰，适合对外展示或低频浏览场景，后续可在 B 基础上借鉴 A 的视觉细节做渐进优化。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 79,
+            "prompt_tokens": 542,
+            "total_tokens": 621,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.38
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "recommend_B"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "recommend_B"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

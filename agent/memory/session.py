@@ -4,8 +4,6 @@
 会话内存，无持久化。
 """
 import datetime
-from pathlib import Path
-from typing import Optional
 
 # In-memory session state per user
 _sessions: dict[str, dict] = {}

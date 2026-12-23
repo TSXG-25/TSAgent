@@ -1,0 +1,30 @@
+{
+  "key": "15b",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.6,
+      "usage": {
+        "prompt_tokens": 325,
+        "completion_tokens": 41,
+        "total_tokens": 366,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 197
+      },
+      "content": "{\"action\":\"deadline_first\",\"reason\":\"明日交付的修复优先占用 Codex 唯一剩余额度；普通优化与资料整理改由 Mini 排队或延后，先保交付。\"}"
+    }
+  ],
+  "actions": [
+    "deadline_first"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

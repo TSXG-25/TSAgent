@@ -29,6 +29,8 @@ class CognitiveContext:
     # Durable, session-scoped results; assistant prose is not execution evidence.
     run_results: list[dict] = field(default_factory=list)
 
+    work_items: list[dict[str, str]] | None = None
+
     # Workspace 上下文（来自 WorkspaceService）
     workspace: Optional["WorkspaceContext"] = None  # noqa: F821
 

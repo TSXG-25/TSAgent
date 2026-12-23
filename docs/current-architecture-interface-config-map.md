@@ -80,7 +80,6 @@ agent/
 │   ├── lifecycle.py
 │   ├── long_term.py
 │   ├── preference.py
-│   ├── repository.py
 │   ├── resolution.py
 │   ├── session.py
 │   └── short_term.py
@@ -352,13 +351,11 @@ flowchart LR
 | `agent/executor/verifier.py:68` | `verify_updated` (sync) | `(path: str, original_mtime_ns: Optional[int], original_size: Optional[int])` | `bool` |
 | `agent/memory/long_term.py:42` | `store_summary` (sync) | `(user_id: str, summary: str)` | `None` |
 | `agent/memory/long_term.py:62` | `retrieve_summaries` (sync) | `(user_id: str, query: str, k: int = 5)` | `str` |
-| `agent/memory/long_term.py:92` | `retrieve_all_summaries` (sync) | `(user_id: str)` | `list[str]` |
 | `agent/memory/long_term.py:138` | `save_fact` (sync) | `(user_id: str, category: str, key: str, value: str)` | `None` |
 | `agent/memory/long_term.py:151` | `get_facts` (sync) | `(user_id: str)` | `dict[str, dict[str, str]]` |
 | `agent/memory/long_term.py:168` | `get_facts_text` (sync) | `(user_id: str)` | `str` |
 | `agent/memory/long_term.py:184` | `clear_summaries` (sync) | `(user_id: str)` | `None` |
 | `agent/memory/long_term.py:192` | `clear_facts` (sync) | `(user_id: str)` | `None` |
-| `agent/memory/long_term.py:201` | `clear_all` (sync) | `(user_id: str)` | `None` |
 | `agent/memory/preference.py:63` | `extract_facts_with_llm` (async) | `async (text: str)` | `dict` |
 | `agent/memory/preference.py:126` | `async_extract_and_save_facts` (async) | `async (user_id: str, text: str)` | `dict` |
 | `agent/memory/resolution.py:56` | `record_resolution` (sync) | `(user_id: str, utterance: str, resolved_target: str, kind: str, metadata: dict = None)` | `None` |
@@ -375,7 +372,6 @@ flowchart LR
 | `agent/memory/short_term.py:49` | `add_exchange` (sync) | `(user_id: str, user_input: str, assistant_response: str)` | `None` |
 | `agent/memory/short_term.py:80` | `build_user_history_archive` (sync) | `(entries: list[dict])` | `str` |
 | `agent/memory/short_term.py:130` | `get_history` (sync) | `(user_id: str, n: int | None = None)` | `str` |
-| `agent/memory/short_term.py:155` | `get_latest_exchanges` (sync) | `(user_id: str, n: int = 3)` | `Optional[str]` |
 | `agent/memory/short_term.py:160` | `clear_history` (sync) | `(user_id: str)` | `None` |
 | `agent/planner/constraint_extractor.py:37` | `extract_constraints` (sync) | `(user_input: str)` | `List[dict]` |
 | `agent/planner/constraint_extractor.py:66` | `detect_abstention` (sync) | `(user_input: str, grounding = None, repo_context: str = '')` | `bool` |

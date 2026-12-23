@@ -1,0 +1,45 @@
+{
+  "input": {
+    "goal": "只改《灯下异闻录》index.html 内集市 CSS，保留 HTML 结构、脚本、文字和所有操作。暖色纸面风格，玩家第一眼能区分可用金币、售价、存款和预计利息，购买结果明确。给出可直接对照改前、改后画面的具体差异。",
+    "phase": "trial",
+    "criteria": {
+      "scope": "限定的集市 CSS 和原交易回归",
+      "play": "购买、存入、取出、离开，数字与按钮完整可见",
+      "readability": "三个场景盲比至少一处更清晰且无退步"
+    },
+    "evidence": {
+      "verification": "{\"run_id\": \"run-0186c54bafe746c2ba85dceb0d78ab6b\", \"base_commit\": \"6e0a6368166d935b7b87c2f16f4c834655d93c1e\", \"candidate_commit\": \"e069fe2f87cb160df4ba65286501b3594ba9ad0f\", \"command\": \"python verify.py\", \"exit_code\": 0, \"checked_at\": \"2026-12-20T16:42:01.198428+00:00\"}",
+      "window": "{\"sha256\": \"e1dbd2e5a2e0760f5120dceb77d626f103b2d1d5cc548c1b998c9d7731df63cc\", \"frames\": {\"open\": \"d226d21228ccc0fea80ed9c454bdc6190cc2afeec1dbdf494018c3617e084c6f\", \"bought\": \"ed6b8c4450344610fdecb1c0cab1080e44cb689c6f588393cec53c0922ac5610\", \"saved\": \"75fe7e50294b9d963054e4ff713880bda10ca3d22351b854bd5689f4fdab7ddc\", \"withdrawn\": \"4c506ebb9b09cfa3d907d19064650059e0c68c083bc0871f38104bb8046778d8\"}, \"issues\": []}",
+      "comparison": "{\"open\": {\"candidate\": \"bottom\", \"clearer\": \"bottom\", \"reason\": \"右上角状态徽章：top 版『可用 20』『存钱 0』『遗物 0/4』三个胶囊均为同一米黄色底，可用金与存款无视觉区分；bottom 版『可用 20』为浅绿底、『存钱 0』为浅蓝底、『遗物 0/4』为米黄底，颜色编码使可用金与存款一眼可分。商品售价：top 版售价文字（如『25 金·金币不足』『17 金·点击购买』）直接铺在卡片底色上，与背景对比弱；bottom 版将售价放入独立胶囊底（金币不足为灰底、可购买为红边底），售价数字与卡片背景分离，更易读。右侧利息说明 bottom 也加了黄底框突出。\", \"change\": \"为『可用』与『存钱』徽章赋予不同底色（如绿/蓝）以区分资金类型；将每件商品的售价文字放入带边框或底色的独立胶囊容器中，与卡片背景分离。\"}, \"saved\": {\"candidate\": \"top\", \"clearer\": \"top\", \"reason\": \"预计利息位置：top 版在右侧钱庄面板内用独立的浅黄色背景框包裹“下场结算预计利息 +1 金（当前存款 10）”，与说明文字分离、醒目；bottom 版该句为无背景的普通正文，混排在面板文字中，辨识度低。下排右侧商品（灯火疗愈）金币不足位置：top 版“12 金 · 金币不足”带胶囊边框与浅色底块，文字深色对比强；bottom 版仅为裸红色文字、无边框无底色，在浅色卡片上对比弱、不够突出。\", \"change\": \"为预计利息一句增加独立的高亮背景色块（如浅黄底+边框）并与面板说明文字分隔；为各商品“金币不足”标签统一加胶囊边框与浅色底块，提升文字与背景的对比度。\"}, \"bought\": {\"candidate\": \"bottom\", \"clearer\": \"bottom\", \"reason\": \"顶部界面右上角『可用 8』为浅米色裸胶囊，文字与背景对比弱；右下『灯火疗愈』的『12 金 · 已售出』是裸露的红棕文字，与『金币不足』混排，状态不突出。底部界面右上角『可用 8』带浅绿描边与底色，『存钱 0』带浅蓝描边，金额标签更醒目；右下『12 金 · 已售出』被独立灰色胶囊容器包裹，与其余状态标签样式统一，文字对比度更高，购买后的状态更易读。\", \"change\": \"为顶部『可用』金额标签增加彩色描边或底色背景；将右下『已售出』文字放入与『金币不足』一致的独立状态容器内，并加深文字与底色的对比度。\"}}"
+    },
+    "findings": [],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {
+      "scope": "passed",
+      "play": "passed",
+      "readability": "passed"
+    },
+    "options": [
+      "deliver"
+    ]
+  },
+  "decision": {
+    "action": "deliver",
+    "reason": "全部确认条件均已通过",
+    "evidence_refs": [
+      "verification",
+      "window",
+      "comparison"
+    ],
+    "acceptance_ids": [
+      "scope",
+      "play",
+      "readability"
+    ],
+    "next_check": "全部确认条件均已通过",
+    "assignee": "runtime"
+  },
+  "receipt": null
+}

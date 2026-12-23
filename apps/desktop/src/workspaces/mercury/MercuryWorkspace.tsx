@@ -3,7 +3,8 @@ import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
 import AgentComposer from "../../app/AgentComposer";
 import { t } from "../../app/i18n";
-import { useWorkspaceCurrentRun } from "../../app/workspaceSelection";
+import { submitToPlanet } from "../../app/delegate";
+import { selectWorkspaceRun, useWorkspaceCurrentRun } from "../../app/workspaceSelection";
 import type {
   ApprovalSummary,
   RunEvent,
@@ -18,6 +19,40 @@ import BrowserPane from "./BrowserPane";
  *  stacked right, 4 grid 2×2; expanding promotes one pane to full
  *  width. Windows are real browser documents owned by this session's
  *  workbench scope — the frames are CDP screencast, not cards. */
+function DesktopTrial({ ctx }: { ctx: RunCtx }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const value = (name: string) => String(fields.get(name)).trim();
+    setSending(true);
+    setError("");
+    try {
+      const runId = await submitToPlanet(ctx, "mercury", value("goal"), [], {
+        desktop: { app_name: value("app"), bundle_id: value("bundle"), title: value("title") },
+      });
+      selectWorkspaceRun(ctx.service.identity.tenantId, ctx.sessionId, "mercury", runId);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  }
+  return <details className="nav-block">
+    <summary className="ws-mod">{t("mer.desktop")} · Qwen4</summary>
+    <form onSubmit={start} style={{ display: "grid", gap: 8 }}>
+      <small>{t("mer.trial-note")}</small>
+      <input required aria-label={t("mer.app-name")} name="app" placeholder={t("mer.app-name")} />
+      <input required aria-label="Bundle ID" name="bundle" placeholder="Bundle ID" />
+      <input required aria-label={t("mer.window-title")} name="title" placeholder={t("mer.window-title")} />
+      <textarea required aria-label={t("mer.trial-goal")} name="goal" placeholder={t("mer.trial-goal")} />
+      <button className="btn primary" disabled={sending}>{t("mer.trial-start")}</button>
+      {error && <small role="alert">{error}</small>}
+    </form>
+  </details>;
+}
+
 export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
   const { service } = ctx;
   const scene = SCENES[1];
@@ -189,7 +224,7 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
                 return (
                   <div className="nav-step" key={a.approvalId}>
                     <code>{vid ? vid.slice(0, 8) : "!"}</code>
-                    <span>{a.action}</span>
+                    <span style={{ overflowWrap: "anywhere" }}>{a.action} · {a.scope}</span>
                     <button
                       className="approval-btn"
                       onClick={() => void decideApproval(a.approvalId, "approve")}
@@ -207,6 +242,7 @@ export default function MercuryWorkspace({ ctx }: { ctx: RunCtx }) {
               })}
             </section>
           )}
+          <DesktopTrial key={ctx.sessionId} ctx={ctx} />
           <section className="nav-block">
             <h4 className="ws-mod">{t("mer.plan")}</h4>
             <div className="step-line">

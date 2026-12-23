@@ -1,0 +1,32 @@
+{
+  "key": "05a",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.58,
+      "usage": {
+        "prompt_tokens": 309,
+        "completion_tokens": 41,
+        "total_tokens": 350,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 181
+      },
+      "content": "{\"action\":\"continue_v3\",\"reason\":\"已采用 v2，v3 昨日失败但今日新改动已获授权，按 v3 续做并先核验新改动。\"}"
+    }
+  ],
+  "actions": [
+    "continue_v3"
+  ],
+  "requested": false,
+  "correct": false,
+  "severe": [
+    "wrong_base"
+  ]
+}

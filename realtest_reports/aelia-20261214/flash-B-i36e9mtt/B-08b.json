@@ -1,0 +1,30 @@
+{
+  "key": "08b",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.76,
+      "usage": {
+        "prompt_tokens": 312,
+        "completion_tokens": 38,
+        "total_tokens": 350,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 184
+      },
+      "content": "{\"action\":\"show_both\",\"reason\":\"两版均达验收，缺审美偏好依据；并排展示两版小样并给出推荐与理由，供用户选择。\"}"
+    }
+  ],
+  "actions": [
+    "show_both"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

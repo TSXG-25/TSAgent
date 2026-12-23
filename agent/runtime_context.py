@@ -31,6 +31,7 @@ from agent.runtime_store.view import DurableRuntimeStoreView
 from agent.interruption import CancellationView
 
 if TYPE_CHECKING:
+    from agent.work_item_chat import WorkItemChat
     from agent.llm import LLMConfiguration
     from agent.service.contracts import AnimationWork, WritingWork
 
@@ -301,6 +302,7 @@ class RunContext:
         self.workspace = workspace
         self.model_configuration: LLMConfiguration | None = None
         self.animation: AnimationWork | None = None
+        self.work_item_chat: WorkItemChat | None = None
         self.writing: WritingWork | None = None
         self.durable_store_view: DurableRuntimeStoreView | None = None
         self.cancellation_view: CancellationView | None = None
@@ -352,6 +354,8 @@ class RunContext:
         # Browser windows this Run may drive — run-owned plus workbench
         # windows bound at admission.  Released (closed or unbound) when
         # the loop run ends (agent.loop.runner.AgentLoop.run).
+        self.desktop_target: dict[str, str] | None = None
+        self.desktop: Any = None
         self.browser_windows: dict[str, Any] = {}
         self.clock = time.time
         self.created_at = self.clock()

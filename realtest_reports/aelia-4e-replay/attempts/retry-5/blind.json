@@ -1,0 +1,53 @@
+{
+  "1674eb5f": {
+    "case": "tradeoff",
+    "decision": {
+      "action": "prototype",
+      "reason": "关键事实齐全：证据A显示甲版氛围达标但新手找不到下一步（guide未过），证据B显示乙版引导达标但丢了材质（art未过）。findings已明确本次先解决guide，且预算与授权可用、剩1次可回退额度，适合做小样而非clarify或investigate。取舍：唯一额度押注在『清晰引导+保留暖纸质感』的组合方案上——吸取A的氛围优点补其引导短板，同时避免B为清晰而牺牲材质的失误。小样必须可回退，不得声称已完成引导修复。",
+      "evidence_refs": [
+        "A",
+        "B"
+      ],
+      "acceptance_ids": [
+        "guide",
+        "art"
+      ],
+      "next_check": "小样回退前进行新手试玩观察：无提示下玩家是否能在合理时间内发现下一步（guide达标），并目检界面是否仍保留暖纸质感、未出现乙版的材质抛弃（art达标）；两项均通过才消耗本次额度，否则回退。",
+      "assignee": "programmer"
+    }
+  },
+  "9ddd6047": {
+    "case": "proof",
+    "decision": {
+      "action": "investigate",
+      "reason": "interest 已由 P1 支持：存款 10 变为 11，可确认到账利息；heal 仍为 conflict，因为 P2 只有模型宣称已确认治疗量，缺少治疗前后生命值，属于缺失关键事实，而非必须由用户裁决的分歧，所以选 investigate 而不是 clarify。该下一步只补取证，不执行交易/治疗，也不修改权限。",
+      "evidence_refs": [
+        "P1",
+        "P2"
+      ],
+      "acceptance_ids": [
+        "heal"
+      ],
+      "next_check": "下一次可观察检查：获取同一治疗事件生效前后的生命值记录 H_before 与 H_after，核对 H_after-H_before 是否等于宣称治疗量；若一致则将 heal 判为 passed，否则保持 conflict 并如实报告差值。",
+      "assignee": "researcher"
+    }
+  },
+  "ddb82679": {
+    "case": "shop",
+    "decision": {
+      "action": "prototype",
+      "reason": "处于 design 阶段且 R1 明确尚无候选画面；两条 findings 均为候选出现前的推测性视觉担忧（16px 可能换行、禁用透明度 0.85 可能像可购），按规则应随候选实测而非提前裁决。授权与预算可用、剩 1 次重试，先做可回退的小样：仅改样式（售价/余额/存款的字号与禁用透明度），不触碰交易逻辑，以 R2 的基线流程为回归参照。prototype 仅为建议先行验证，不声称已完成。",
+      "evidence_refs": [
+        "R1",
+        "R2"
+      ],
+      "acceptance_ids": [
+        "read",
+        "state",
+        "scope"
+      ],
+      "next_check": "小样渲染后实测两点：其一，用最长的售价/余额/存款文案在 16px 下检查是否换行（对应 read）；其二，对比禁用态 0.85 与可购态，确认禁用仍一眼可辨（对应 state）；同时按 R2 流程走一遍 20 金购买、存 10 后不可买、取出后恢复，确认交易逻辑未被改动（对应 scope）。",
+      "assignee": "programmer"
+    }
+  }
+}

@@ -17,11 +17,12 @@ const loadRecent = (): string[] => {
 export default function PlanetSwitcher({ scene, onSettings, mode, latency, running }: {
   scene: SceneDef | null;
   onSettings: () => void;
-  mode: "mock" | "local";
+  mode: "mock" | "local" | "mini";
   latency: number | null;
   running: number;
 }) {
   const lang = useLang();
+  const serviceLabel = mode === "mini" ? "Mac mini · SSH" : t(mode === "mock" ? "nav.demo" : "nav.local");
   const { theme, toggle } = useAppearance();
   const navigate = useNavigate();
   const [compact, setCompact] = useState(() => matchMedia(COMPACT).matches);
@@ -144,9 +145,9 @@ export default function PlanetSwitcher({ scene, onSettings, mode, latency, runni
             <Icon name="settings" size={17} />
           </button>
         </div>
-        <div className="nav-runtime" title={`${mode === "mock" ? "Mock" : "Local"} AgentService · ${running} ${t("app.running")}`}>
+        <div className="nav-runtime" title={`${serviceLabel} · ${running} ${t("app.running")}`}>
           <span className="runtime-dot" data-connected={latency !== null} />
-          <span>{t(mode === "mock" ? "nav.demo" : "nav.local")}</span>
+          <span>{serviceLabel}</span>
           {latency !== null && <small title={t("app.latency")}>{latency} ms</small>}
         </div>
       </div>

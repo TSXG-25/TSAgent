@@ -1,0 +1,2 @@
+Run run-a5f71b8fc25c4137b035fb56b8c307ae Ctrl+C 停止并接管
+FAILED_TERMINAL RunOutputRecord(tenant_id='demo', session_id='counter', run_id='run-a5f71b8fc25c4137b035fb56b8c307ae', revision=1, text='Need unlocked desktop, AX, screen capture and system input disabled', evidence_ids=(), artifact_ids=(), created_at='2026-12-15T08:24:29.853760Z')

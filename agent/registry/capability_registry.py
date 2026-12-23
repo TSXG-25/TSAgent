@@ -8,7 +8,7 @@ Capability 是 Agent 的知识能力，不是 Tool 的属性。
 - CapabilityRegistry: 管"能做什么"（语义）
 - ToolRegistry: 管"怎么调用"（实现）
 """
-from typing import Dict, List, Optional, Callable, Any
+from typing import Dict, List, Optional, Callable
 
 
 class CapabilityResolver:

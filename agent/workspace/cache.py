@@ -8,7 +8,6 @@ Cache is only used internally by Workspace to accelerate repeated reads.
 """
 import time
 from collections import OrderedDict
-from pathlib import Path
 from typing import Optional
 
 

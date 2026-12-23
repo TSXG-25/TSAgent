@@ -60,6 +60,7 @@ class WorkItemRecord:
     allowed_paths: tuple[str, ...]
     scope_requested: bool
     verification_command: str
+    aelia_managed: bool = False
 
 
 @dataclass(frozen=True)

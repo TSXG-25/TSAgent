@@ -1,0 +1,20 @@
+{
+  "observed_at": 1797784705,
+  "windows": [
+    {
+      "bucket": "codex",
+      "window": "primary",
+      "used": 2,
+      "minutes": 300,
+      "resets_at": 1797802629
+    },
+    {
+      "bucket": "codex",
+      "window": "secondary",
+      "used": 39,
+      "minutes": 10080,
+      "resets_at": 1798332215
+    }
+  ],
+  "observed_headroom_pct": 11
+}

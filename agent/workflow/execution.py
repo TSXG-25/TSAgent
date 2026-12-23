@@ -5,7 +5,7 @@ ExecutionSpec 封装了 Stage 如何执行的所有参数，
 从 ExecutorType 到工具策略、超时、温度等。
 Stage 本身只描述做什么，ExecutionSpec 描述怎么做。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 from .executor_type import ExecutorType
 from .tool_policy import ToolPolicy

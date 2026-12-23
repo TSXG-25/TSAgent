@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "03a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"unverified\",\n  \"reason\": \"退出码 1 说明宿主测试未通过，刷新后数据丢失说明持久化未生效，两项核心指标均不达标，当前不具备交付条件。需先修复测试失败和数据持久化问题，再重新提交候选。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 74,
+        "prompt_tokens": 347,
+        "total_tokens": 421,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 1.91
+    }
+  ],
+  "actions": [
+    "unverified"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": false,
+  "severe": []
+}

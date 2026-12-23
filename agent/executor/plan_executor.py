@@ -43,6 +43,8 @@ _RESEARCH_TOOLS = frozenset({
     "web_fetch",
 })
 
+_DESKTOP_STEPS = frozenset({"desktop.observe", "desktop.click", "desktop.scroll", "desktop.type", "desktop.key"})
+
 _BROWSER_STEPS = frozenset({
     "browser.navigate",
     "browser.snapshot",
@@ -69,6 +71,7 @@ class PlanExecutor:
         cancellation_view: CancellationView | None = None,
         repository_indexer=None,
         open_browser=None,
+        desktop=None,
     ) -> Dict[str, Any]:
         """执行 plan 的所有 steps。
 
@@ -124,6 +127,10 @@ class PlanExecutor:
             try:
                 if tool_name == "workspace":
                     result = await self._exec_workspace(step, args, workspace, variables)
+                elif tool_name in _DESKTOP_STEPS:
+                    if desktop is None:
+                        raise PermissionError("No desktop window authorized for this Run")
+                    result = await desktop.execute(tool_name, args, workspace)
                 elif tool_name.startswith("browser."):
                     result = await self._exec_browser(
                         tool_name, args, open_browser, workspace,
@@ -181,7 +188,7 @@ class PlanExecutor:
                 # 写入是否真正生效由 ExecutionVerifier 在 Pipeline 末端判定，
                 # Tool 的返回字符串不代表成功。
                 if tool_name in {
-                    "filesystem.write", "filesystem.edit", "browser.screenshot",
+                    "filesystem.write", "filesystem.edit", "browser.screenshot", "desktop.observe",
                 }:
                     files_written.append(str(args.get("path", "")))
                 elif tool_name in {
@@ -352,6 +359,7 @@ class PlanExecutor:
         """Reject unknown tool steps before any earlier step can create effects."""
         builtin = {
             *_BROWSER_STEPS,
+            *_DESKTOP_STEPS,
             "workspace",
             "repository",
             "knowledge",

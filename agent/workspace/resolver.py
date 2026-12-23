@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from agent.workspace import PathMatch, MatchSource, FileNode, ResolveTrace
+from agent.workspace import PathMatch, MatchSource, ResolveTrace
 
 
 class PathResolver:

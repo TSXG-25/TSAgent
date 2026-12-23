@@ -292,13 +292,20 @@ def build_toolset(
         pass
 
     for exposed in mcp_tools:
+        writes = exposed.spec.name == "excel" and exposed.tool_name not in {
+            "read_data_from_excel", "get_workbook_metadata",
+        }
+        if writes and not authorization.allows_file_mutation:
+            continue
         name = exposed.catalog_name
         schema = dict(exposed.input_schema or {})
         tools[name] = LoopTool(
             name=name,
             executor_tool=None,
             verb="mcp",
-            concurrency_safe=True,
+            concurrency_safe=not writes,
+            side_effects=writes,
+            risk_level="R1" if writes else "R0",
             mcp=(exposed.spec, exposed.tool_name),
             spec=function_tool_spec(
                 name,

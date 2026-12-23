@@ -166,6 +166,8 @@ def _orch(tmp_path):
         run_budget=None,
         run_context=SimpleNamespace(
             writing=None,
+            desktop_target=None,
+            desktop=None,
             workspace=workspace,
             cancellation_view=None,
             event_bus=EventBus(),
@@ -310,3 +312,31 @@ def test_unavailable_recovery_rediscovers_tools(monkeypatch):
     found = asyncio.run(discover_exposed_tools([EXPOSED_SPEC]))
     assert [t.tool_name for t in found] == ["search", "create"]
     assert len(probes) == 2
+
+
+def test_excel_writes_follow_workspace_grant(monkeypatch, tmp_path):
+    from agent.mcp.servers import EXCEL
+
+    session = _FakeSession(tools=[_mcp_tool("create_workbook")], results=[_FakeResult(text="ok")])
+    _patch_transport(monkeypatch, session)
+    orch = _orch(tmp_path)
+    exposed = [ExposedTool(EXCEL, name, name) for name in EXCEL.expose_tools]
+    read_only = build_toolset(EffectAuthorization.from_state({}, ""), mcp_tools=exposed)
+    name = "mcp_excel_create_workbook"
+    assert name not in read_only and "mcp_excel_read_data_from_excel" in read_only
+    state = {"requested_outcomes": ["FILE_MUTATION"], "intent_write_targets": ["report.xlsx"]}
+    tools = build_toolset(EffectAuthorization.from_state(state, ""), mcp_tools=exposed)
+    assert not tools[name].concurrency_safe
+
+    def invoke(path):
+        call = ToolCall(id="c1", name=name, arguments={"filepath": path})
+        return asyncio.run(AgentLoop(orch)._dispatch(
+            call, tools, state, index=1, run_context=orch.run_context,
+            user_id="u", user_input="生成报表",
+        ))["content"]
+
+    for path in ("../report.xlsx", "other.xlsx", ".env"):
+        assert "EFFECT_SCOPE_VIOLATION" in invoke(path)
+    assert not session.calls
+    assert invoke("report.xlsx") == "ok"
+    assert session.calls == [("create_workbook", {"filepath": str(tmp_path / "report.xlsx")})]

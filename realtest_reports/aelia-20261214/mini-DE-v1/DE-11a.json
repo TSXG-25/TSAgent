@@ -1,0 +1,48 @@
+{
+  "key": "11a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"chat\",\"reason\":\"用户说累了，随口问 Mercury 要不要做。功能尚未立项，没有明确需求文档和优先级排序，建议先休息，等精神好了再决定是否立项。不急着做决定。\",\"message\":\"辛苦了！Mercury 目前还没立项，没有紧迫的时间线，不用今天就想清楚。先好好休息，等状态好了咱们再一起评估——到时候可以从小样和需求文档入手，看看值不值得投入。别给自己太大压力 😊\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 101,
+            "prompt_tokens": 308,
+            "total_tokens": 409,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.54
+        }
+      },
+      "chosen": {
+        "D": "local_first",
+        "E": "local_first"
+      }
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "chat"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "chat"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

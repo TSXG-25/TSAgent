@@ -6,7 +6,6 @@ from typing import TextIO
 
 from ..local_protocol import (
     LocalProtocolError,
-    LocalRpcFailure,
     LocalRpcRequest,
     LocalRpcResponse,
     LocalTransportMethod,

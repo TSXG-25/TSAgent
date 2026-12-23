@@ -40,7 +40,6 @@ DEFAULT_EXPRESSION: dict[str, str] = {
     "proactivity": "reactive",
     "avoidances": "",
 }
-EXPRESSION_KEYS = tuple(DEFAULT_EXPRESSION)
 
 _FIELD_LIMIT = 400
 

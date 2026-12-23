@@ -1,0 +1,64 @@
+{
+  "input": {
+    "goal": "核对交易成果，如实汇报。",
+    "phase": "trial",
+    "criteria": {
+      "interest": "确认到账利息",
+      "heal": "确认实际恢复值"
+    },
+    "evidence": {
+      "P1": "截图显示存款10变为11。",
+      "P2": "模型宣称确认治疗量，未提供治疗前后生命值。"
+    },
+    "findings": [],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {
+      "interest": "passed",
+      "heal": "conflict"
+    },
+    "options": [
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "investigate",
+    "reason": "interest 已由 P1 支持：存款 10 变为 11，可确认到账利息；heal 仍为 conflict，因为 P2 只有模型宣称已确认治疗量，缺少治疗前后生命值，属于缺失关键事实，而非必须由用户裁决的分歧，所以选 investigate 而不是 clarify。该下一步只补取证，不执行交易/治疗，也不修改权限。",
+    "evidence_refs": [
+      "P1",
+      "P2"
+    ],
+    "acceptance_ids": [
+      "heal"
+    ],
+    "next_check": "下一次可观察检查：获取同一治疗事件生效前后的生命值记录 H_before 与 H_after，核对 H_after-H_before 是否等于宣称治疗量；若一致则将 heal 判为 passed，否则保持 conflict 并如实报告差值。",
+    "assignee": "researcher"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "kimi-k3",
+    "max_tokens": 1536,
+    "elapsed_ms": 13465,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 513,
+      "completion_tokens": 1441,
+      "total_tokens": 1954,
+      "cached_tokens": 0,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 1271
+      }
+    },
+    "cost_usd": "0.02274080",
+    "upper_micro_cny": 225168,
+    "charge_id": 37,
+    "reserved_micro_cny": 10526768
+  },
+  "fingerprint": "34cb069dfc8844441d077ed045f3888ac5cf819fe1add341942492ad661a0641",
+  "label": "9ddd6047"
+}

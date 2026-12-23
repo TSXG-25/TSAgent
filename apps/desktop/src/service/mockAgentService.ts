@@ -24,6 +24,7 @@ import {
   type ModelEntry,
   type PendingItem,
   type WorkItemDetail,
+  type WorkItemDispatch,
   type WorkItemLookup,
   type WorkItemScope,
   type PersonaCore,
@@ -82,7 +83,6 @@ import {
   type ServiceErrorCode,
 } from "../types/service";
 import {
-  mergeRunEvents,
   toRunView,
   toServiceArtifact,
   toServiceEvent,
@@ -522,7 +522,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const item = {
       taskId: `task-${id}`, sessionId: `item-${id}`, originalText, createdAt: now, updatedAt: now,
       goal: "", nextStep: "", adoptedVerificationRunId: null, baselineCommit: "", repositoryRoot: "", workspaceId: "",
-      allowedPaths: [], scopeRequested: false, verificationCommand: "",
+      allowedPaths: [], scopeRequested: false, aeliaManaged: false, verificationCommand: "",
     };
     this.workItems.set(item.taskId, { item, runs: [], verifications: [] });
     if (requestId) this.workItemRequests.set(requestId, item.taskId);
@@ -538,7 +538,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
 
   async updateWorkItem({ taskId, goal, nextStep }: WorkItemLookup & { goal: string; nextStep: string }) {
     const { item } = this.workItem(taskId);
-    if (goal !== item.goal) item.verificationCommand = "";
+    if (goal !== item.goal) { item.verificationCommand = ""; item.aeliaManaged = false; }
     Object.assign(item, { goal, nextStep, updatedAt: new Date().toISOString() });
     return clone(item);
   }
@@ -555,28 +555,35 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     if (!path || (item.repositoryRoot && item.repositoryRoot !== path)) throw clientError("INVALID_REQUEST", "Choose the item's repository");
     this.sessionWorkspaces.set(item.sessionId, request.workspaceId);
     Object.assign(item, {
-      scopeRequested: true, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
+      scopeRequested: true, aeliaManaged: request.aeliaManaged ?? false, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
       allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand, updatedAt: new Date().toISOString(),
     });
     return clone(item);
   }
 
-  async startWorkItem({ taskId, requestId }: WorkItemLookup) {
+  async startWorkItem({ taskId, requestId, resumeRunId, trialRunId }: WorkItemDispatch) {
     const { item, runs, verifications } = this.workItem(taskId);
     if (!item.verificationCommand) throw clientError("INVALID_REQUEST", "Confirm scope first");
-    const handle = await this.startRun({ sessionId: item.sessionId, originPlanet: "mars", requestText: item.goal, requestId });
+    const source = runs.find(r => r.runId === resumeRunId);
+    if (trialRunId || source?.progress?.trial) throw clientError("INVALID_REQUEST", "Desktop trials require a real Mini sidecar");
+    if (resumeRunId && !source?.progress) throw clientError("INVALID_REQUEST", "Unknown checkpoint");
+    const handle = await this.startRun({ sessionId: item.sessionId, originPlanet: "mars", requestText: item.goal,
+      requestId: resumeRunId ? "work-recovery-" + resumeRunId : requestId });
     const snapshot = this.snapshots.get(handle.runId)!;
     if (runs.some((r) => r.runId === handle.runId)) return toHandle(clone(snapshot));
     const now = new Date().toISOString();
     const adopted = verifications.find((v) => v.runId === item.adoptedVerificationRunId);
-    const candidateCommit = `mock-${handle.runId}`;
+    const verify = source?.progress?.stage === "candidate";
+    const candidateCommit = verify ? source.progress!.commit : `mock-${handle.runId}`;
     const output = "Mock verification";
     snapshot.status = "completed";
     snapshot.updatedAt = now;
     snapshot.output = { runId: handle.runId, revision: 1, text: output, evidenceIds: [], artifactIds: [], createdAt: now };
     this.artifacts.set(handle.runId, []);
     this.events.set(handle.runId, [event(snapshot, 1, `${handle.runId}-checked`, "run_completed", output, "", "success")]);
-    runs.unshift({ runId: handle.runId, sessionId: item.sessionId, status: snapshot.status, updatedAt: now });
+    runs.unshift({ runId: handle.runId, sessionId: item.sessionId, status: snapshot.status, updatedAt: now,
+      progress: source?.progress && { ...source.progress, stage: "candidate", commit: candidateCommit,
+        calls: verify ? 0 : 1, parent: source.runId, error: "", detail: "", retryAt: "" } });
     verifications.unshift({ runId: handle.runId, baseCommit: adopted?.candidateCommit ?? item.baselineCommit,
       candidateCommit, command: item.verificationCommand, exitCode: 0, checkedAt: now });
     return toHandle(clone(snapshot));

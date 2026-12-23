@@ -4,7 +4,7 @@ WorkflowExecutor 不判断 isinstance。
 所有 Executor（LLM/Tool/Workflow）都返回 ExecutionResult。
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from agent.action_result import ActionResult
 from .artifact import Artifact
 from .tool_result import ToolResult

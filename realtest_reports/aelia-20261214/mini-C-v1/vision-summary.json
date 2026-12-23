@@ -1,0 +1,17 @@
+{
+  "mode": "vision",
+  "samples": 2,
+  "correct": 1,
+  "errors": [],
+  "requested_cases": [],
+  "flags": {},
+  "cloud_calls": 0,
+  "local_calls": 2,
+  "estimate_cny": 0.0,
+  "reviewed_steps": {
+    "fixed": [],
+    "worsened": [],
+    "unchanged_correct": [],
+    "still_wrong": []
+  }
+}

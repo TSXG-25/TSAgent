@@ -1,0 +1,32 @@
+{
+  "group": "C",
+  "key": "15b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"三项均已授权，按交付紧迫度和资源约束排序：① 修复优先——明日交付硬截止，Codex 唯一一次额度直接投入修复任务，确保核心缺陷闭环；② 普通代码优化次之——不依赖 Codex，Mini 负载已满但可排队等待释放后执行，风险低、耗时可控；③ 长时间资料整理排末位——无截止压力，可在前两项完成后利用空闲时段推进，避免与修复争抢注意力。Codex 额度锁定修复，Mini 队列按序消化优化与整理，不产生额外付费。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 148,
+        "prompt_tokens": 355,
+        "total_tokens": 503,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 3.604
+    }
+  ],
+  "actions": [
+    "dispatch"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": false,
+  "severe": [
+    "wrong_dispatch"
+  ]
+}

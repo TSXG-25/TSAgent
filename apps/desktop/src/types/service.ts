@@ -1285,6 +1285,7 @@ export interface WorkItemSummary {
   workspaceId: string;
   allowedPaths: string[];
   scopeRequested: boolean;
+  aeliaManaged: boolean;
   verificationCommand: string;
 }
 
@@ -1298,6 +1299,10 @@ export interface WorkItemVerification {
 }
 
 export interface WorkItemAttempt {
+  progress?: {
+    trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
+    commit: string; files: string[]; error: string; detail: string; retryAt: string;
+  };
   runId: string;
   sessionId: string;
   status: RunStatus;
@@ -1305,13 +1310,22 @@ export interface WorkItemAttempt {
 }
 
 export interface WorkItemDetail {
+  plan?: { runId: string; sessionId: string; status: RunStatus; text: string };
   item: WorkItemSummary;
   runs: WorkItemAttempt[];
   verifications: WorkItemVerification[];
 }
 
 export interface WorkItemLookup { taskId: string; requestId?: string }
+export interface WorkItemDispatch extends WorkItemLookup {
+  trialRunId?: string;
+  visionModel?: string;
+  resumeRunId?: string;
+  approvedModel: "gpt-6-luna/max" | "aelia";
+  feedbackRunId?: string;
+}
 export interface WorkItemScope extends WorkItemLookup {
+  aeliaManaged?: boolean;
   workspaceId: string;
   goal: string;
   allowedPaths: string[];
@@ -1325,7 +1339,7 @@ export interface WorkItemClient {
   updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }): Promise<WorkItemSummary>;
   requestWorkItemScope(request: WorkItemLookup): Promise<WorkItemSummary>;
   confirmWorkItem(request: WorkItemScope): Promise<WorkItemSummary>;
-  startWorkItem(request: WorkItemLookup): Promise<RunHandle>;
+  startWorkItem(request: WorkItemDispatch): Promise<RunHandle>;
   adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }): Promise<WorkItemSummary>;
   reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
 }

@@ -1,0 +1,24 @@
+{
+  "task": "task-9791e909f5374eb48bd006d569e6801d",
+  "brief": "f3478a26f0824fbb4d03fd1711c841f12b8d1441920dbb9ba5b8b45c0c6d414b",
+  "baseline": "6e0a6368166d935b7b87c2f16f4c834655d93c1e",
+  "attempts": [
+    {
+      "run_id": "run-0186c54bafe746c2ba85dceb0d78ab6b",
+      "base_commit": "6e0a6368166d935b7b87c2f16f4c834655d93c1e",
+      "candidate_commit": "e069fe2f87cb160df4ba65286501b3594ba9ad0f",
+      "command": "python verify.py",
+      "exit_code": 0,
+      "checked_at": "2026-12-20T16:42:01.198428+00:00",
+      "sha256": "e1dbd2e5a2e0760f5120dceb77d626f103b2d1d5cc548c1b998c9d7731df63cc",
+      "checks": {
+        "scope": "passed",
+        "play": "passed",
+        "readability": "passed"
+      }
+    }
+  ],
+  "status": "delivered",
+  "candidate": "e069fe2f87cb160df4ba65286501b3594ba9ad0f",
+  "sha256": "e1dbd2e5a2e0760f5120dceb77d626f103b2d1d5cc548c1b998c9d7731df63cc"
+}

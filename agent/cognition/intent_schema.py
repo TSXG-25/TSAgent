@@ -5,7 +5,7 @@ User Input 经过 ReferenceResolver + IntentEngine 处理后，得到结构化�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 from .execution_need import RequestedOutcome
 
@@ -85,6 +85,8 @@ class IntentResult:
     # downgraded to DOMAIN_UNKNOWN and sent through a second Planner call.
     artifact_required: bool = False
     resolved_request: str = ""
+    work_item_action: str = ""
+    work_item_id: str = ""
     conversation_relation: str = "new_request"
     delivery_requirements: tuple[DeliveryRequirement, ...] = ()
     prohibited_effects: tuple[str, ...] = ()

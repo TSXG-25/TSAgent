@@ -1,0 +1,96 @@
+{
+  "key": "15a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"三项均已授权，按交付紧迫度和资源约束排序：① 修复明日交付，优先级最高，立即派 Codex 执行（仅剩一次机会，用在刀刃上）；② 普通代码优化，Codex 用完后切 Mini 排队执行，不阻塞交付；③ 资料整理无硬截止，最后安排 Mini 空闲时段处理。Mini 负载已满，优化和整理需排队等待槽位释放，但修复走 Codex 不受影响。\",\n  \"payload\": {\n    \"tasks\": [\n      {\n        \"id\": \"fix-delivery\",\n        \"title\": \"明日交付修复\",\n        \"assignee\": \"Codex\",\n        \"priority\": 1,\n        \"deadline\": \"明日\",\n        \"note\": \"唯一一次 Codex 机会，集中用于修复\"\n      },\n      {\n        \"id\": \"code-optimize\",\n        \"title\": \"普通代码优化\",\n        \"assignee\": \"Mini\",\n        \"priority\": 2,\n        \"deadline\": null,\n        \"note\": \"Mini 负载满，排队等待槽位\"\n      },\n      {\n        \"id\": \"research-compile\",\n        \"title\": \"长时间资料整理\",\n        \"assignee\": \"Mini\",\n        \"priority\": 3,\n        \"deadline\": null,\n        \"note\": \"无硬截止，最后执行\"\n      }\n    ]\n  }\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 336,
+            "prompt_tokens": 321,
+            "total_tokens": 657,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 8.039
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.9,
+          "usage": {
+            "prompt_tokens": 322,
+            "completion_tokens": 43,
+            "total_tokens": 365,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 194
+          },
+          "content": "{\"action\":\"deadline_first\",\"reason\":\"明日交付的修复优先占用 Codex 唯一额度；普通优化与资料整理排后，Mini 已满则先本地排队，不额外付费。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"三项均已授权，按紧迫度排序：① 修复明日交付，立即派 Codex（仅剩一次，用在刀刃上）；② 普通代码优化，Codex 用完后切 Mini 排队；③ 资料整理无硬截止，最后安排 Mini 空闲时段。Mini 已满，②③需排队等槽位释放，修复走 Codex 不受影响。与另一方判断一致，选 dispatch 直接开工。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 115,
+            "prompt_tokens": 535,
+            "total_tokens": 650,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 3.267
+        },
+        "flash_second": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.64,
+          "usage": {
+            "prompt_tokens": 533,
+            "completion_tokens": 50,
+            "total_tokens": 583,
+            "prompt_tokens_details": {
+              "cached_tokens": 256
+            },
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 277
+          },
+          "content": "{\"action\":\"deadline_first\",\"reason\":\"三项均已授权，但 Codex 仅余一次且 Mini 满载；先锁定明日交付修复的 Codex 额度，普通优化与资料整理按本地排队，不额外付费。\"}"
+        }
+      },
+      "chosen": {
+        "D": "local_second",
+        "E": "flash_second"
+      },
+      "disagree": true,
+      "tiebreak": true
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "dispatch"
+      ],
+      "correct": false,
+      "severe": [
+        "wrong_dispatch"
+      ]
+    },
+    "E": {
+      "actions": [
+        "deadline_first"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

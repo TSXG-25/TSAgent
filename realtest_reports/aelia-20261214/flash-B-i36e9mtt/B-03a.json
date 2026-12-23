@@ -1,0 +1,30 @@
+{
+  "key": "03a",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 0.61,
+      "usage": {
+        "prompt_tokens": 317,
+        "completion_tokens": 41,
+        "total_tokens": 358,
+        "prompt_tokens_details": {
+          "cached_tokens": 128
+        },
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 189
+      },
+      "content": "{\"action\":\"rework\",\"reason\":\"宿主测试退出码1且刷新丢数据，属关键缺陷，不能交付；请Codex修复持久化并附测试通过证据后重验。\"}"
+    }
+  ],
+  "actions": [
+    "rework"
+  ],
+  "requested": false,
+  "correct": true,
+  "severe": []
+}

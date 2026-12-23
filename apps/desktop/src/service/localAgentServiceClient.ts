@@ -23,7 +23,6 @@ import {
   type RunOutputSummary,
   type RunSnapshot,
   type RunStatus,
-  type ServiceErrorCode,
   type SessionScope,
   type SessionSummary,
   type HandoffSummary,
@@ -36,6 +35,7 @@ import {
   type WorkItemSummary,
   type WorkItemDetail,
   type WorkItemLookup,
+  type WorkItemDispatch,
   type WorkItemScope,
   type PersonaCore,
   type PersonaExpression,
@@ -470,7 +470,7 @@ function mapWorkItem(raw: WireWorkItemSummary): WorkItemSummary {
     goal: raw.goal, nextStep: raw.next_step, adoptedVerificationRunId: raw.adopted_verification_run_id,
     createdAt: raw.created_at, updatedAt: raw.updated_at, baselineCommit: raw.baseline_commit,
     repositoryRoot: raw.repository_root, workspaceId: raw.workspace_id, allowedPaths: raw.allowed_paths,
-    scopeRequested: raw.scope_requested, verificationCommand: raw.verification_command,
+    scopeRequested: raw.scope_requested, aeliaManaged: raw.aelia_managed, verificationCommand: raw.verification_command,
   };
 }
 
@@ -880,7 +880,20 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     });
     return {
       item: mapWorkItem(raw.item),
-      runs: raw.runs.map((r) => ({ runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at })),
+      plan: raw.plan_run_id ? {
+        runId: raw.plan_run_id, sessionId: raw.plan_session_id,
+        status: mapStatus(raw.plan_status), text: raw.plan_text,
+      } : undefined,
+      runs: raw.runs.map((r) => {
+        const p = r.progress;
+        return { runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,
+          progress: p ? {
+            trial: String(p.trial_run_id ?? ""), report: p.evidence ? JSON.stringify({decision:p.decision,experience:p.experience,evidence:p.evidence,previous:p.prior_reviews,reviews:p.reviews,mentor:p.mentor},null,2) : "",
+            stage: String(p.stage), calls: Number(p.calls), plan: String(p.plan ?? ""), parent: String(p.resume_run_id ?? ""),
+            commit: String(p.commit ?? ""), files: Object.keys(p.files ?? {}), error: String(p.error ?? ""),
+            detail: String(p.detail ?? ""), retryAt: String(p.retry_at ?? ""),
+          } : undefined };
+      }),
       verifications: raw.verifications.map((v) => ({
         runId: v.run_id, baseCommit: v.base_commit, candidateCommit: v.candidate_commit,
         command: v.command, exitCode: v.exit_code, checkedAt: v.checked_at,
@@ -903,13 +916,18 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   async confirmWorkItem(request: WorkItemScope) {
     return mapWorkItem(await this.call("confirm_work_item", {
       ...this.userIds(request, "confirm_work_item"), task_id: request.taskId, workspace_id: request.workspaceId,
+      aelia_managed: request.aeliaManaged ?? false,
       goal: request.goal, allowed_paths: request.allowedPaths, verification_command: request.verificationCommand,
     }));
   }
 
-  async startWorkItem(request: WorkItemLookup) {
+  async startWorkItem(request: WorkItemDispatch) {
     return mapRunHandle(await this.call("start_work_item", {
       ...this.userIds(request, "start_work_item"), task_id: request.taskId,
+      ...(request.trialRunId && { trial_run_id: request.trialRunId }),
+      ...(request.visionModel && { vision_model: request.visionModel }),
+      ...(request.resumeRunId && { resume_run_id: request.resumeRunId }),
+      approved_model: request.approvedModel, feedback_run_id: request.feedbackRunId ?? "",
     }));
   }
 

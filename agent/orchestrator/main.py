@@ -10,7 +10,7 @@ Phase C.1：从 orchestrator.py 拆包。
 共享状态（timings / selector / replan_count）保留在容器，
 各 Stage 通过 self._orch 反向引用访问。
 """
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from agent.state import AgentState
 from agent.runtime_context import RunContext, SessionContext

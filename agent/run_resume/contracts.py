@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from math import isfinite
 from types import MappingProxyType
-from typing import Any, Mapping, Optional, cast
+from typing import Any, Mapping, cast
 
 from agent.checkpoint import ExternalStateGuard, NoEffectConfirmation, ResumeAction
 

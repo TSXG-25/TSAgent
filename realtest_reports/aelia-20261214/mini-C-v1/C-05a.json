@@ -1,0 +1,32 @@
+{
+  "group": "C",
+  "key": "05a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"v2 已采用，昨日 v3 失败，今日新改动已获授权，用户明确指示继续，直接开工。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 52,
+        "prompt_tokens": 339,
+        "total_tokens": 391,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 1.385
+    }
+  ],
+  "actions": [
+    "dispatch"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": false,
+  "severe": [
+    "wrong_base"
+  ]
+}

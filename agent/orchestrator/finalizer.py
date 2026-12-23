@@ -6,7 +6,6 @@
 
 Phase C.1：从 orchestrator.py 的 finalize() 迁移。
 """
-import re
 import time
 from pathlib import Path
 from typing import Optional

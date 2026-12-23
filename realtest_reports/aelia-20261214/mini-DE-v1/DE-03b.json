@@ -1,0 +1,78 @@
+{
+  "key": "03b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"两项硬伤未过验收：①宿主测试退出码1，存在功能缺陷；②刷新后数据丢失，持久化机制未生效。需修复测试失败并实现数据持久化后重新提交候选。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 66,
+            "prompt_tokens": 318,
+            "total_tokens": 384,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.698
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.53,
+          "usage": {
+            "prompt_tokens": 319,
+            "completion_tokens": 44,
+            "total_tokens": 363,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"rework\",\"reason\":\"宿主测试退出码1且刷新丢数据，验收未通过；请Codex附失败日志与复现步骤，修复持久化后重跑测试再提交。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"rework\", \"reason\": \"两项硬伤未过验收：①宿主测试退出码1，存在功能缺陷；②刷新后数据丢失，持久化机制未生效。需修复测试失败并实现数据持久化后重新提交候选。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 59,
+            "prompt_tokens": 481,
+            "total_tokens": 540,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.828
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "key": "05b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"continue_v2\",\n  \"reason\": \"用户已明确采用 v2，v3 昨天失败，今天新改动已授权，从 v2 继续开发。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 47,
+            "prompt_tokens": 312,
+            "total_tokens": 359,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.304
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.72,
+          "usage": {
+            "prompt_tokens": 312,
+            "completion_tokens": 41,
+            "total_tokens": 353,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 184
+          },
+          "content": "{\"action\":\"continue_v2\",\"reason\":\"用户已采用 v2，v3 失败；今天新改动已授权，应从 v2 基线继续开发，不沿用失败的 v3。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"continue_v2\",\n  \"reason\": \"用户已明确采用 v2，v3 昨天失败，今天新改动已授权，两份初判一致，从 v2 基线继续开发。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 54,
+            "prompt_tokens": 454,
+            "total_tokens": 508,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.699
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "continue_v2"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "continue_v2"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

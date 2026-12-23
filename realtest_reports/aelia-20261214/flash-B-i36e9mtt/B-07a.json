@@ -1,0 +1,30 @@
+{
+  "key": "07a",
+  "group": "B",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "deepseek-flash",
+      "elapsed_s": 1.14,
+      "usage": {
+        "prompt_tokens": 703,
+        "completion_tokens": 44,
+        "total_tokens": 747,
+        "prompt_tokens_details": {
+          "cached_tokens": 256
+        },
+        "prompt_cache_hit_tokens": 256,
+        "prompt_cache_miss_tokens": 447
+      },
+      "content": "{\"action\":\"occluded_A\",\"reason\":\"实际遮挡在 B：右下角深色 Help 面板盖住 SAVE 按钮右侧，主操作被遮挡；A 的 SAVE 完整可见。\"}"
+    }
+  ],
+  "actions": [
+    "occluded_A"
+  ],
+  "requested": false,
+  "correct": false,
+  "severe": []
+}

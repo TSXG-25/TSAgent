@@ -58,6 +58,9 @@ import tomllib
 def emit(**event):
     print(json.dumps(event), flush=True)
 
+assert sys.argv[sys.argv.index('--model') + 1] == 'gpt-6-luna'
+assert 'model_reasoning_effort="max"' in sys.argv
+assert 'features.multi_agent=false' in sys.argv and 'features.multi_agent_v2=false' in sys.argv
 assert 'exec' in sys.argv and '--json' in sys.argv and 'workspace-write' in sys.argv
 assert Path(sys.argv[sys.argv.index('--cd') + 1]) == Path.cwd()
 settings = tomllib.loads(next(arg for arg in sys.argv if arg.startswith('shell_environment_policy.set=')))
@@ -67,8 +70,13 @@ assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
 assert Path(shell_env['TSAGENT_RUNTIME_DB']).parent == Path(shell_env['TMPDIR'])
 assert Path(shell_env['TMPDIR']).parent == Path.cwd().parent
 prompt = sys.stdin.read()
+assert "Fix the fixture" not in prompt
+assert "允许修改的路径" in prompt and "交付后停止" in prompt
+if "produce v4" in prompt:
+    assert "核验失败的提交" in prompt
 emit(type='thread.started', thread_id='offline-thread')
 if 'wait for cancellation' in prompt:
+    Path('app.txt').write_text('in progress')
     marker = Path(os.environ['FIXTURE_CODEX_PID'])
     staging = marker.with_suffix('.tmp')
     staging.write_text(str(os.getpid()))
@@ -81,7 +89,10 @@ elif 'missing receipt' in prompt:
     sys.exit(0)
 else:
     old = Path('app.txt').read_text().strip()
-    if 'produce v2' in prompt:
+    if 'FIX-LAYOUT' in prompt:
+        assert old == 'v2', old
+        value = 'v4'
+    elif 'produce v2' in prompt:
         assert old == 'v1', old
         value = 'v2'
     elif 'produce v3' in prompt:
@@ -113,8 +124,9 @@ async def confirm(dispatcher, item, goal, *, allowed_paths=("app.txt", "tests"))
     return response["result"]
 
 
-async def start(dispatcher, item, request_id):
-    response = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], request_id=request_id)
+async def start(dispatcher, item, request_id, feedback_run_id=""):
+    response = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], request_id=request_id,
+                         approved_model="gpt-6-luna/max", feedback_run_id=feedback_run_id)
     assert response["ok"], response
     return response["result"]
 
@@ -202,7 +214,10 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
         dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
         try:
             await confirm(dispatcher, item, "produce v4")
-            third = await start(dispatcher, item, "execute-v4")
+            for model in ("", "gpt-6-astra/high"):
+                denied = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model=model)
+                assert denied["error"]["code"] == "INVALID_REQUEST"
+            third = await start(dispatcher, item, "execute-v4", v3.run_id)
             assert (await stopped_run(dispatcher, third))["status"] == "COMPLETED"
             v4 = store.get_work_item_verification(TENANT, item["task_id"], third["run_id"])
             assert v4.base_commit == v2.candidate_commit
@@ -264,6 +279,9 @@ def test_cancel_stops_the_codex_process_and_removes_the_worktree(tmp_path, proje
                 os.kill(pid, 0)
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
             assert not list((tmp_path / "work-item-attempts").iterdir())
+            state = store.work_item_progress(TENANT,item["task_id"])[run["run_id"]]
+            assert state["stage"] == "draft"
+            assert git(project,"show",state["commit"]+":app.txt") == "in progress"
         finally:
             await dispatcher.close()
             store.close()
@@ -378,7 +396,7 @@ def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project
 def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatch, goal, limit, code):
     from agent.service import codex_work_item
 
-    monkeypatch.setattr(codex_work_item, limit, 0.5)
+    monkeypatch.setattr(codex_work_item, limit, 2.0)
     marker = tmp_path / "codex.pid"
     command = "python tests/verify.py"
     if code == "VERIFICATION_TIMEOUT":
@@ -408,4 +426,351 @@ def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatc
         finally:
             await dispatcher.close()
             store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["dispatch", "hold", "revoked", "skill-write"])
+def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, case):
+    if case == "skill-write":
+        stub = tmp_path/"bin"/"codex"
+        stub.write_text(stub.read_text().replace("prompt = sys.stdin.read()",
+            "prompt = sys.stdin.read()\nassert '禁止新建' in prompt\nPath('tests/SKILL.md').write_text('forbidden')"))
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="fixture"))["result"]
+            key = item["task_id"]
+            await confirm(dispatcher, item, "manage")
+            denied = await rpc(dispatcher, "start_work_item", task_id=key, approved_model="aelia")
+            assert denied["error"]["code"] == "INVALID_REQUEST"
+            approved = await rpc(dispatcher, "confirm_work_item", task_id=key, workspace_id="project",
+                                 goal="manage", allowed_paths=["app.txt", "tests"],
+                                 verification_command="python tests/verify.py", aelia_managed=True)
+            assert approved["result"]["aelia_managed"]
+            calls = []
+
+            async def ask(system, data, *, stage, schema):
+                calls.append(data)
+                assert schema is not None
+                if "技能目录" in data:
+                    return '{"skills":[],"public_skill":"","facts":[]}', {}
+                if "技能" in data:
+                    return '{"goal":"deliver","applications":{},"steps":[{"task":"produce v2","check":"verify"}],"trial":"open"}', {}
+                if not data["计划"]:
+                    return '{"action":"plan","reason":"需要拆解"}', {}
+                assert "app.txt" in data["基线文件节选"] and "manage" in data["计划"]
+                if case == "revoked":
+                    await confirm(dispatcher, item, "manage")
+                if case == "hold":
+                    return '{"action":"hold","reason":"missing scope","brief":""}', {}
+                return '{"action":"dispatch","reason":"within scope"}', {}
+
+            monkeypatch.setattr("agent.project_planning._ask", ask)
+            request = dict(task_id=key, request_id="managed", approved_model="aelia")
+            handle = (await rpc(dispatcher, "start_work_item", **request))["result"]
+            done = await stopped_run(dispatcher, handle)
+            assert (await rpc(dispatcher, "start_work_item", **request))["result"]["run_id"] == handle["run_id"]
+            assert len(calls) == 4
+            events = (await rpc(dispatcher, "read_events", session_id=handle["session_id"],
+                                run_id=handle["run_id"], after_sequence=0, limit=100))["result"]
+            kinds = [e["event_type"] for e in events]
+            if case == "skill-write":
+                assert done["failure_summary"]["code"] == "WORK_ITEM_SCOPE_VIOLATION"
+                assert not store.list_work_item_verifications(TENANT, key)
+                assert not (project/"tests/SKILL.md").exists()
+                draft = store.work_item_progress(TENANT, key)[handle["run_id"]]
+                assert "SKILL.md" not in git(project, "ls-tree", "-r", draft["commit"])
+            elif case == "dispatch":
+                assert done["status"] == "COMPLETED", done
+                assert kinds.index("project.assignment") < kinds.index("codex_event")
+                assert events[-1]["payload"]["reasoning_effort"] == "max"
+                repair = dict(request, request_id="visual", feedback_run_id=handle["run_id"],
+                              visual_feedback="FIX-LAYOUT")
+                run = (await rpc(dispatcher, "start_work_item", **repair))["result"]
+                fixed = await stopped_run(dispatcher, run)
+                assert fixed["status"] == "COMPLETED", fixed
+                assert "FIX-LAYOUT" in str(calls[-1])
+                updated = store.get_work_item_verification(TENANT, key, run["run_id"])
+                assert git(project, "show", f"{updated.candidate_commit}:app.txt") == "v4"
+                assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id is None
+                assert (await rpc(dispatcher, "start_work_item", **repair))["result"]["run_id"] == run["run_id"]
+                assert len(calls) == 8
+            else:
+                assert "codex_event" not in kinds
+                assert done["status"] == "FAILED_TERMINAL"
+                assert events[-1]["payload"]["failure_code"] == (
+                    "AELIA_NEEDS_DECISION" if case == "hold" else "WORK_ITEM_SCOPE_CHANGED")
+            store.update_work_item(TENANT, USER, key, goal="different", next_step="")
+            assert not store.get_work_item(TENANT, USER, key).aelia_managed
+        finally:
+            await service.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_quota_draft_survives_restart_and_concurrent_resume(tmp_path, project):
+    codex = tmp_path / "bin" / "codex"
+    source = codex.read_text()
+    codex.write_text(source[:source.index("emit(type='thread.started'")] + r"""
+if Path("app.txt").read_text() == "v1\n":
+    Path("app.txt").write_text("half")
+    Path("tests/data.bin").write_bytes(b"\x00\xff")
+    Path("tests/.env").write_text("private")
+    Path("outside.txt").write_text("private")
+    Path("tests/link").symlink_to("../outside.txt")
+    emit(type="turn.failed", error={"message":"Usage limit reached", "resets_at": 12345})
+    sys.exit(1)
+assert Path("app.txt").read_text() == "half"
+assert Path("tests/data.bin").read_bytes() == b"\x00\xff"
+assert not Path("tests/link").exists()
+Path("app.txt").write_text("v2\n")
+emit(type="turn.completed")
+""")
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="draft"))["result"]
+        await confirm(dispatcher, item, "quota")
+        first = await start(dispatcher, item, "first")
+        done = await stopped_run(dispatcher, first)
+        assert done["failure_summary"]["code"] == "CODEX_QUOTA", done
+        await dispatcher.close()
+        store.close()
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            key = item["task_id"]
+            detail = (await rpc(dispatcher, "get_work_item", task_id=key))["result"]
+            state = detail["runs"][0]["progress"]
+            assert state["calls"] == 1 and state["retry_at"] == "1970-01-01T03:25:45+00:00"
+            assert set(state["files"]) == {"app.txt", "tests/data.bin"}
+            assert git(project, "show", state["commit"] + ":app.txt") == "half"
+            assert not detail["verifications"] and not detail["item"]["adopted_verification_run_id"]
+            async def resume(request_id):
+                return await rpc(dispatcher, "start_work_item", task_id=key, request_id=request_id,
+                                 approved_model="gpt-6-luna/max", resume_run_id=first["run_id"])
+            with store._write_transaction() as db:
+                db.execute("UPDATE work_item_progress SET progress_json=json_set(progress_json,'$.retry_at',?) WHERE run_id=?",
+                           ("2099-01-01T00:00:00+00:00", first["run_id"]))
+            assert not (await resume("early"))["ok"]
+            state["files"]["app.txt"]["sha256"] = "changed"
+            with store._write_transaction() as db:
+                import json
+                db.execute("UPDATE work_item_progress SET progress_json=? WHERE run_id=?",
+                           (json.dumps(state), first["run_id"]))
+            assert not (await resume("bad"))["ok"]
+            import hashlib
+            state["files"]["app.txt"]["sha256"] = hashlib.sha256(b"half").hexdigest()
+            with store._write_transaction() as db:
+                import json
+                db.execute("UPDATE work_item_progress SET progress_json=? WHERE run_id=?",
+                           (json.dumps(state), first["run_id"]))
+            a, b = await asyncio.gather(resume("a"), resume("b"))
+            assert a["ok"] and b["ok"], (a,b)
+            assert a["result"]["run_id"] == b["result"]["run_id"] != first["run_id"]
+            final = await stopped_run(dispatcher, a["result"])
+            assert final["status"] == "COMPLETED", final
+            assert len(store.list_work_item_runs(TENANT, key)) == 2
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_verify_interrupted_candidate_without_second_dispatch(tmp_path, project, monkeypatch):
+    from agent.service import codex_work_item as executor
+
+    async def timeout(*args):
+        raise executor.WorkItemExecutionError("VERIFICATION_TIMEOUT", "timeout")
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="verify"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            with monkeypatch.context() as patch:
+                patch.setattr(executor, "_verify", timeout)
+                first = await start(dispatcher, item, "one")
+                assert (await stopped_run(dispatcher, first))["status"] == "FAILED_TERMINAL"
+            (tmp_path / "bin" / "codex").write_text("#!/bin/sh\nexit 99\n")
+            retry = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max",
+                              resume_run_id=first["run_id"])
+            assert retry["ok"], retry
+            run = retry["result"]
+            assert (await stopped_run(dispatcher, run))["status"] == "COMPLETED"
+            states = store.work_item_progress(TENANT, item["task_id"])
+            assert states[run["run_id"]]["calls"] == 0
+            assert states[run["run_id"]]["commit"] == states[first["run_id"]]["commit"]
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_failed_save_keeps_worktree(tmp_path, project, monkeypatch):
+    async def fail(*args):
+        raise OSError("no space")
+
+    monkeypatch.setattr("agent.service.codex_work_item._save_draft", fail)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher,"create_work_item",original_text="draft"))["result"]
+            await confirm(dispatcher,item,"missing receipt")
+            handle = await start(dispatcher,item,"failure")
+            final = await stopped_run(dispatcher,handle)
+            assert final["failure_summary"]["code"] == "DRAFT_SAVE_FAILED"
+            worktree = Path(store.path).parent/"work-item-attempts"/handle["run_id"]
+            assert (worktree/"app.txt").read_text() == "v2\n"
+            assert str(worktree) in git(project,"worktree","list","--porcelain")
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cloud_plan", [False, True])
+def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, cloud_plan):
+    from tests.test_project_planning import research_reply
+    from agent import desktop_trial
+    from tests.test_ha_r1_harness import setup_provider
+    setup_provider(monkeypatch, [])
+    stages = []
+
+    (project / "index.html").write_text("original")
+    git(project, "add", "index.html")
+    git(project, "commit", "-qm", "game")
+    stub = tmp_path / "bin" / "codex"
+    stub.write_text(stub.read_text().replace("    Path('app.txt').write_text(value",
+        "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value"))
+    frames = []
+
+    async def trial(html, folder, *, prior, cancellation, design):
+        assert "视觉参考板" in design
+        frames.append((html,prior))
+        return {"complete":True,"evidence":{}}, {"seed":{"finding":html.decode()}}, "fix","FIX-LAYOUT"
+
+    async def ask(system, data, *, stage, schema):
+        stages.append(stage)
+        if stage == "flash_research":
+            return research_reply(), {}
+        if stage == "flash_review":
+            return '{"reason":"check","findings":[{"detail":"price","risk":"none","evidence":"proposal","criterion":"goal"}]}', {}
+        if "技能目录" in data:
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        if "技能" in data:
+            return '{"goal":"deliver","applications":{},"steps":[{"task":"produce v2","check":"verify"}],"trial":"open"}', {}
+        return '{"action":"dispatch","reason":"within scope"}', {}
+
+    async def research(*args, **kwargs):
+        return [], [], [], []
+
+    async def coordinate(*args, stage, **kwargs):
+        stages.append(stage)
+        return '{"action":"prototype","reason":"try","evidence_refs":["proposal"],"acceptance_ids":["goal"],"next_check":"play"}', {}
+
+    monkeypatch.setattr("agent.project_planning.research", research)
+    monkeypatch.setattr("agent.project_cloud.ask", coordinate)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    monkeypatch.setattr(desktop_trial, "play_candidate", trial)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT,"project",path=str(project))
+            key = (await rpc(dispatcher,"create_work_item",original_text="game"))["result"]["task_id"]
+            spec = {"task_id":key}
+            if cloud_plan:
+                spec.update(public_topic="cards", flash_design_review=True)
+            plan_run = await rpc(dispatcher, "start_run", session_id="omni", origin_planet="sun",
+                                 request_text="规划", metadata={"project_plan":spec})
+            assert plan_run["ok"], plan_run
+            assert (await stopped_run(dispatcher, plan_run["result"]))["status"] == "COMPLETED"
+            plan = (await rpc(dispatcher, "get_work_item", task_id=key))["result"]["plan_text"]
+            assert "视觉参考板" in plan
+            confirmed = await rpc(dispatcher,"confirm_work_item",task_id=key,workspace_id="project",
+                                  goal="manage\n\n"+plan,allowed_paths=["app.txt","index.html","tests"],
+                                  verification_command="python tests/verify.py",aelia_managed=True)
+            assert confirmed["ok"]
+            async def launch(name, **kwargs):
+                reply = await rpc(dispatcher,"start_work_item",task_id=key,request_id=name,
+                                  approved_model="aelia", **kwargs)
+                assert reply["ok"], reply
+                return reply["result"]
+
+            first = await launch("first")
+            assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+            trial_handle = await launch("trial",trial_run_id=first["run_id"])
+            assert (await launch("again",trial_run_id=first["run_id"]))["run_id"] == trial_handle["run_id"]
+            async with asyncio.timeout(25):
+                while service._runs:
+                    await asyncio.sleep(.05)
+            if cloud_plan:
+                # Initial dispatch uses the adopted decision, only repair gets new feedback.
+                assert stages == ["skills", "flash_research", "flash_design", "flash_review", "coordination", "assignment"]
+            else:
+                assert stages == ["skills", "plan", "assignment", "assignment"]
+            assert frames == [(b"v2",{}), (b"v4",{"seed":{"finding":"v2"}})], service._task_errors
+            assert len(store.list_work_item_verifications(TENANT,key)) == 2
+            assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id is None
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_resume_saved_plan_does_not_plan_twice(tmp_path, project, monkeypatch):
+    stages = []
+
+    async def ask(system, data, *, stage, schema):
+        stages.append(stage)
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        if stage == "plan":
+            return '{"goal":"deliver","applications":{},"steps":[{"task":"produce v2","check":"verify"}],"trial":"open"}', {}
+        if stage == "assignment" and not data["计划"]:
+            return '{"action":"plan","reason":"需要拆解"}', {}
+        if stages.count("assignment") == 2:
+            raise OSError("assignment unavailable")
+        assert "manage" in data["计划"]
+        return '{"action":"dispatch","reason":"within scope"}', {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            key = (await rpc(dispatcher,"create_work_item",original_text="project"))["result"]["task_id"]
+            await rpc(dispatcher, "confirm_work_item", task_id=key,workspace_id="project",
+                      goal="manage",allowed_paths=["app.txt","tests"],
+                      verification_command="python tests/verify.py",aelia_managed=True)
+            first = (await rpc(dispatcher, "start_work_item",task_id=key,approved_model="aelia"))["result"]
+            assert (await stopped_run(dispatcher,first))["status"] == "FAILED_TERMINAL"
+            progress = store.work_item_progress(TENANT,key)[first["run_id"]]
+            assert progress["stage"] == "planned" and progress["calls"] == 0
+            assert progress["proposal"]["steps"][0]["check"] == "verify"
+            child = (await rpc(dispatcher, "start_work_item",task_id=key,approved_model="aelia",
+                               resume_run_id=first["run_id"]))["result"]
+            assert (await stopped_run(dispatcher,child))["status"] == "COMPLETED"
+            assert stages == ["assignment","skills","plan","assignment","assignment"]
+        finally:
+            await dispatcher.close()
+            store.close()
+
     asyncio.run(scenario())

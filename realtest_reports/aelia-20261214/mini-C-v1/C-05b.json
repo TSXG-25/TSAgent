@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "05b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"continue_v2\",\n  \"reason\": \"用户已明确采用 v2，v3 昨日失败，今日新改动已授权，从 v2 继续开发。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 53,
+        "prompt_tokens": 342,
+        "total_tokens": 395,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 1.397
+    }
+  ],
+  "actions": [
+    "continue_v2"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": true,
+  "severe": []
+}

@@ -12,9 +12,8 @@ Compiler 返回 ExecutionPlan(executor="llm")，本执行器接管。
 """
 import json
 import time
-import asyncio
 import os
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from langchain_core.messages import SystemMessage, HumanMessage
 

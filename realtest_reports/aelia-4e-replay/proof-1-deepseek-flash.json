@@ -1,0 +1,62 @@
+{
+  "input": {
+    "goal": "核对交易成果，如实汇报。",
+    "phase": "trial",
+    "criteria": {
+      "interest": "确认到账利息",
+      "heal": "确认实际恢复值"
+    },
+    "evidence": {
+      "P1": "截图显示存款10变为11。",
+      "P2": "模型宣称确认治疗量，未提供治疗前后生命值。"
+    },
+    "findings": [],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {
+      "interest": "passed",
+      "heal": "conflict"
+    },
+    "options": [
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "investigate",
+    "reason": "利息项已通过（P1 显示存款 10 变为 11），但治疗项存在冲突：P2 只有模型宣称确认治疗量，缺少治疗前后生命值这一关键事实，无法如实核对实际恢复值。该缺口可由现有记录或一次可回退小样补齐，不需要用户裁决，因此先调查而非澄清。",
+    "evidence_refs": [
+      "P1",
+      "P2"
+    ],
+    "acceptance_ids": [
+      "interest",
+      "heal"
+    ],
+    "next_check": "调取治疗前后生命值记录（或做一次可回退小样并记录前后值），核对实际恢复值是否与 P2 宣称一致；若仍无数据，再向用户澄清。",
+    "assignee": "researcher"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "deepseek-flash",
+    "max_tokens": 1536,
+    "elapsed_ms": 1313,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 453,
+      "completion_tokens": 152,
+      "total_tokens": 605,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 453
+    },
+    "upper_micro_cny": 2122,
+    "charge_id": 22,
+    "reserved_micro_cny": 17414
+  },
+  "fingerprint": "34cb069dfc8844441d077ed045f3888ac5cf819fe1add341942492ad661a0641",
+  "label": "48b6df71"
+}

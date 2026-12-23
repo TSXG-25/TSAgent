@@ -377,6 +377,15 @@ class PlannerStage:
         # the raw checkpoint payload.
         context_state = runtime_state if runtime_state is not None else state
         run_context = getattr(self._orch, "run_context", None)
+        if run_context is not None and run_context.desktop_target is not None:
+            # Explicit, window-scoped runs bypass general intent and cloud routing.
+            return state, "LOOP", None
+        item_chat = run_context.work_item_chat if run_context is not None else None
+        if item_chat is not None and item_chat.plan_request is not None:
+            spec = item_chat.plan_request
+            return state, "FINISH", await item_chat.plan(
+                run_context, spec["task_id"], spec.get("public_topic", ""), spec.get("flash_design_review", False),
+            )
         writing = run_context.writing if run_context is not None else None
         run_results, conversation = await self._resolve_conversation(run_context)
         planner_context = self._orch._context_builder.build(
@@ -392,12 +401,19 @@ class PlannerStage:
 
 
         # ── Stage 1: IntentEngine 意图理解（消费 CognitiveContext）──
+        if item_chat is not None and user_input == item_chat.text:
+            planner_context.work_items = item_chat.candidates()
         intent_started = time.perf_counter()
         intent = await intent_engine.analyze_async(planner_context)
         self._orch._timings["intent_route"] = round(
             time.perf_counter() - intent_started,
             3,
         )
+        if item_chat is not None and planner_context.work_items is not None and intent.work_item_action:
+            answer = await item_chat.handle(
+                run_context, intent.work_item_action, intent.work_item_id, planner_context.work_items,
+            )
+            return state, "FINISH", answer
         revision_path = writing.output_path if writing is not None else ""
         revision = bool(revision_path)
         if revision:

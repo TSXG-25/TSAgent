@@ -9,11 +9,10 @@ Phase C.1：从 orchestrator.py 的 _build_cognitive_context / _render_context �
 from datetime import datetime
 from enum import Enum
 import json
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from agent.state import AgentState
 from agent.context.contracts import PlannerContext
-from agent.cognition.intent_schema import IntentResult
 
 
 _COMPLETED_TASK_STATUSES = frozenset({"succeeded", "skipped"})

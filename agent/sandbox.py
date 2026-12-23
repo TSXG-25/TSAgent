@@ -5,7 +5,6 @@ If Docker is unavailable, falls back to local subprocess execution
 with restricted permissions.
 """
 import subprocess
-import tempfile
 import shutil
 import os
 import platform

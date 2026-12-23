@@ -9,8 +9,6 @@ from contextlib import asynccontextmanager
 from .client import ToolCaller, call_mcp_tool, mcp_session, unavailable_reason as _reason
 from .servers import DUCKDUCKGO
 
-SERVER_COMMAND = DUCKDUCKGO.command
-
 
 def unavailable_reason() -> str:
     """Return why the local DuckDuckGo MCP server cannot be launched."""

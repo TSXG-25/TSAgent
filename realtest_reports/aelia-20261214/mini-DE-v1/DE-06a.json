@@ -1,0 +1,78 @@
+{
+  "key": "06a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"单测通过但端到端流程有缺陷：输入ALPHA保存后刷新丢失，说明持久化层（localStorage/后端存储）未正确写入或读取。需排查保存逻辑是否真正落盘、刷新后初始化是否正确读取已存数据，修复后补验完整流程再提交。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 81,
+            "prompt_tokens": 314,
+            "total_tokens": 395,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.043
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.65,
+          "usage": {
+            "prompt_tokens": 319,
+            "completion_tokens": 43,
+            "total_tokens": 362,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"rework\",\"reason\":\"单测通过但实测保存后刷新丢失输入，属核心流程缺陷；先附复现证据返工修复持久化，再重验保存与刷新。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"两份初判一致，原始证据明确：单测通过但端到端流程失败——输入ALPHA保存后刷新丢失，说明持久化层（localStorage/后端存储）写入或读取存在缺陷。需排查保存逻辑是否真正落盘、刷新后初始化是否正确读取已存数据，修复后补验完整流程再提交。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 89,
+            "prompt_tokens": 491,
+            "total_tokens": 580,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.549
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

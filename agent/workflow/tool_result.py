@@ -4,7 +4,7 @@
 canonical tool value；``content`` 是面向模型/用户的投影。失败结果不携带
 成功 value。Artifact 仍由上层根据 ToolResult + Validator 创建。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 

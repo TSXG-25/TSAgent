@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 VALID_KINDS = ("interval", "daily", "weekdays", "weekly")
 
@@ -45,8 +45,8 @@ def normalize_trigger(trigger: Any, interval_seconds: int = 0) -> dict[str, Any]
     tz_name = str(trigger.get("tz", "")) or "UTC"
     try:
         ZoneInfo(tz_name)
-    except Exception:
-        raise ValueError(f"unknown trigger.tz: {tz_name}")
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"unknown trigger.tz: {tz_name}") from None
     out: dict[str, Any] = {
         "kind": kind,
         "time": f"{hour:02d}:{minute:02d}",
@@ -102,7 +102,3 @@ def retry_delay_seconds(base: int, attempt: int) -> int:
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def parse_iso(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))

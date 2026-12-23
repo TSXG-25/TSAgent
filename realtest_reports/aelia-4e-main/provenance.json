@@ -1,0 +1,25 @@
+{
+  "package_sha256": "0e1bd8315d4b2654095308df58422574618a7b8050b09524ff609b5b7885eb4d",
+  "research_brief_sha256": "118801c5d7a7bcc2bd949107b0389cc539bc9c3a5bf1149d9bfc40dc0cdf02be",
+  "baseline_sha256": "ac24a57b4e03a7de77ba5efff5b0980fb2301d18d4b684815d2182d0af7db3f6",
+  "sources": [
+    {
+      "query": "Hades shop currency display",
+      "source": "https://www.google.com/search?q=Hades+shop+currency+display&udm=2&safe=active",
+      "original_frame_sha256": "9bcf732c1404c2402d8d6269ca35644eba5d30cb76d5e5bc8723d663683867c9",
+      "crop_sha256": "46afd5c9c909eaa4bc0c56dfa0e0615236fc0bc43ef6256e0972c275d028afa9"
+    },
+    {
+      "query": "Stardew Valley shop inventory",
+      "source": "https://www.google.com/search?q=Stardew+Valley+shop+inventory&udm=2&safe=active",
+      "original_frame_sha256": "f913862fc5b0440f212fd7f3a769826f079e1a0e866599783bc79012c7bcf7cb",
+      "crop_sha256": "7fbe30926119957f8f2cc075307fd0a0eb4251ee781a53358df636182b0216ea"
+    },
+    {
+      "query": "warm paper texture UI",
+      "source": "https://www.google.com/search?q=warm+paper+texture+UI&udm=2&safe=active",
+      "original_frame_sha256": "3a134eed67df1838919df579ae07518ab2d684881ed95b8a60b43bfdecc35aa8",
+      "crop_sha256": "b06097bca0b6bf1b491b6a1c42c29d8db5567f10438eeb2cc5debd1f9c812462"
+    }
+  ]
+}

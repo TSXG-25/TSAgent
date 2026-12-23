@@ -56,9 +56,11 @@ def _parse_skill(path: Path) -> Skill:
 def load_skills(root: Path | None = None) -> dict[str, Skill]:
     directory = root or SKILLS_DIR
     loaded: dict[str, Skill] = {}
-    if not directory.is_dir():
+    if not directory.is_dir() or directory.is_symlink():
         return loaded
     for path in sorted(directory.glob("*/SKILL.md")):
+        if path.is_symlink() or path.parent.is_symlink():
+            continue
         skill = _parse_skill(path)
         if skill.name in loaded:
             raise ValueError(f"duplicate skill name {skill.name!r}: {path}")

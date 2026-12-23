@@ -126,7 +126,7 @@ export interface WireMethods {
   adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
   request_work_item_scope: { params: WireWorkItemLookupRequest; result: WireWorkItemSummary };
   confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
-  start_work_item: { params: WireWorkItemLookupRequest; result: WireRunHandle };
+  start_work_item: { params: WireStartWorkItemRequest; result: WireRunHandle };
   review_work_item_result: { params: WireReviewWorkItemResultRequest; result: WireWorkItemSummary };
   list_approvals: { params: WireListApprovalsRequest; result: WireApprovalSummary[] };
   decide_approval: { params: WireDecideApprovalRequest; result: WireApprovalSummary };
@@ -369,6 +369,7 @@ export interface WireConfirmWorkItemRequest {
   goal: string;
   allowed_paths: string[];
   verification_command: string;
+  aelia_managed?: boolean;
 }
 
 export interface WireCreateMotifRequest {
@@ -1298,6 +1299,19 @@ export interface WireStartRunRequest {
   writing?: WireWritingSettings | null;
 }
 
+export interface WireStartWorkItemRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  approved_model: string;
+  feedback_run_id?: string;
+  visual_feedback?: string;
+  resume_run_id?: string;
+  trial_run_id?: string;
+  vision_model?: string;
+}
+
 export interface WireTaskHandle {
   tenant_id: string;
   session_id: string;
@@ -1468,6 +1482,10 @@ export interface WireWorkItemDetail {
   item: WireWorkItemSummary;
   runs: WireWorkItemRunSummary[];
   verifications: WireWorkItemVerificationSummary[];
+  plan_run_id: string;
+  plan_session_id: string;
+  plan_status: string;
+  plan_text: string;
 }
 
 export interface WireWorkItemLookupRequest {
@@ -1482,6 +1500,7 @@ export interface WireWorkItemRunSummary {
   session_id: string;
   status: "CREATED" | "RUNNING" | "CANCELLING" | "SUSPENDED" | "WAITING_USER" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "BLOCKED" | "COMPLETED" | "CANCELLED" | "TIMED_OUT";
   updated_at: string;
+  progress: Record<string, unknown> | null;
 }
 
 export interface WireWorkItemSummary {
@@ -1499,6 +1518,7 @@ export interface WireWorkItemSummary {
   allowed_paths: string[];
   scope_requested: boolean;
   verification_command: string;
+  aelia_managed: boolean;
 }
 
 export interface WireWorkItemVerificationSummary {

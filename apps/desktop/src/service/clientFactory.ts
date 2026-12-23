@@ -517,14 +517,20 @@ function injectedSidecarBridge(): TauriSidecarBridge | undefined {
  * surfaced as an unavailable backend; there is no implicit Mock fallback.
  */
 export function createAgentServiceClient(): DesktopAgentServiceClient {
+  const bridge = injectedSidecarBridge();
+  const identity = {
+    tenantId: import.meta.env.VITE_TSAGENT_TENANT_ID,
+    userId: import.meta.env.VITE_TSAGENT_USER_ID,
+    sessionId: import.meta.env.VITE_TSAGENT_SESSION_ID,
+  };
+  if (import.meta.env.MODE === "mini" && !bridge) {
+    return unavailable("local", identityForMode("local", identity), "INVALID_REQUEST",
+      "Mac mini mode requires the Studio SSH bridge. Open TSAgent-Mini.command.");
+  }
   return createAgentServiceClientFromConfig({
     mode: import.meta.env.VITE_AGENT_SERVICE_MODE,
-    identity: {
-      tenantId: import.meta.env.VITE_TSAGENT_TENANT_ID,
-      userId: import.meta.env.VITE_TSAGENT_USER_ID,
-      sessionId: import.meta.env.VITE_TSAGENT_SESSION_ID,
-    },
-    bridge: injectedSidecarBridge(),
+    identity,
+    bridge,
     sidecarUrl: import.meta.env.VITE_TSAGENT_SIDECAR_URL,
   });
 }

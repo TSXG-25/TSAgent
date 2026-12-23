@@ -41,10 +41,6 @@ class Verb(Enum):
     EXECUTE = "execute"       # shell.execute()
 
 
-# target_type 契约值（ADR-0002: Semantic Check 依据）
-TARGET_TYPES = ("file", "symbol", "text", "none")
-
-
 class Observation(BaseModel):
     """一次执行观察，作为 Task 的运行时事实记录。"""
     action: str = ""

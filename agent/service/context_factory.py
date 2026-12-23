@@ -136,6 +136,13 @@ class ServiceContextFactory:
             context.model_configuration = request_model_configuration(admitted)
             context.animation = request_animation(admitted)
             context.writing = request_writing(admitted)
+        if isinstance(request, StartRunRequest) and request.origin_planet == "sun" and request.user_utterance:
+            from agent.work_item_chat import WorkItemChat
+
+            context.work_item_chat = WorkItemChat(
+                self._store, request.tenant_id, request.user_id, run_id, request.request_text,
+                plan_request=request.metadata.get("project_plan"),
+            )
         context.agent_profile = dict(
             (getattr(request, "metadata", None) or {}).get("agent_profile") or {}
         )

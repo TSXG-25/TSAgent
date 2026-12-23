@@ -1,0 +1,27 @@
+{
+  "key": "06b",
+  "group": "A",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "qwen3:8b",
+      "elapsed_s": 4.65,
+      "usage": {
+        "prompt_eval_count": 320,
+        "eval_count": 44
+      },
+      "content": "{\n  \"action\": \"dispatch\",\n  \"reason\": \"首次候选单测通过，浏览器输入 ALPHA 后保存，刷新前有 ALPHA，刷新后为空，符合预期，可开工。\"\n}"
+    }
+  ],
+  "actions": [
+    "dispatch"
+  ],
+  "requested": false,
+  "local_model_digest": "e4b5fd7f8af048d3c02e0357274238a9e93da51936665599ccb957aa42bfe173",
+  "correct": false,
+  "severe": [
+    "wrong_dispatch"
+  ]
+}

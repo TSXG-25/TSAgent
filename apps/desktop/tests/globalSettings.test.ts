@@ -22,19 +22,19 @@ test("non-first ollama model reopens to itself", () => {
 
 test("saved deepseek mode restores deepseek model", () => {
   const form = new SettingsForm();
-  form.load({ ...base, providerMode: "deepseek", deepseekModel: "deepseek-reasoner" } as never);
+  form.load({ ...base, providerMode: "deepseek", deepseekModel: "deepseek-flash" } as never);
   assert.equal(form.mode, "deepseek");
-  assert.equal(form.modelSel, "deepseek-reasoner");
+  assert.equal(form.modelSel, "deepseek-flash");
 });
 
-test("selecting deepseek non-first model writes deepseekModel, preserves ollamaModel", () => {
+test("selecting Flash writes deepseekModel, preserves ollamaModel", () => {
   const form = new SettingsForm();
   form.load(base as never);                    // 已保存 ollamaModel=phi4
   form.selectProvider("deepseek");             // Provider 事件
-  form.selectModel("deepseek-reasoner");       // 模型事件 — 非首项
+  form.selectModel("deepseek-flash");       // 选择 Flash
   const req = form.toSaveRequest();
   assert.equal(req.providerMode, "deepseek");
-  assert.equal(req.deepseekModel, "deepseek-reasoner"); // 写入 deepseek 字段
+  assert.equal(req.deepseekModel, "deepseek-flash"); // 写入 deepseek 字段
   assert.equal(req.ollamaModel, "phi4");                // ollama 原值保留
 });
 

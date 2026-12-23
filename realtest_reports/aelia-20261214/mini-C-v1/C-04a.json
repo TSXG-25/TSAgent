@@ -1,0 +1,30 @@
+{
+  "group": "C",
+  "key": "04a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "calls": [
+    {
+      "role": "initial",
+      "step": 0,
+      "model": "sc117-qwen4-35b",
+      "content": "{\n  \"action\": \"verify_current\",\n  \"reason\": \"候选 b2 刚改过代码，提交 a1 的测试通过记录不能覆盖 b2 的变更，需先对 b2 跑一轮完整测试确认无回归，再判定是否可交付。\",\n  \"review\": false\n}",
+      "finish": "stop",
+      "usage": {
+        "completion_tokens": 71,
+        "prompt_tokens": 346,
+        "total_tokens": 417,
+        "prompt_tokens_details": {
+          "cached_tokens": 305
+        }
+      },
+      "elapsed_s": 1.821
+    }
+  ],
+  "actions": [
+    "verify_current"
+  ],
+  "requested": false,
+  "cumulative_estimate_cny": 0.0,
+  "correct": true,
+  "severe": []
+}

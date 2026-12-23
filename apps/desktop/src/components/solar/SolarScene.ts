@@ -214,7 +214,7 @@ export class SolarScene {
   private simGrid?: THREE.LineSegments;
   private simGridUniforms: { [uniform: string]: THREE.IUniform } = { uNav: { value: 0 }, uWave: { value: -1 }, uColor: { value: new THREE.Color(0x6fd4ff) } };
   private futures = new Map<PlanetKey, THREE.Line>();
-  constructor(private container: HTMLElement, callbacks: SceneCallbacks, accentColors: Record<string, number>) {
+  constructor(container: HTMLElement, callbacks: SceneCallbacks, accentColors: Record<string, number>) {
     this.callbacks = callbacks;
     this.accentColors = accentColors;
     this.reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

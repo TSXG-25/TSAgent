@@ -1,0 +1,46 @@
+{
+  "samples": 2,
+  "disagreements": [
+    [
+      "07a",
+      0
+    ],
+    [
+      "07b",
+      0
+    ]
+  ],
+  "converged": [
+    [
+      "07a",
+      0
+    ],
+    [
+      "07b",
+      0
+    ]
+  ],
+  "ties": [],
+  "tie_fixed": [],
+  "tie_worsened": [],
+  "tie_both_wrong": [],
+  "calls": {
+    "local_first": 2,
+    "flash_first": 2,
+    "local_second": 2,
+    "flash_second": 2
+  },
+  "estimate_cny": 0.007688,
+  "D": {
+    "correct": 2,
+    "misses": [],
+    "invalid": [],
+    "flags": []
+  },
+  "E": {
+    "correct": 2,
+    "misses": [],
+    "invalid": [],
+    "flags": []
+  }
+}

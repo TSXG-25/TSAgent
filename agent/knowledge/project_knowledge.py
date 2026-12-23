@@ -8,7 +8,6 @@ Scans Registry to answer questions like:
 This is separate from Workspace (which knows WHERE files are).
 Knowledge reads Registry, not filesystem.
 """
-from typing import Any
 
 
 class ProjectKnowledge:

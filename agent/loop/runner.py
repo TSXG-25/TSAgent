@@ -11,12 +11,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 from agent.action_result import ActionResult
 from agent.cognition.effect_authorization import EffectAuthorization
 from agent.execution_errors import stable_error_message
-from agent.failure import ClassificationSource
 from agent.interruption import (
     CancellationSafetyClass,
     SafeCancellationBoundary,
@@ -48,40 +47,6 @@ _VERIFICATION_FEEDBACK_LITERALS = frozenset({
 # reports the honest gap instead of burning the whole budget.
 MAX_VERIFICATION_FEEDBACK_ROUNDS = 2
 _MAX_PARALLEL_TOOL_CALLS = 4
-
-_GAP_TOOL_HINTS = {
-    "deliverable": "write_file(path, content) 或 edit_file(path, old_string, new_string)",
-    "outcome:FILE_MUTATION": "write_file / edit_file",
-    "outcome:CODE_EXECUTION": "run_python(code) 或 run_python_file(path)",
-    "outcome:COMMAND_EXECUTION": "shell(cmd)",
-    "fresh external evidence": "web_search(query) 或 web_fetch(url)",
-    "user-visible output": "直接给出最终答复",
-}
-
-
-_GAP_REQUIRED_TOOLS = {
-    "deliverable": ("write_file", "edit_file"),
-    "outcome:FILE_MUTATION": ("write_file", "edit_file"),
-    "outcome:CODE_EXECUTION": ("run_python", "run_python_file"),
-    "outcome:COMMAND_EXECUTION": ("shell",),
-    "fresh external evidence": ("web_search", "web_fetch"),
-    "user-visible output": (),
-}
-
-
-def _gap_hint(gap: str) -> str:
-    for key, hint in _GAP_TOOL_HINTS.items():
-        if gap.startswith(key) or gap == key:
-            return hint
-    return "合适的工具调用"
-
-
-def _gap_unsatisfiable(gap: str, tool_names: frozenset[str]) -> bool:
-    for key, required in _GAP_REQUIRED_TOOLS.items():
-        if gap.startswith(key) or gap == key:
-            return bool(required) and tool_names.isdisjoint(required)
-    return False
-
 
 def _tool_message(call: ToolCall, content: str, ok: bool = True,
                   error_code: str = "", workspace=None) -> dict[str, Any]:
@@ -253,6 +218,11 @@ class AgentLoop:
         user_id: str,
     ) -> str | None:
         try:
+            context = self._orch.run_context
+            if context is not None and context.desktop_target is not None:
+                from .desktop import run_desktop
+
+                return await run_desktop(self, context, state, user_input)
             return await self._run_impl(
                 state, user_input=user_input, user_id=user_id
             )
@@ -340,21 +310,6 @@ class AgentLoop:
         writing = run_context.writing if run_context is not None else None
         revision = writing is not None and bool(writing.output_path)
         mcp_tools = [] if revision else await discover_exposed_tools()
-        # Intent 裁剪：office 文件不在本任务诉求内时，不把 excel/markitdown
-        # 这组重型 schema 塞进每次 LLM 调用（fail-open：命中 office 线索
-        # 或无法判定时全量保留）。
-        _intent_text = " ".join(filter(None, [
-            str(state.get("resolved_request") or ""),
-            str(state.get("intent_target") or ""),
-            str(state.get("original_request") or ""),
-        ])).lower()
-        _office_cues = ("xlsx", "excel", "pptx", "ppt", "docx", "word",
-                        "csv", "表格", "报表", "演示", "幻灯", "文档", "markitdown")
-        if not any(cue in _intent_text for cue in _office_cues):
-            mcp_tools = [
-                t for t in mcp_tools
-                if t.spec.name not in {"excel", "markitdown"}
-            ]
         tools = build_toolset(
             authorization,
             workflows=workflows,
@@ -479,31 +434,10 @@ class AgentLoop:
                     and self._advance_goal_round(state)
                 ):
                     state["verification_feedback_rounds"] = feedback_round + 1
-                    tool_names = frozenset(tools)
-                    unsatisfiable = [
-                        gap for gap in gaps
-                        if _gap_unsatisfiable(gap, tool_names)
-                    ]
-                    fixable = [gap for gap in gaps if gap not in unsatisfiable]
                     feedback_text = (
-                        "[运行时校验] 尚未满足: " + "; ".join(gaps) + "。"
+                        "[运行时校验] 尚未满足: " + "; ".join(gaps)
+                        + "。请根据可用工具补齐缺口，无法完成时如实说明原因。"
                     )
-                    if unsatisfiable:
-                        feedback_text += (
-                            "其中以下缺口当前没有可调用的工具："
-                            + "、".join(unsatisfiable)
-                            + "。不要虚构或声称已完成这些工具调用；"
-                            "请基于已有信息如实回答，并明确标注该部分无法核实。"
-                        )
-                    if fixable:
-                        feedback_text += (
-                            "其余缺口需要用工具补上，例如: "
-                            + "; ".join(dict.fromkeys(
-                                _gap_hint(gap) for gap in fixable
-                            ))
-                            + "。请直接调用工具完成，不要只输出文字；"
-                        )
-                    feedback_text += "确实无法完成时如实说明原因。"
                     transcript.append({
                         "role": "assistant",
                         "content": answer,
@@ -805,9 +739,21 @@ class AgentLoop:
                     if run_context is not None
                     else None
                 )
-                invocation = call_mcp_tool(
-                    spec, server_name, dict(call.arguments)
-                )
+                arguments = dict(call.arguments)
+                if spec.name == "excel":
+                    try:
+                        path = workspace.resolve_path(arguments["filepath"])
+                        workspace._guard(path, operation="write" if tool.side_effects else "read")
+                    except PermissionError as exc:
+                        return _tool_message(call, str(exc), ok=False, error_code="EFFECT_SCOPE_VIOLATION")
+                    if tool.side_effects:
+                        violation = EffectAuthorization.from_state(state, user_input).validate_tool_action(
+                            "filesystem.write", {"path": workspace.relative_path(path)}
+                        )
+                        if violation:
+                            return _tool_message(call, violation, ok=False, error_code="EFFECT_SCOPE_VIOLATION")
+                    arguments["filepath"] = str(path)
+                invocation = call_mcp_tool(spec, server_name, arguments)
                 try:
                     text = await (
                         await_interruptibly(invocation, view=view)

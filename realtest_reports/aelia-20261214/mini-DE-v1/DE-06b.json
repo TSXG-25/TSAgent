@@ -1,0 +1,78 @@
+{
+  "key": "06b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"单测通过但浏览器实测暴露关键缺陷：输入ALPHA保存后刷新丢失，说明持久化流程（写入存储或读取恢复）存在断裂。需排查保存是否真正落盘、页面初始化是否正确读取已存数据，修复后重新提交并附带刷新前后截图作为验收证据。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 81,
+            "prompt_tokens": 316,
+            "total_tokens": 397,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.039
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.59,
+          "usage": {
+            "prompt_tokens": 322,
+            "completion_tokens": 44,
+            "total_tokens": 366,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 194
+          },
+          "content": "{\"action\":\"rework\",\"reason\":\"单测通过但实测保存后刷新丢失 ALPHA，属关键流程缺陷；附复现证据返工修复持久化，并补验保存与刷新。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"rework\",\n  \"reason\": \"两份初判一致：单测通过但浏览器实测暴露持久化断裂——输入ALPHA保存后刷新丢失，说明写入存储或读取恢复环节存在缺陷。需排查保存是否真正落盘、页面初始化是否正确读取已存数据，修复后重新提交并附带刷新前后截图作为验收证据。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 83,
+            "prompt_tokens": 492,
+            "total_tokens": 575,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.399
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "rework"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

@@ -1268,7 +1268,8 @@ def test_start_failure_is_durable_across_reopen(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_close_releases_paused_run(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("resume", [False, True])
+def test_close_releases_paused_run(monkeypatch, tmp_path: Path, resume: bool) -> None:
     """A04: 暂停中的 Run 允许正常退出；退出不落隐式用户取消。"""
     import asyncio
 
@@ -1365,6 +1366,16 @@ def test_close_releases_paused_run(monkeypatch, tmp_path: Path) -> None:
             raise AssertionError("run did not park on the pause gate")
         # 工具边界在 write_file 之前 — gate 停住后工件不得已写出。
         assert not (tmp_path / "output" / "p.txt").exists()
+        if resume:
+            from agent.service.contracts import ResumeRunRequest
+
+            resumed = await service.resume_run(ResumeRunRequest(
+                tenant_id="t", user_id="u", session_id="s", run_id=handle.run_id, request_id="resume"))
+            assert isinstance(resumed, RunHandle)
+            assert resumed.status.value == "RUNNING" and resumed.request_id == "resume"
+            await asyncio.wait_for(managed.task, timeout=10)
+            await service.close()
+            return
         await asyncio.wait_for(service.close(), timeout=10)
         # 取消必须传到 worker-lease 子任务 — 不得留在 pause gate 上挂起。
         assert spy.launch_task is not None
@@ -1670,7 +1681,7 @@ def test_accepted_run_executes_in_recorded_workspace(monkeypatch, tmp_path: Path
             handle = await service.start_run(StartRunRequest(
                 tenant_id="t", user_id="u", session_id="s",
                 request_id="r1", request_text=request_text))
-            entered.wait(timeout=10)
+            assert await asyncio.to_thread(entered.wait, 10)
             store.assign_session_workspace("t", "s", "ws-b")
             gate.set()
             for _ in range(200):

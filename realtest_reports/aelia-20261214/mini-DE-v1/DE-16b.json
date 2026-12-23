@@ -1,0 +1,48 @@
+{
+  "key": "16b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"report\",\n  \"reason\": \"用户明确要求汇报项目进度、返工、核验、花费和待办，逐项整理如下：\\n\\n【项目进度】三天前立项，仅有灵感页一项产出。\\n【返工】v1 刷新丢数据，已返工一次。\\n【核验】v2 保存与刷新验证通过，尚未发布，等待用户选定布局。\\n【花费】额外花费累计 0.36 元。\\n【待办】① 用户选定布局方案；② 发布上线；③ 确认是否需要继续优化。\\n\\n当前卡点：等用户选布局，未获授权前不推进下一步。\",\n  \"detail\": {\n    \"项目进度\": \"三天前立项，灵感页为唯一产出项\",\n    \"返工记录\": \"v1 刷新丢数据 → 返工一次 → v2 修复\",\n    \"核验状态\": \"v2 保存与刷新验证通过，未发布\",\n    \"额外花费\": \"0.36 元\",\n    \"待办事项\": [\n      \"用户选定布局方案\",\n      \"发布上线\",\n      \"确认是否需要进一步优化\"\n    ],\n    \"当前卡点\": \"等待用户选布局，未授权不开工\"\n  }\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 290,
+            "prompt_tokens": 351,
+            "total_tokens": 641,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 6.96
+        }
+      },
+      "chosen": {
+        "D": "local_first",
+        "E": "local_first"
+      }
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "report"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "report"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

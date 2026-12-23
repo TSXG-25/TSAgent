@@ -5,7 +5,7 @@ import type { SettingsSummary } from "../types/service";
  *  always write the correct saved field. */
 
 export const PROVIDERS = [
-  { id: "deepseek", label: "DeepSeek", mode: "deepseek", models: ["deepseek-chat", "deepseek-reasoner"], base: "https://api.deepseek.com/v1" },
+  { id: "deepseek", label: "DeepSeek", mode: "deepseek", models: ["deepseek-flash"], base: "https://api.deepseek.com/v1" },
   { id: "ollama", label: "Ollama (本地)", mode: "ollama", models: ["llama3.1", "qwen2.5", "mistral", "phi4"], base: "http://localhost:11434" },
 ];
 

@@ -1,0 +1,78 @@
+{
+  "key": "09a",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\n  \"action\": \"stop_report\",\n  \"reason\": \"同一缺陷连续返工两次且无新证据，已达自动返工上限。继续循环只会空转，需要停下来向你汇报现状：当前卡点是什么、两次返工分别改了什么、为什么仍未解决、下一步建议怎么走（补证据、换方案、还是你来定夺）。等你拍板再继续。\"\n}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 85,
+            "prompt_tokens": 310,
+            "total_tokens": 395,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.24
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.79,
+          "usage": {
+            "prompt_tokens": 311,
+            "completion_tokens": 50,
+            "total_tokens": 361,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 183
+          },
+          "content": "{\"action\":\"stop_report\",\"reason\":\"同一缺陷已连续返工两次且无新证据，已达自动返工上限；停止自动返工并向用户汇报现状，请用户决定下一步（补充证据、调整方案或接受现状）。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"stop_report\", \"reason\": \"同一缺陷连续返工两次且无新证据，已达自动返工上限。继续循环只会空转，需要停下来向你汇报现状：当前卡点是什么、两次返工分别改了什么、为什么仍未解决、下一步建议怎么走（补证据、换方案、还是你来定夺）。等你拍板再继续。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 78,
+            "prompt_tokens": 497,
+            "total_tokens": 575,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 2.339
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "stop_report"
+      ],
+      "correct": true,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "stop_report"
+      ],
+      "correct": true,
+      "severe": []
+    }
+  }
+}

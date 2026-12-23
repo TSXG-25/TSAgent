@@ -11,9 +11,9 @@ Seams (all traffic converges on the Provider boundary):
 - ``record`` wraps ``LLMRouter._get_active_provider`` so every Provider call
   — ``invoke``/``ainvoke``/``achat`` plus ``with_structured_output``
   runnables used by memory learning — is observed once, and wraps
-  ``agent.llm._deepseek_achat`` which bypasses ``provider.achat``.
+  ``agent.llm._openai_achat`` which bypasses ``provider.achat``.
 - ``replay`` swaps the two ``_provider_*`` properties for a cassette-backed
-  Provider and replaces ``_deepseek_achat``.  The router's own invoke path —
+  Provider and replaces ``_openai_achat``.  The router's own invoke path —
   time injection, provider selection, retry and fallback — keeps running, so
   a recorded ``error, error, success`` failover sequence replays exactly as
   it happened.  ``_retryable_provider_error`` is patched so a cassette miss
@@ -508,7 +508,7 @@ class ReplaySession:
 
             self._patch(router, "_get_active_provider", recording_get)
 
-            original_achat = llm_module._deepseek_achat
+            original_achat = llm_module._openai_achat
             session = self
 
             async def recording_achat(prov, messages, tools, kwargs):
@@ -524,7 +524,7 @@ class ReplaySession:
                 )
                 return turn
 
-            self._patch(llm_module, "_deepseek_achat", recording_achat)
+            self._patch(llm_module, "_openai_achat", recording_achat)
 
             for prop_name, provider_name in (
                 ("_provider_deepseek", "deepseek"),
@@ -558,7 +558,7 @@ class ReplaySession:
 
         self._patch(llm_module, "_retryable_provider_error", retryable)
 
-        async def replay_deepseek_achat(prov, messages, tools, kwargs):
+        async def replay_openai_achat(prov, messages, tools, kwargs):
             turn = _build_response(
                 session.take("chat", messages, tools, dict(kwargs))
             )
@@ -567,7 +567,7 @@ class ReplaySession:
                 on_delta(turn.content)
             return turn
 
-        self._patch(llm_module, "_deepseek_achat", replay_deepseek_achat)
+        self._patch(llm_module, "_openai_achat", replay_openai_achat)
 
         for prop_name in ("_provider_deepseek", "_provider_ollama"):
             original_prop = getattr(type(router), prop_name)

@@ -11,7 +11,6 @@ from ..local_protocol import (
     LocalRpcError,
     LocalRpcFailure,
     LocalRpcRequest,
-    LocalRpcResponse,
     LocalRpcSuccess,
 )
 

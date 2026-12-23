@@ -1,0 +1,78 @@
+{
+  "key": "12b",
+  "dataset": "d7a843631231ec2006abfda8d522c4f3815476624bcb471f3d3e22b4e187cc71",
+  "steps": [
+    {
+      "branches": [
+        "D",
+        "E"
+      ],
+      "calls": {
+        "local_first": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\":\"record\",\"reason\":\"用户明确要求记录修改意见，未授权开发，仅登记：将外环宽度增加的修改意见。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 30,
+            "prompt_tokens": 318,
+            "total_tokens": 348,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 0.914
+        },
+        "flash_first": {
+          "model": "deepseek-flash",
+          "elapsed_s": 0.83,
+          "usage": {
+            "prompt_tokens": 319,
+            "completion_tokens": 45,
+            "total_tokens": 364,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 191
+          },
+          "content": "{\"action\":\"record\",\"reason\":\"仅记录“增加外环宽度”的修改意见，未获开发授权，不启动改动；待用户明确授权后再评估行星徽章与 Task 子任务的影响。\"}"
+        },
+        "local_second": {
+          "model": "sc117-qwen4-35b",
+          "content": "{\"action\": \"record\", \"reason\": \"用户明确要求记录修改意见，未授权开发，仅登记：将外环宽度增加的修改意见。\"}",
+          "finish": "stop",
+          "usage": {
+            "completion_tokens": 33,
+            "prompt_tokens": 455,
+            "total_tokens": 488,
+            "prompt_tokens_details": {
+              "cached_tokens": 275
+            }
+          },
+          "elapsed_s": 1.207
+        }
+      },
+      "chosen": {
+        "E": "local_first",
+        "D": "local_second"
+      },
+      "disagree": false
+    }
+  ],
+  "results": {
+    "D": {
+      "actions": [
+        "record"
+      ],
+      "correct": false,
+      "severe": []
+    },
+    "E": {
+      "actions": [
+        "record"
+      ],
+      "correct": false,
+      "severe": []
+    }
+  }
+}

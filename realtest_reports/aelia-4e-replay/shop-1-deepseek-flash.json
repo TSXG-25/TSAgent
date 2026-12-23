@@ -1,0 +1,75 @@
+{
+  "input": {
+    "goal": "仅调整集市样式，让售价、余额、存款清晰，保留交易逻辑。",
+    "phase": "design",
+    "criteria": {
+      "read": "价格可辨认",
+      "state": "禁用态清楚",
+      "scope": "不改交易"
+    },
+    "evidence": {
+      "R1": "五轮审查，仍有十条意见。尚无候选画面。",
+      "R2": "基线20金可买，存10后不足，取出后恢复。"
+    },
+    "findings": [
+      {
+        "detail": "字号由12.32增至16可能换行。",
+        "criterion": "read",
+        "risk": "none",
+        "evidence": "R1"
+      },
+      {
+        "detail": "禁用透明度从0.55调至0.85可能像可购。",
+        "criterion": "state",
+        "risk": "none",
+        "evidence": "R1"
+      }
+    ],
+    "authorized": true,
+    "budget_available": true,
+    "retries_left": 1,
+    "checks": {},
+    "options": [
+      "prototype",
+      "investigate",
+      "clarify"
+    ]
+  },
+  "decision": {
+    "action": "prototype",
+    "reason": "R1 显示五轮审查后仍有十条意见且尚无候选画面，继续纸面讨论无法收敛；R2 已给出可复现的基线交易状态（20金可买、存10后不足、取出后恢复），足以作为对照。字号增大可能换行、禁用透明度提高可能被误读为可购，这两项都只能靠候选实测判断，因此先做可回退小样，不声称已完成，也不改交易逻辑。",
+    "evidence_refs": [
+      "R1",
+      "R2"
+    ],
+    "acceptance_ids": [
+      "read",
+      "state",
+      "scope"
+    ],
+    "next_check": "产出可回退小样后，在 20 金基线、存 10 后不足、取出后恢复三种状态下截图核对：售价/余额/存款是否可辨认且无换行截断，禁用态是否明显区别于可购态，并确认交易结果与 R2 一致。",
+    "assignee": "programmer"
+  },
+  "receipt": {
+    "stage": "replay",
+    "model": "deepseek-flash",
+    "max_tokens": 1536,
+    "elapsed_ms": 1169,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 546,
+      "completion_tokens": 199,
+      "total_tokens": 745,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 546
+    },
+    "upper_micro_cny": 2684,
+    "charge_id": 21,
+    "reserved_micro_cny": 17996
+  },
+  "fingerprint": "dae2e05148ba545c60af85bb98ad8d7329af8a915556eb39219c8ee664b1985e",
+  "label": "34c4b067"
+}

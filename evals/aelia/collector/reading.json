@@ -1,0 +1,6 @@
+{
+  "1": "《渡鸦账簿》卡牌肉鸽 · 1.1 商店指南。战斗胜利后、商店开启前，对持有的每满 4 枚铜币支付 1 枚利息，每次最多 5 枚。胜利奖励先加入余额。离开商店不结息。",
+  "2": "《渡鸦账簿》1.2 正式补丁（本次对照采用此版本）。商店现在先开放购买，退出商店时按购物后的余额结息。每满 6 枚铜币计 1 枚，单次最多 3 枚。第六战是终局，无商店也不结息。旧版说明不再适用。",
+  "3": "Harbor Dice — solo mode rules. This is a dice game. At the start of each day, before the shop opens, award exactly 2 shells if the player holds at least 9 shells. The award does not stack for multiples of 9. There is no award on day one. The shop closes at night.",
+  "4": "《港湾骰子》Harbor Dice 多人测试服开发日志。仅在联机模式试验每 5 贝壳返 1 贝壳的规则。单人模式不受影响。"
+}

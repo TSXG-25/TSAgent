@@ -49,6 +49,8 @@ def _orchestrator(tmp_path):
         run_budget=None,
         run_context=SimpleNamespace(
             writing=None,
+            desktop_target=None,
+            desktop=None,
             workspace=workspace,
             cancellation_view=None,
             event_bus=EventBus(),
@@ -334,6 +336,35 @@ def test_safe_calls_overlap_and_exclusive_calls_form_barriers(
     assert "loop-3" in solo, "write_file is exclusive and must run alone"
 
 
+def test_discovered_office_tools_available_without_keyword(monkeypatch, tmp_path):
+    from agent.mcp.servers import EXCEL
+    from agent.mcp.tools import ExposedTool
+
+    async def discover():
+        return [ExposedTool(EXCEL, "read_data_from_excel", "读取工作簿")]
+
+    async def chat(messages, tools=None, **kwargs):
+        assert "mcp_excel_read_data_from_excel" in {tool["function"]["name"] for tool in tools}
+        return _turn(content="请指定工作簿")
+
+    monkeypatch.setattr("agent.mcp.tools.discover_exposed_tools", discover)
+    monkeypatch.setattr("agent.llm.llm.achat", chat)
+    state = _mutation_state(resolved_request="统计上个月的销量")
+    asyncio.run(AgentLoop(_orchestrator(tmp_path)).run(state, user_input="统计上个月的销量", user_id="u"))
+
+
+def test_feedback_does_not_rule_out_browser_evidence(monkeypatch, tmp_path):
+    tool = SimpleNamespace(spec={"type": "function", "function": {"name": "browser_extract"}})
+    monkeypatch.setattr("agent.loop.runner.build_toolset", lambda *args, **kwargs: {"browser_extract": tool})
+    chat, calls = _scripted([_turn(content="待查")] * 3)
+    monkeypatch.setattr("agent.llm.llm.achat", chat)
+    state = _mutation_state(_scripted_gaps=["fresh external evidence"])
+    asyncio.run(AgentLoop(_orchestrator(tmp_path)).run(state, user_input="查来源", user_id="u"))
+    feedback = calls[1][-1]["content"]
+    assert "fresh external evidence" in feedback
+    assert "没有可调用的工具" not in feedback
+
+
 def test_verifier_gap_feeds_back_twice_then_finalizes(monkeypatch, tmp_path):
     orch = _orchestrator(tmp_path)
     orch.verify_goal = lambda state, answer: SimpleNamespace(
@@ -343,6 +374,7 @@ def test_verifier_gap_feeds_back_twice_then_finalizes(monkeypatch, tmp_path):
 
     async def achat(messages, tools=None, **_kwargs):
         calls.append(list(messages))
+        assert "write_file" in {spec["function"]["name"] for spec in tools}
         return _turn(content="已完成但没有文件")
 
     monkeypatch.setattr("agent.llm.llm.achat", achat)
@@ -362,7 +394,6 @@ def test_verifier_gap_feeds_back_twice_then_finalizes(monkeypatch, tmp_path):
     ]
     assert any(
         "[运行时校验]" in item and "deliverable:report:1" in item
-        and "write_file" in item
         for item in feedback
     )
     assert state["verification_feedback_rounds"] == 2

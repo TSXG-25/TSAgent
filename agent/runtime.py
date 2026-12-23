@@ -690,7 +690,9 @@ class UniversalAgent:
             return None
         from agent.workspace_diff import diff_workspace, snapshot_workspace
 
-        return diff_workspace(baseline, snapshot_workspace(root))
+        return diff_workspace(
+            baseline, snapshot_workspace(root, capture_content=False)
+        )
 
     def _run_invalid_request(self, user_input: str) -> str:
         """Reject an empty/punctuation-only request without cognition calls."""

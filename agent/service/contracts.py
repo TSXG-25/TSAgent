@@ -11,11 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields as dataclass_fields
 from enum import Enum
 from pathlib import PurePosixPath
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from types import MappingProxyType, UnionType
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Union, cast, get_args, get_origin, get_type_hints
 
 from agent.model_policy import PROJECT_MODELS, check_deepseek_model
 
@@ -115,6 +115,119 @@ def _validate_identity(
     _required_identifier(request_id, "request_id")
 
 
+_DTO_FIELD_CACHE: dict[type, tuple[tuple[str, Any, Any, bool], ...]] = {}
+
+
+def _dto_field_specs(cls: type) -> tuple[tuple[str, Any, Any, bool], ...]:
+    specs = _DTO_FIELD_CACHE.get(cls)
+    if specs is not None:
+        return specs
+    hints = get_type_hints(cls)
+    built: list[tuple[str, Any, Any, bool]] = []
+    for item in dataclass_fields(cls):
+        has_default = item.default is not MISSING or item.default_factory is not MISSING
+        default = (
+            item.default_factory
+            if item.default_factory is not MISSING
+            else item.default
+        )
+        built.append((item.name, hints.get(item.name, Any), default, has_default))
+    specs = tuple(built)
+    _DTO_FIELD_CACHE[cls] = specs
+    return specs
+
+
+def _to_wire_value(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    if isinstance(value, Mapping):
+        return _thaw_json(value)
+    if isinstance(value, (tuple, list)):
+        return [_to_wire_value(item) for item in value]
+    return value
+
+
+def _coerce_from_wire(raw: Any, hint: Any, default: Any, has_default: bool, present: bool) -> Any:
+    if not present or raw is None:
+        if has_default:
+            return default() if callable(default) else default
+        origin = get_origin(hint)
+        if origin in (Union, UnionType) and type(None) in get_args(hint):
+            return None
+        if hint is bool:
+            return False
+        if hint is int:
+            return 0
+        if hint is float:
+            return 0.0
+        if origin is tuple:
+            return ()
+        if origin in (dict, Mapping):
+            return {}
+        return ""
+    origin = get_origin(hint)
+    if origin in (Union, UnionType):
+        non_none = [arg for arg in get_args(hint) if arg is not type(None)]
+        if len(non_none) == 1:
+            hint = non_none[0]
+            origin = get_origin(hint)
+    if hint is str:
+        return str(raw)
+    if hint is bool:
+        return bool(raw)
+    if hint is int:
+        if raw == "" and has_default:
+            return default() if callable(default) else default
+        return int(raw)
+    if hint is float:
+        return float(raw)
+    if origin is tuple:
+        args = get_args(hint)
+        if args and args[0] is str:
+            return tuple(str(item) for item in (raw or ()))
+        return tuple(raw or ())
+    if origin in (dict, Mapping):
+        return dict(raw or {})
+    return raw
+
+
+class _ValidatedMixin:
+    _required_fields: ClassVar[tuple[str, ...]] = ()
+
+    def __post_init__(self) -> None:
+        for name in self._required_fields:
+            _required_identifier(getattr(self, name), name)
+
+
+class _ToDictMixin:
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            item.name: _to_wire_value(getattr(self, item.name))
+            for item in dataclass_fields(cast(Any, self))
+        }
+
+
+_ToDictMixin.to_dict.__wire_auto_fields__ = True  # type: ignore[attr-defined]
+
+
+class _FromDictMixin:
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]):
+        kwargs = {
+            name: _coerce_from_wire(
+                value.get(name), hint, default, has_default, name in value
+            )
+            for name, hint, default, has_default in _dto_field_specs(cls)
+        }
+        return cls(**kwargs)
+
+
+_FromDictMixin.from_dict.__func__.__wire_auto_fields__ = True  # type: ignore[attr-defined]
+
+
 class RunStatus(str, Enum):
     CREATED = "CREATED"
     RUNNING = "RUNNING"
@@ -143,7 +256,7 @@ class ResumeAction(str, Enum):
 
 
 @dataclass(frozen=True)
-class ExternalStateEvidence:
+class ExternalStateEvidence(_ToDictMixin, _FromDictMixin):
     """Caller-supplied observation for one checkpoint-bound external guard."""
 
     resource_id: str
@@ -162,30 +275,9 @@ class ExternalStateEvidence:
         if self.status not in {"VERIFIED", "UNKNOWN", "MISMATCH", "MISSING"}:
             raise ValueError("status must be a known external guard status")
 
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "resource_id": self.resource_id,
-            "guard_type": self.guard_type,
-            "expected_value": self.expected_value,
-            "observed_value": self.observed_value,
-            "checked_at": self.checked_at,
-            "status": self.status,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ExternalStateEvidence":
-        return cls(
-            resource_id=str(value.get("resource_id", "")),
-            guard_type=str(value.get("guard_type", "")),
-            expected_value=str(value.get("expected_value", "")),
-            observed_value=str(value.get("observed_value", "")),
-            checked_at=str(value.get("checked_at", "")),
-            status=str(value.get("status", "VERIFIED")),
-        )
-
 
 @dataclass(frozen=True)
-class NoEffectConfirmation:
+class NoEffectConfirmation(_ToDictMixin, _FromDictMixin):
     """User attestation that one identified external effect did not occur."""
 
     task_id: str
@@ -196,23 +288,6 @@ class NoEffectConfirmation:
     def __post_init__(self) -> None:
         for name in ("task_id", "idempotency_key", "external_reference", "checked_at"):
             object.__setattr__(self, name, _required_identifier(getattr(self, name), name))
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "task_id": self.task_id,
-            "idempotency_key": self.idempotency_key,
-            "external_reference": self.external_reference,
-            "checked_at": self.checked_at,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "NoEffectConfirmation":
-        return cls(
-            task_id=str(value.get("task_id", "")),
-            idempotency_key=str(value.get("idempotency_key", "")),
-            external_reference=str(value.get("external_reference", "")),
-            checked_at=str(value.get("checked_at", "")),
-        )
 
 
 class EventType(str, Enum):
@@ -251,7 +326,7 @@ class EventType(str, Enum):
 
 
 @dataclass(frozen=True)
-class AnimationSettings:
+class AnimationSettings(_ToDictMixin):
     style_id: str
     duration_seconds: int
     width: int
@@ -272,14 +347,6 @@ class AnimationSettings:
             width=int(value["width"]),
             height=int(value["height"]),
         )
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "style_id": self.style_id,
-            "duration_seconds": self.duration_seconds,
-            "width": self.width,
-            "height": self.height,
-        }
 
 
 @dataclass(frozen=True)
@@ -315,27 +382,12 @@ class AnimationWork(AnimationSettings):
 
 
 @dataclass(frozen=True)
-class WritingSettings:
+class WritingSettings(_FromDictMixin, _ToDictMixin):
     """Optional revision base — Venus "revise this document" requests."""
 
     base_path: str = ""
     base_digest: str = ""
     workspace_root: str = ""
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "WritingSettings":
-        return cls(
-            base_path=str(value.get("base_path", "")),
-            base_digest=str(value.get("base_digest", "")),
-            workspace_root=str(value.get("workspace_root", "")),
-        )
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "base_path": self.base_path,
-            "base_digest": self.base_digest,
-            "workspace_root": self.workspace_root,
-        }
 
 
 @dataclass(frozen=True)
@@ -616,7 +668,7 @@ class ResumeRunRequest:
 
 
 @dataclass(frozen=True)
-class RunLookupRequest:
+class RunLookupRequest(_ValidatedMixin, _ToDictMixin, _FromDictMixin):
     """Identity-complete request for a Run snapshot or artifact listing."""
 
     tenant_id: str
@@ -625,37 +677,11 @@ class RunLookupRequest:
     run_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _validate_identity(
-            tenant_id=self.tenant_id,
-            user_id=self.user_id,
-            session_id=self.session_id,
-            run_id=self.run_id,
-            request_id=self.request_id,
-        )
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "tenant_id": self.tenant_id,
-            "user_id": self.user_id,
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "request_id": self.request_id,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RunLookupRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            run_id=str(value.get("run_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'run_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ListRunsRequest:
+class ListRunsRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete request for Runs of one session — or the whole
     tenant when ``session_id`` is empty. ``origin_planet`` filters durable
     workstation ownership when present ("" = unclassified)."""
@@ -667,27 +693,11 @@ class ListRunsRequest:
     limit: int = 100
     origin_planet: str | None = None
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListRunsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 100),
-            origin_planet=(
-                str(value["origin_planet"]) if "origin_planet" in value else None
-            ),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class CreateTaskRequest:
+class CreateTaskRequest(_FromDictMixin):
     """Request to create one Task (delegation/tree unit) in a session."""
 
     tenant_id: str
@@ -707,22 +717,9 @@ class CreateTaskRequest:
         if self.task_id:
             _required_identifier(self.task_id, "task_id")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "CreateTaskRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            parent_task_id=str(value.get("parent_task_id", "")),
-            origin_planet=str(value.get("origin_planet", "")),
-            owner_profile_id=str(value.get("owner_profile_id", "")),
-            task_id=str(value.get("task_id", "")),
-        )
-
 
 @dataclass(frozen=True)
-class ListTasksRequest:
+class ListTasksRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete request for the Tasks of one session."""
 
     tenant_id: str
@@ -731,25 +728,11 @@ class ListTasksRequest:
     request_id: str
     limit: int = 500
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListTasksRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 500),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class TaskLookupRequest:
+class TaskLookupRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete request for one Task snapshot."""
 
     tenant_id: str
@@ -758,26 +741,11 @@ class TaskLookupRequest:
     request_id: str
     task_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.task_id, "task_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "TaskLookupRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            task_id=str(value.get("task_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'task_id')
 
 
 @dataclass(frozen=True)
-class TaskHandle:
+class TaskHandle(_ToDictMixin):
     """Public handle for one Task."""
 
     tenant_id: str
@@ -787,17 +755,6 @@ class TaskHandle:
     origin_planet: str
     owner_profile_id: str
     created_at: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "tenant_id": self.tenant_id,
-            "session_id": self.session_id,
-            "task_id": self.task_id,
-            "parent_task_id": self.parent_task_id,
-            "origin_planet": self.origin_planet,
-            "owner_profile_id": self.owner_profile_id,
-            "created_at": self.created_at,
-        }
 
 
 @dataclass(frozen=True)
@@ -1024,7 +981,7 @@ class WorkItemSummary:
 
 
 @dataclass(frozen=True)
-class WorkItemVerificationSummary:
+class WorkItemVerificationSummary(_ToDictMixin):
     run_id: str
     base_commit: str
     candidate_commit: str
@@ -1032,33 +989,14 @@ class WorkItemVerificationSummary:
     exit_code: int
     checked_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "run_id": self.run_id,
-            "base_commit": self.base_commit,
-            "candidate_commit": self.candidate_commit,
-            "command": self.command,
-            "exit_code": self.exit_code,
-            "checked_at": self.checked_at,
-        }
-
 
 @dataclass(frozen=True)
-class WorkItemRunSummary:
+class WorkItemRunSummary(_ToDictMixin):
     run_id: str
     session_id: str
     status: RunStatus
     updated_at: str
     progress: dict[str, JSONValue] | None = None
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "status": self.status.value,
-            "updated_at": self.updated_at,
-            "progress": self.progress,
-        }
 
 
 @dataclass(frozen=True)
@@ -1084,7 +1022,7 @@ class WorkItemDetail:
 
 
 @dataclass(frozen=True)
-class CreateSessionRequest:
+class CreateSessionRequest(_ValidatedMixin, _FromDictMixin):
     """Request to register a session explicitly (auto-created on first run)."""
 
     tenant_id: str
@@ -1093,25 +1031,11 @@ class CreateSessionRequest:
     request_id: str
     planet: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "CreateSessionRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            planet=str(value.get("planet", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ResolveSessionWorkspaceRequest:
+class ResolveSessionWorkspaceRequest(_ValidatedMixin, _FromDictMixin):
     """Resolve a session's effective workspace root — same contract as run
     admission: durable binding, else the resolver/default root registered
     and bound so the source is a visible fact (never Home or cwd)."""
@@ -1121,24 +1045,11 @@ class ResolveSessionWorkspaceRequest:
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ResolveSessionWorkspaceRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class DeleteSessionRequest:
+class DeleteSessionRequest(_ValidatedMixin, _FromDictMixin):
     """Request to remove a session from the registry. Orphaned runs remain
     addressable by session locator but the session no longer lists."""
 
@@ -1147,42 +1058,17 @@ class DeleteSessionRequest:
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "DeleteSessionRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ListSessionsRequest:
+class ListSessionsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     request_id: str
     limit: int = 500
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListSessionsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 500),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'request_id')
 
 
 @dataclass(frozen=True)
@@ -1216,7 +1102,7 @@ class SessionSummary:
 
 
 @dataclass(frozen=True)
-class HistoryEntry:
+class HistoryEntry(_ToDictMixin):
     """One durable history row: a completed request/answer with provenance."""
 
     run_id: str
@@ -1226,19 +1112,9 @@ class HistoryEntry:
     status: str
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "run_id": self.run_id,
-            "task_id": self.task_id,
-            "request_text": self.request_text,
-            "answer_text": self.answer_text,
-            "status": self.status,
-            "updated_at": self.updated_at,
-        }
-
 
 @dataclass(frozen=True)
-class ListHistoryRequest:
+class ListHistoryRequest(_ValidatedMixin, _FromDictMixin):
     """Cross-run history query for one session."""
 
     tenant_id: str
@@ -1247,25 +1123,11 @@ class ListHistoryRequest:
     request_id: str
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListHistoryRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ScheduleSummary:
+class ScheduleSummary(_ToDictMixin):
     """Public schedule card for one recurring task."""
 
     schedule_id: str
@@ -1285,29 +1147,9 @@ class ScheduleSummary:
     retry_max: int = 0
     retry_interval_seconds: int = 60
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "schedule_id": self.schedule_id,
-            "session_id": self.session_id,
-            "request_text": self.request_text,
-            "user_id": self.user_id,
-            "auto_eval": self.auto_eval,
-            "target_planet": self.target_planet,
-            "interval_seconds": self.interval_seconds,
-            "status": self.status,
-            "next_fire_at": self.next_fire_at,
-            "last_fired_at": self.last_fired_at,
-            "last_run_id": self.last_run_id,
-            "fire_count": self.fire_count,
-            "created_at": self.created_at,
-            "trigger": self.trigger,
-            "retry_max": self.retry_max,
-            "retry_interval_seconds": self.retry_interval_seconds,
-        }
-
 
 @dataclass(frozen=True)
-class ScheduleFireSummary:
+class ScheduleFireSummary(_ToDictMixin):
     """One execution row of a schedule (scheduled | manual; attempts
     fold into the same row)."""
 
@@ -1326,27 +1168,9 @@ class ScheduleFireSummary:
     acknowledged: bool
     runs: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "fire_id": self.fire_id,
-            "schedule_id": self.schedule_id,
-            "kind": self.kind,
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "status": self.status,
-            "attempt": self.attempt,
-            "error": self.error,
-            "fired_at": self.fired_at,
-            "finished_at": self.finished_at,
-            "retry_due_at": self.retry_due_at,
-            "notified": self.notified,
-            "acknowledged": self.acknowledged,
-            "runs": list(self.runs),
-        }
-
 
 @dataclass(frozen=True)
-class PendingItemSummary:
+class PendingItemSummary(_ToDictMixin):
     """An action in the current user's Omni inbox."""
 
     kind: str
@@ -1360,21 +1184,6 @@ class PendingItemSummary:
     planet: str = ""
     created_at: str = ""
     task_id: str = ""
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "kind": self.kind,
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "title": self.title,
-            "detail": self.detail,
-            "approval_id": self.approval_id,
-            "schedule_id": self.schedule_id,
-            "fire_id": self.fire_id,
-            "planet": self.planet,
-            "created_at": self.created_at,
-            "task_id": self.task_id,
-        }
 
 
 @dataclass(frozen=True)
@@ -1426,28 +1235,14 @@ class CreateScheduleRequest:
 
 
 @dataclass(frozen=True)
-class ListSchedulesRequest:
+class ListSchedulesRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListSchedulesRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
@@ -1517,33 +1312,18 @@ class UpdateScheduleRequest:
 
 
 @dataclass(frozen=True)
-class RunScheduleNowRequest:
+class RunScheduleNowRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     schedule_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.schedule_id, "schedule_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RunScheduleNowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            schedule_id=str(value.get("schedule_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'schedule_id')
 
 
 @dataclass(frozen=True)
-class ListScheduleFiresRequest:
+class ListScheduleFiresRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1551,78 +1331,33 @@ class ListScheduleFiresRequest:
     schedule_id: str
     limit: int = 100
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.schedule_id, "schedule_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListScheduleFiresRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            schedule_id=str(value.get("schedule_id", "")),
-            limit=int(value.get("limit") or 100),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'schedule_id')
 
 
 @dataclass(frozen=True)
-class ListPendingItemsRequest:
+class ListPendingItemsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 100
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListPendingItemsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 100),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class AcknowledgeScheduleFireRequest:
+class AcknowledgeScheduleFireRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     fire_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.fire_id, "fire_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "AcknowledgeScheduleFireRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            fire_id=str(value.get("fire_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'fire_id')
 
 
 @dataclass(frozen=True)
-class ProfileSummary:
+class ProfileSummary(_ToDictMixin):
     """Swappable agent binding for a planet/scene."""
 
     profile_id: str
@@ -1633,20 +1368,9 @@ class ProfileSummary:
     permission_policy: Mapping[str, JSONValue]
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "profile_id": self.profile_id,
-            "display_name": self.display_name,
-            "planet_affinity": self.planet_affinity,
-            "model_ref": self.model_ref,
-            "skill_refs": list(self.skill_refs),
-            "permission_policy": _thaw_json(self.permission_policy),
-            "updated_at": self.updated_at,
-        }
-
 
 @dataclass(frozen=True)
-class UpsertProfileRequest:
+class UpsertProfileRequest(_ValidatedMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1658,12 +1382,7 @@ class UpsertProfileRequest:
     skill_refs: tuple[str, ...] = ()
     permission_policy: Mapping[str, JSONValue] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.profile_id, "profile_id")
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'profile_id')
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "UpsertProfileRequest":
@@ -1682,32 +1401,18 @@ class UpsertProfileRequest:
 
 
 @dataclass(frozen=True)
-class ListProfilesRequest:
+class ListProfilesRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListProfilesRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class SettingsSummary:
+class SettingsSummary(_ToDictMixin):
     """Read-only runtime/provider surface (Settings tab)."""
 
     provider_mode: str
@@ -1716,41 +1421,19 @@ class SettingsSummary:
     deepseek_model: str
     ollama_model: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "provider_mode": self.provider_mode,
-            "active_provider": self.active_provider,
-            "active_model": self.active_model,
-            "deepseek_model": self.deepseek_model,
-            "ollama_model": self.ollama_model,
-        }
-
 
 @dataclass(frozen=True)
-class GetSettingsRequest:
+class GetSettingsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "GetSettingsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class UpdateSettingsRequest:
+class UpdateSettingsRequest(_FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1771,18 +1454,6 @@ class UpdateSettingsRequest:
             raise ValueError(
                 "provider_mode must be auto, deepseek or ollama"
             )
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "UpdateSettingsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            provider_mode=str(value.get("provider_mode", "")),
-            deepseek_model=str(value.get("deepseek_model", "")),
-            ollama_model=str(value.get("ollama_model", "")),
-        )
 
 
 @dataclass(frozen=True)
@@ -1812,7 +1483,7 @@ class WorkspaceSummary:
 
 
 @dataclass(frozen=True)
-class UpsertWorkspaceRequest:
+class UpsertWorkspaceRequest(_ValidatedMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1825,12 +1496,7 @@ class UpsertWorkspaceRequest:
     default_profile_id: str = ""
     description: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.workspace_id, "workspace_id")
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'workspace_id')
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "UpsertWorkspaceRequest":
@@ -1850,32 +1516,18 @@ class UpsertWorkspaceRequest:
 
 
 @dataclass(frozen=True)
-class ListWorkspacesRequest:
+class ListWorkspacesRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 50
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListWorkspacesRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 50),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class PauseRunRequest:
+class PauseRunRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete request to suspend a locally-executing run."""
 
     tenant_id: str
@@ -1885,27 +1537,11 @@ class PauseRunRequest:
     request_id: str
     requested_by: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.run_id, "run_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "PauseRunRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            run_id=str(value.get("run_id", "")),
-            request_id=str(value.get("request_id", "")),
-            requested_by=str(value.get("requested_by", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'run_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class FactRecordSummary:
+class FactRecordSummary(_ToDictMixin):
     """One remembered fact with governance provenance."""
 
     category: str
@@ -1918,36 +1554,16 @@ class FactRecordSummary:
     revision: int
     created_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "category": self.category,
-            "key": self.key,
-            "value": self.value,
-            "scope": self.scope,
-            "evidence_id": self.evidence_id,
-            "source_kind": self.source_kind,
-            "source_ref": self.source_ref,
-            "revision": self.revision,
-            "created_at": self.created_at,
-        }
-
 
 @dataclass(frozen=True)
-class FactForgetResult:
+class FactForgetResult(_ToDictMixin):
     category: str
     key: str
     removed: bool
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "category": self.category,
-            "key": self.key,
-            "removed": self.removed,
-        }
-
 
 @dataclass(frozen=True)
-class ListFactsRequest:
+class ListFactsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1955,26 +1571,11 @@ class ListFactsRequest:
     scope: str = ""
     limit: int = 500
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListFactsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            scope=str(value.get("scope", "")),
-            limit=int(value.get("limit") or 500),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ForgetFactRequest:
+class ForgetFactRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -1983,68 +1584,30 @@ class ForgetFactRequest:
     key: str
     scope: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.category, "category")
-        _required_identifier(self.key, "key")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ForgetFactRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            category=str(value.get("category", "")),
-            key=str(value.get("key", "")),
-            scope=str(value.get("scope", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'category', 'key')
 
 
 @dataclass(frozen=True)
-class ParticipantSummary:
+class ParticipantSummary(_ToDictMixin):
     """One session participant: a user or an agent identity."""
 
     participant_id: str
     role: str
     joined_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "participant_id": self.participant_id,
-            "role": self.role,
-            "joined_at": self.joined_at,
-        }
-
 
 @dataclass(frozen=True)
-class ListParticipantsRequest:
+class ListParticipantsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListParticipantsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class JupiterArtifactSummary:
+class JupiterArtifactSummary(_ToDictMixin):
     """Cross-session artifact index row (Jupiter domain)."""
 
     session_id: str
@@ -2058,23 +1621,9 @@ class JupiterArtifactSummary:
     producer_task_id: str
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "artifact_id": self.artifact_id,
-            "artifact_type": self.artifact_type,
-            "reference": self.reference,
-            "digest": self.digest,
-            "exists": self.exists,
-            "verified": self.verified,
-            "producer_task_id": self.producer_task_id,
-            "updated_at": self.updated_at,
-        }
-
 
 @dataclass(frozen=True)
-class SearchArtifactsRequest:
+class SearchArtifactsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2083,23 +1632,7 @@ class SearchArtifactsRequest:
     all_sessions: bool = False
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "SearchArtifactsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            query=str(value.get("query", "")),
-            all_sessions=bool(value.get("all_sessions", False)),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
@@ -2149,60 +1682,30 @@ class DelegateRunRequest:
 
 
 @dataclass(frozen=True)
-class WorkspaceFileSummary:
+class WorkspaceFileSummary(_ToDictMixin):
     path: str
     size: int
     modified_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "path": self.path,
-            "size": self.size,
-            "modified_at": self.modified_at,
-        }
-
 
 @dataclass(frozen=True)
-class WorkspaceFileContent:
+class WorkspaceFileContent(_ToDictMixin):
     path: str
     text: str
     digest: str = ""
     redacted: bool = False
     workspace_root: str = ""
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "path": self.path,
-            "text": self.text,
-            "digest": self.digest,
-            "redacted": self.redacted,
-            "workspace_root": self.workspace_root,
-        }
-
 
 @dataclass(frozen=True)
-class ListWorkspaceFilesRequest:
+class ListWorkspaceFilesRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 500
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListWorkspaceFilesRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 500),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
@@ -2233,7 +1736,7 @@ class AttachFilesRequest:
 
 
 @dataclass(frozen=True)
-class WorkspaceFileRequest:
+class WorkspaceFileRequest(_FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2252,23 +1755,9 @@ class WorkspaceFileRequest:
         if not str(self.path).strip():
             raise ValueError("path must be a non-empty string")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "WorkspaceFileRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            path=str(value.get("path", "")),
-            content=str(value.get("content", "")),
-            base_digest=str(value.get("base_digest", "")),
-            workspace_root=str(value.get("workspace_root", "")),
-            create_only=bool(value.get("create_only", False)),
-        )
-
 
 @dataclass(frozen=True)
-class EvaluationSummary:
+class EvaluationSummary(_ToDictMixin):
     eval_id: str
     name: str
     run_id: str
@@ -2279,22 +1768,9 @@ class EvaluationSummary:
     notes: str
     created_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "eval_id": self.eval_id,
-            "name": self.name,
-            "run_id": self.run_id,
-            "baseline_ref": self.baseline_ref,
-            "candidate_ref": self.candidate_ref,
-            "score": self.score,
-            "verdict": self.verdict,
-            "notes": self.notes,
-            "created_at": self.created_at,
-        }
-
 
 @dataclass(frozen=True)
-class RecordEvaluationRequest:
+class RecordEvaluationRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2308,32 +1784,11 @@ class RecordEvaluationRequest:
     notes: str = ""
     eval_id: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RecordEvaluationRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            name=str(value.get("name", "")),
-            run_id=str(value.get("run_id", "")),
-            baseline_ref=str(value.get("baseline_ref", "")),
-            candidate_ref=str(value.get("candidate_ref", "")),
-            score=float(value.get("score", 0) or 0),
-            verdict=str(value.get("verdict", "neutral")),
-            notes=str(value.get("notes", "")),
-            eval_id=str(value.get("eval_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ListEvaluationsRequest:
+class ListEvaluationsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2341,26 +1796,11 @@ class ListEvaluationsRequest:
     all_sessions: bool = False
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListEvaluationsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            all_sessions=bool(value.get("all_sessions", False)),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class WorkflowGraphSummary:
+class WorkflowGraphSummary(_ToDictMixin):
     graph_id: str
     name: str
     definition_json: str
@@ -2368,19 +1808,9 @@ class WorkflowGraphSummary:
     created_at: str
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "graph_id": self.graph_id,
-            "name": self.name,
-            "definition_json": self.definition_json,
-            "owner": self.owner,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }
-
 
 @dataclass(frozen=True)
-class UpsertWorkflowGraphRequest:
+class UpsertWorkflowGraphRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2390,54 +1820,22 @@ class UpsertWorkflowGraphRequest:
     definition: Mapping[str, Any] = field(default_factory=dict)
     owner: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.graph_id, "graph_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "UpsertWorkflowGraphRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            graph_id=str(value.get("graph_id", "")),
-            name=str(value.get("name", "")),
-            definition=dict(value.get("definition") or {}),
-            owner=str(value.get("owner", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'graph_id')
 
 
 @dataclass(frozen=True)
-class ListWorkflowGraphsRequest:
+class ListWorkflowGraphsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListWorkflowGraphsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class MotifSummary:
+class MotifSummary(_ToDictMixin):
     motif_id: str
     text: str
     source: str
@@ -2452,23 +1850,9 @@ class MotifSummary:
     created_at: str
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "motif_id": self.motif_id,
-            "text": self.text,
-            "source": self.source,
-            "status": self.status,
-            "assigned_task_id": self.assigned_task_id,
-            "resolution_run_id": self.resolution_run_id,
-            "resolution_session_id": self.resolution_session_id,
-            "resolution": self.resolution,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }
-
 
 @dataclass(frozen=True)
-class CreateMotifRequest:
+class CreateMotifRequest(_FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2485,21 +1869,9 @@ class CreateMotifRequest:
         if not self.text.strip():
             raise ValueError("motif text must be non-empty")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "CreateMotifRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            text=str(value.get("text", "")),
-            motif_id=str(value.get("motif_id", "")),
-            source=str(value.get("source", "user")),
-        )
-
 
 @dataclass(frozen=True)
-class AssignMotifRequest:
+class AssignMotifRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2507,28 +1879,11 @@ class AssignMotifRequest:
     motif_id: str
     parent_run_id: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.motif_id, "motif_id")
-        _required_identifier(self.parent_run_id, "parent_run_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "AssignMotifRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            motif_id=str(value.get("motif_id", "")),
-            parent_run_id=str(value.get("parent_run_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'motif_id', 'parent_run_id')
 
 
 @dataclass(frozen=True)
-class ResolveMotifRequest:
+class ResolveMotifRequest(_FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2547,21 +1902,9 @@ class ResolveMotifRequest:
         if not self.resolution.strip():
             raise ValueError("resolution must be non-empty")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ResolveMotifRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            motif_id=str(value.get("motif_id", "")),
-            resolution_run_id=str(value.get("resolution_run_id", "")),
-            resolution=str(value.get("resolution", "")),
-        )
-
 
 @dataclass(frozen=True)
-class ReportMotifRequest:
+class ReportMotifRequest(_FromDictMixin):
     """A run reports its understanding — run-bound evidence, not a verdict."""
 
     tenant_id: str
@@ -2582,21 +1925,9 @@ class ReportMotifRequest:
         if not self.resolution.strip():
             raise ValueError("resolution must be non-empty")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ReportMotifRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            motif_id=str(value.get("motif_id", "")),
-            resolution_run_id=str(value.get("resolution_run_id", "")),
-            resolution=str(value.get("resolution", "")),
-        )
-
 
 @dataclass(frozen=True)
-class RejectMotifRequest:
+class RejectMotifRequest(_ValidatedMixin, _FromDictMixin):
     """Human verdict rejecting a report — sends the motif back to exploring."""
 
     tenant_id: str
@@ -2605,26 +1936,11 @@ class RejectMotifRequest:
     request_id: str
     motif_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.motif_id, "motif_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RejectMotifRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            motif_id=str(value.get("motif_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'motif_id')
 
 
 @dataclass(frozen=True)
-class ListMotifsRequest:
+class ListMotifsRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -2632,26 +1948,11 @@ class ListMotifsRequest:
     status: str = ""
     limit: int = 100
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListMotifsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            status=str(value.get("status", "")),
-            limit=int(value.get("limit") or 100),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class RunWorkflowGraphRequest:
+class RunWorkflowGraphRequest(_ValidatedMixin, _FromDictMixin):
     """Run a persisted canvas graph — task nodes execute sequentially in
     edge order as delegated child runs (C+ semantics)."""
 
@@ -2663,28 +1964,11 @@ class RunWorkflowGraphRequest:
     parent_run_id: str = ""
     origin_planet: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.graph_id, "graph_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RunWorkflowGraphRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            graph_id=str(value.get("graph_id", "")),
-            parent_run_id=str(value.get("parent_run_id", "")),
-            origin_planet=str(value.get("origin_planet", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'graph_id')
 
 
 @dataclass(frozen=True)
-class GraphRunStepSummary:
+class GraphRunStepSummary(_ToDictMixin):
     node_id: str
     task_id: str
     run_id: str
@@ -2693,20 +1977,9 @@ class GraphRunStepSummary:
     execution_id: str = ""
     detail: str = ""
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "node_id": self.node_id,
-            "task_id": self.task_id,
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "status": self.status,
-            "execution_id": self.execution_id,
-            "detail": self.detail,
-        }
-
 
 @dataclass(frozen=True)
-class GraphExecutionLookupRequest:
+class GraphExecutionLookupRequest(_ValidatedMixin, _FromDictMixin):
     """Re-query one graph execution's durable node facts — the execution
     id returned by run_graph at admission is the lookup key."""
 
@@ -2716,24 +1989,7 @@ class GraphExecutionLookupRequest:
     request_id: str
     execution_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.execution_id, "execution_id")
-
-    @classmethod
-    def from_dict(
-        cls, value: Mapping[str, Any]
-    ) -> "GraphExecutionLookupRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            execution_id=str(value.get("execution_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'execution_id')
 
 
 @dataclass(frozen=True)
@@ -2755,7 +2011,7 @@ class GraphExecutionSummary:
 
 
 @dataclass(frozen=True)
-class HandoffSummary:
+class HandoffSummary(_ToDictMixin):
     """Public delegation record: source run -> target run/task."""
 
     handoff_id: str
@@ -2768,22 +2024,9 @@ class HandoffSummary:
     approval_state: str
     created_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "handoff_id": self.handoff_id,
-            "source_run_id": self.source_run_id,
-            "source_task_id": self.source_task_id,
-            "target_task_id": self.target_task_id,
-            "target_run_id": self.target_run_id,
-            "target_planet": self.target_planet,
-            "context_refs": list(self.context_refs),
-            "approval_state": self.approval_state,
-            "created_at": self.created_at,
-        }
-
 
 @dataclass(frozen=True)
-class ListHandoffsRequest:
+class ListHandoffsRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete handoff query for one session."""
 
     tenant_id: str
@@ -2792,25 +2035,11 @@ class ListHandoffsRequest:
     request_id: str
     limit: int = 500
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListHandoffsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            limit=int(value.get("limit") or 500),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class ApprovalSummary:
+class ApprovalSummary(_ToDictMixin):
     """Public approval card: request context plus the decision state."""
 
     approval_id: str
@@ -2824,23 +2053,9 @@ class ApprovalSummary:
     decided_at: str
     created_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "approval_id": self.approval_id,
-            "run_id": self.run_id,
-            "action": self.action,
-            "scope": self.scope,
-            "params": _thaw_json(self.params),
-            "risk_level": self.risk_level,
-            "status": self.status,
-            "decided_by": self.decided_by,
-            "decided_at": self.decided_at,
-            "created_at": self.created_at,
-        }
-
 
 @dataclass(frozen=True)
-class DecideApprovalRequest:
+class DecideApprovalRequest(_FromDictMixin):
     """External decision for one pending approval."""
 
     tenant_id: str
@@ -2862,22 +2077,9 @@ class DecideApprovalRequest:
         if self.decision not in ("approve", "deny"):
             raise ValueError("decision must be 'approve' or 'deny'")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "DecideApprovalRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            run_id=str(value.get("run_id", "")),
-            approval_id=str(value.get("approval_id", "")),
-            decision=str(value.get("decision", "")).lower(),
-            request_id=str(value.get("request_id", "")),
-            decided_by=str(value.get("decided_by", "")),
-        )
-
 
 @dataclass(frozen=True)
-class ListApprovalsRequest:
+class ListApprovalsRequest(_ValidatedMixin, _FromDictMixin):
     """Identity-complete approval query, run-scoped or session-wide."""
 
     tenant_id: str
@@ -2888,23 +2090,7 @@ class ListApprovalsRequest:
     status: str = ""
     limit: int = 200
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListApprovalsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            run_id=str(value.get("run_id", "")),
-            status=str(value.get("status", "")),
-            limit=int(value.get("limit") or 200),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
@@ -2944,7 +2130,7 @@ class EventStreamRequest(RunLookupRequest):
 
 
 @dataclass(frozen=True)
-class ArtifactSummary:
+class ArtifactSummary(_ToDictMixin):
     """Public artifact metadata; content and internal rows are never exposed."""
 
     artifact_id: str
@@ -2974,24 +2160,6 @@ class ArtifactSummary:
         _optional_identifier(self.producer_workflow_id, "producer_workflow_id")
         _optional_identifier(self.producer_stage_id, "producer_stage_id")
         _nonnegative_integer(self.created_revision, "created_revision")
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "artifact_id": self.artifact_id,
-            "artifact_type": self.artifact_type,
-            "digest": self.digest,
-            "reference": self.reference,
-            "exists": self.exists,
-            "verified": self.verified,
-            "run_id": self.run_id,
-            "display_name": self.display_name,
-            "size": self.size,
-            "producer_workflow_id": self.producer_workflow_id,
-            "producer_stage_id": self.producer_stage_id,
-            "created_revision": self.created_revision,
-            "created_at": self.created_at,
-            "workspace_path": self.workspace_path,
-        }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ArtifactSummary":
@@ -3031,7 +2199,7 @@ ArtifactView = ArtifactSummary
 
 
 @dataclass(frozen=True)
-class ReadArtifactRequest:
+class ReadArtifactRequest(_ValidatedMixin, _FromDictMixin):
     """Read one artifact's workspace file through the guarded workspace path."""
 
     tenant_id: str
@@ -3041,30 +2209,11 @@ class ReadArtifactRequest:
     run_id: str
     artifact_id: str
 
-    def __post_init__(self) -> None:
-        _validate_identity(
-            tenant_id=self.tenant_id,
-            user_id=self.user_id,
-            session_id=self.session_id,
-            run_id=self.run_id,
-            request_id=self.request_id,
-        )
-        _required_identifier(self.artifact_id, "artifact_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ReadArtifactRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            run_id=str(value.get("run_id", "")),
-            artifact_id=str(value.get("artifact_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'run_id', 'request_id', 'artifact_id')
 
 
 @dataclass(frozen=True)
-class ArtifactContent:
+class ArtifactContent(_ToDictMixin):
     """Artifact file text; ``stale`` means the workspace file's digest no
     longer matches the committed artifact digest."""
 
@@ -3076,18 +2225,9 @@ class ArtifactContent:
     # "missing" (file gone), "unsupported" (binary/non-UTF8/dir).
     result: str = "ok"
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "artifact_id": self.artifact_id,
-            "reference": self.reference,
-            "text": self.text,
-            "stale": self.stale,
-            "result": self.result,
-        }
-
 
 @dataclass(frozen=True)
-class ArtifactPreview:
+class ArtifactPreview(_ToDictMixin):
     """Guarded binary preview of one artifact — base64 payload capped by
     the service's preview limit; ``mime`` is assigned from an allowlist,
     never sniffed client-side."""
@@ -3099,16 +2239,6 @@ class ArtifactPreview:
     stale: bool
     # "ok" | "missing" | "unsupported" | "too_large"
     result: str = "ok"
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "artifact_id": self.artifact_id,
-            "mime": self.mime,
-            "data_b64": self.data_b64,
-            "size": self.size,
-            "stale": self.stale,
-            "result": self.result,
-        }
 
 
 @dataclass(frozen=True)
@@ -3165,7 +2295,7 @@ class ResumeSummary:
 
 
 @dataclass(frozen=True)
-class FailureSummary:
+class FailureSummary(_ToDictMixin):
     code: str
     message: str
     retryable: bool
@@ -3176,14 +2306,6 @@ class FailureSummary:
         if not isinstance(self.message, str):
             raise ValueError("failure message must be a string")
         object.__setattr__(self, "details", _freeze_object(self.details or {}, "details"))
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "code": self.code,
-            "message": self.message,
-            "retryable": self.retryable,
-            "details": _thaw_json(self.details),
-        }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "FailureSummary":
@@ -3196,7 +2318,7 @@ class FailureSummary:
 
 
 @dataclass(frozen=True)
-class RunOutput:
+class RunOutput(_ToDictMixin):
     """Opaque, durable user-visible output projected from one Run."""
 
     run_id: str
@@ -3224,16 +2346,6 @@ class RunOutput:
         if not isinstance(self.created_at, str) or not self.created_at.strip():
             raise ValueError("RunOutput created_at must be a non-empty string")
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "run_id": self.run_id,
-            "revision": self.revision,
-            "text": self.text,
-            "evidence_ids": list(self.evidence_ids),
-            "artifact_ids": list(self.artifact_ids),
-            "created_at": self.created_at,
-        }
-
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "RunOutput":
         return cls(
@@ -3247,7 +2359,7 @@ class RunOutput:
 
 
 @dataclass(frozen=True)
-class RunHandle:
+class RunHandle(_ToDictMixin):
     tenant_id: str
     session_id: str
     run_id: str
@@ -3269,19 +2381,6 @@ class RunHandle:
             raise ValueError("created_at must be a non-empty string")
         if not isinstance(self.updated_at, str) or not self.updated_at.strip():
             object.__setattr__(self, "updated_at", self.created_at)
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "tenant_id": self.tenant_id,
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "request_id": self.request_id,
-            "task_id": self.task_id,
-            "status": self.status.value,
-            "revision": self.revision,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "RunHandle":
@@ -3605,58 +2704,29 @@ __all__ = [
 
 
 @dataclass(frozen=True)
-class AssignSessionWorkspaceRequest:
+class AssignSessionWorkspaceRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     workspace_id: str  # "" clears the assignment
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "AssignSessionWorkspaceRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            workspace_id=str(value.get("workspace_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class DeleteWorkspaceRequest:
+class DeleteWorkspaceRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     workspace_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.workspace_id, "workspace_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "DeleteWorkspaceRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            workspace_id=str(value.get("workspace_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'workspace_id')
 
 
 @dataclass(frozen=True)
-class ListWindowsRequest:
+class ListWindowsRequest(_ValidatedMixin, _FromDictMixin):
     """The Mercury window directory — workbench windows of this session."""
 
     tenant_id: str
@@ -3664,24 +2734,11 @@ class ListWindowsRequest:
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListWindowsRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class OpenWindowRequest:
+class OpenWindowRequest(_ValidatedMixin, _FromDictMixin):
     """Create a workbench window in this session's shared context."""
 
     tenant_id: str
@@ -3690,51 +2747,22 @@ class OpenWindowRequest:
     request_id: str
     url: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "OpenWindowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            url=str(value.get("url", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class CloseWindowRequest:
+class CloseWindowRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     view_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.view_id, "view_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "CloseWindowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            view_id=str(value.get("view_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'view_id')
 
 
 @dataclass(frozen=True)
-class NavigateWindowRequest:
+class NavigateWindowRequest(_ValidatedMixin, _FromDictMixin):
     """One navigation action on a window the session owns."""
 
     tenant_id: str
@@ -3745,28 +2773,11 @@ class NavigateWindowRequest:
     action: str = "navigate"  # navigate | back | forward | reload
     url: str = ""
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.view_id, "view_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "NavigateWindowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            view_id=str(value.get("view_id", "")),
-            action=str(value.get("action", "navigate")),
-            url=str(value.get("url", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'view_id')
 
 
 @dataclass(frozen=True)
-class ClaimWindowRequest:
+class ClaimWindowRequest(_ValidatedMixin, _FromDictMixin):
     """Human takeover of one of this session's windows."""
 
     tenant_id: str
@@ -3775,26 +2786,11 @@ class ClaimWindowRequest:
     request_id: str
     view_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.view_id, "view_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ClaimWindowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            view_id=str(value.get("view_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'view_id')
 
 
 @dataclass(frozen=True)
-class ReleaseWindowRequest:
+class ReleaseWindowRequest(_ValidatedMixin, _FromDictMixin):
     """Explicit return of a taken-over window to the Agent."""
 
     tenant_id: str
@@ -3803,26 +2799,11 @@ class ReleaseWindowRequest:
     request_id: str
     view_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.view_id, "view_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ReleaseWindowRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            view_id=str(value.get("view_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'view_id')
 
 
 @dataclass(frozen=True)
-class DisplayTicketRequest:
+class DisplayTicketRequest(_ValidatedMixin, _FromDictMixin):
     """Mint a display-channel token for this session's windows."""
 
     tenant_id: str
@@ -3830,24 +2811,11 @@ class DisplayTicketRequest:
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "DisplayTicketRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class WindowSummary:
+class WindowSummary(_ToDictMixin):
     """Public window card — only what the UI needs (plan §4.1)."""
 
     view_id: str
@@ -3862,27 +2830,12 @@ class WindowSummary:
     owner: str
     doc_generation: int
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "view_id": self.view_id,
-            "title": self.title,
-            "url": self.url,
-            "loading": self.loading,
-            "error": self.error,
-            "can_back": self.can_back,
-            "can_forward": self.can_forward,
-            "controller": self.controller,
-            "run_id": self.run_id,
-            "owner": self.owner,
-            "doc_generation": self.doc_generation,
-        }
-
 
 # ---------- persona (Earth workbench) ----------
 
 
 @dataclass(frozen=True)
-class PersonaVersionSummary:
+class PersonaVersionSummary(_ToDictMixin):
     """One published persona version in the timeline."""
 
     version_id: str
@@ -3893,20 +2846,9 @@ class PersonaVersionSummary:
     note: str
     published_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "version_id": self.version_id,
-            "core": _thaw_json(self.core),
-            "expression": _thaw_json(self.expression),
-            "source": self.source,
-            "suggestion_id": self.suggestion_id,
-            "note": self.note,
-            "published_at": self.published_at,
-        }
-
 
 @dataclass(frozen=True)
-class PersonaSuggestionSummary:
+class PersonaSuggestionSummary(_ToDictMixin):
     """A proposed expression-layer change with provenance."""
 
     suggestion_id: str
@@ -3918,19 +2860,6 @@ class PersonaSuggestionSummary:
     fact_id: str
     status: str
     created_at: str
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "suggestion_id": self.suggestion_id,
-            "expression": _thaw_json(self.expression),
-            "changed_fields": list(self.changed_fields),
-            "quote": self.quote,
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "fact_id": self.fact_id,
-            "status": self.status,
-            "created_at": self.created_at,
-        }
 
 
 @dataclass(frozen=True)
@@ -3956,30 +2885,17 @@ class PersonaSummary:
 
 
 @dataclass(frozen=True)
-class GetPersonaRequest:
+class GetPersonaRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "GetPersonaRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class SavePersonaDraftRequest:
+class SavePersonaDraftRequest(_ValidatedMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -3987,11 +2903,7 @@ class SavePersonaDraftRequest:
     core: Mapping[str, JSONValue]
     expression: Mapping[str, JSONValue]
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "SavePersonaDraftRequest":
@@ -4006,7 +2918,7 @@ class SavePersonaDraftRequest:
 
 
 @dataclass(frozen=True)
-class PublishPersonaRequest:
+class PublishPersonaRequest(_ValidatedMixin):
     """Publish the exact draft layers the user confirmed (the ones they
     trialled).  ``core``/``expression`` may be omitted to publish the
     stored draft."""
@@ -4019,11 +2931,7 @@ class PublishPersonaRequest:
     core: Mapping[str, JSONValue] | None = None
     expression: Mapping[str, JSONValue] | None = None
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "PublishPersonaRequest":
@@ -4043,33 +2951,18 @@ class PublishPersonaRequest:
 
 
 @dataclass(frozen=True)
-class RollbackPersonaRequest:
+class RollbackPersonaRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     version_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.version_id, "version_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "RollbackPersonaRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            version_id=str(value.get("version_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'version_id')
 
 
 @dataclass(frozen=True)
-class RespondPersonaSuggestionRequest:
+class RespondPersonaSuggestionRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -4077,25 +2970,7 @@ class RespondPersonaSuggestionRequest:
     suggestion_id: str
     accept: bool
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.suggestion_id, "suggestion_id")
-
-    @classmethod
-    def from_dict(
-        cls, value: Mapping[str, Any]
-    ) -> "RespondPersonaSuggestionRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            suggestion_id=str(value.get("suggestion_id", "")),
-            accept=bool(value.get("accept")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'suggestion_id')
 
 
 @dataclass(frozen=True)
@@ -4135,18 +3010,15 @@ class TrialPersonaRequest:
 
 
 @dataclass(frozen=True)
-class TrialPersonaReply:
+class TrialPersonaReply(_ToDictMixin):
     reply: str
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {"reply": self.reply}
 
 
 # ---------- model registry (Settings → chat models) ----------
 
 
 @dataclass(frozen=True)
-class ModelEntrySummary:
+class ModelEntrySummary(_ToDictMixin):
     entry_id: str
     display_name: str
     provider: str
@@ -4154,80 +3026,36 @@ class ModelEntrySummary:
     is_default: bool
     created_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {
-            "entry_id": self.entry_id,
-            "display_name": self.display_name,
-            "provider": self.provider,
-            "model_id": self.model_id,
-            "is_default": self.is_default,
-            "created_at": self.created_at,
-        }
-
 
 @dataclass(frozen=True)
-class VenusStyleRequest:
+class VenusStyleRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     text: str | None = None  # set → save personal default style
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "VenusStyleRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            text=str(value["text"]) if value.get("text") is not None else None,
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class VenusStyleSummary:
+class VenusStyleSummary(_ToDictMixin, _FromDictMixin):
     text: str
     updated_at: str
 
-    def to_dict(self) -> dict[str, JSONValue]:
-        return {"text": self.text, "updated_at": self.updated_at}
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "VenusStyleSummary":
-        return cls(text=str(value.get("text", "")), updated_at=str(value.get("updated_at", "")))
-
 
 @dataclass(frozen=True)
-class ListModelEntriesRequest:
+class ListModelEntriesRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ListModelEntriesRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 
 
 @dataclass(frozen=True)
-class UpsertModelEntryRequest:
+class UpsertModelEntryRequest(_FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
@@ -4251,67 +3079,24 @@ class UpsertModelEntryRequest:
         if self.provider == "deepseek":
             check_deepseek_model(self.model_id)
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "UpsertModelEntryRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            display_name=str(value.get("display_name", "")).strip()[:200],
-            provider=str(value.get("provider", "")).strip().lower(),
-            model_id=str(value.get("model_id", "")).strip()[:200],
-            entry_id=str(value.get("entry_id", "")),
-        )
-
 
 @dataclass(frozen=True)
-class SetDefaultModelRequest:
+class SetDefaultModelRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     entry_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.entry_id, "entry_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "SetDefaultModelRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            entry_id=str(value.get("entry_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'entry_id')
 
 
 @dataclass(frozen=True)
-class DeleteModelEntryRequest:
+class DeleteModelEntryRequest(_ValidatedMixin, _FromDictMixin):
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     entry_id: str
 
-    def __post_init__(self) -> None:
-        _required_identifier(self.tenant_id, "tenant_id")
-        _required_identifier(self.user_id, "user_id")
-        _required_identifier(self.session_id, "session_id")
-        _required_identifier(self.request_id, "request_id")
-        _required_identifier(self.entry_id, "entry_id")
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "DeleteModelEntryRequest":
-        return cls(
-            tenant_id=str(value.get("tenant_id", "")),
-            user_id=str(value.get("user_id", "")),
-            session_id=str(value.get("session_id", "")),
-            request_id=str(value.get("request_id", "")),
-            entry_id=str(value.get("entry_id", "")),
-        )
+    _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id', 'entry_id')

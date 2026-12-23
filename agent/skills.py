@@ -69,6 +69,7 @@ def load_skills(root: Path | None = None) -> dict[str, Skill]:
 
 
 _loaded: dict[str, Skill] = {}
+_workspace_cache: dict[str, tuple[tuple[tuple[str, int], ...], dict[str, Skill]]] = {}
 
 
 def load_project_skills(root: Path | None = None) -> dict[str, Skill]:
@@ -85,13 +86,25 @@ def skills_index() -> dict[str, Skill]:
 def workspace_skills(workspace: object) -> dict[str, Skill]:
     """Workspace-private skills at ``<workspace>/skills/<name>/SKILL.md``.
 
-    The private layer mirrors the scene-private skill idea: instructions
-    that belong to one workspace live beside the workspace, not in the
-    shared catalog.
+    Cached by per-file mtime signature so repeated turns avoid re-parsing disk.
     """
     if workspace is None:
         return {}
-    return load_skills(Path(str(workspace)) / "skills")
+    directory = Path(str(workspace)) / "skills"
+    if not directory.is_dir() or directory.is_symlink():
+        return {}
+    sig = tuple(
+        (str(p), p.stat().st_mtime_ns)
+        for p in sorted(directory.glob("*/SKILL.md"))
+        if not p.is_symlink() and not p.parent.is_symlink()
+    )
+    key = str(directory)
+    cached = _workspace_cache.get(key)
+    if cached is not None and cached[0] == sig:
+        return dict(cached[1])
+    loaded = load_skills(directory)
+    _workspace_cache[key] = (sig, loaded)
+    return dict(loaded)
 
 
 def merged_skills(workspace: object) -> dict[str, Skill]:

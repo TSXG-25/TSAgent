@@ -7,7 +7,9 @@ import asyncio
 import json
 import os
 import logging
+import re
 import time
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,6 +20,41 @@ from datetime import datetime
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_TIME_HINT_RE = re.compile(r"\[当前时间: [^\]]+\]")
+_ASYNC_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[bool, float], Any]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SYNC_CLIENTS: dict[tuple[bool, float], Any] = {}
+
+
+def _get_async_client(timeout: float, *, trust_env: bool = True):
+    """Return a keep-alive httpx.AsyncClient scoped to the active event loop."""
+    import httpx
+
+    loop = asyncio.get_running_loop()
+    bucket = _ASYNC_CLIENTS.get(loop)
+    if bucket is None:
+        bucket = {}
+        _ASYNC_CLIENTS[loop] = bucket
+    key = (trust_env, float(timeout))
+    client = bucket.get(key)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout, trust_env=trust_env)
+        bucket[key] = client
+    return client
+
+
+def _get_sync_client(timeout: float, *, trust_env: bool = True):
+    """Return a reusable keep-alive sync httpx.Client."""
+    import httpx
+
+    key = (trust_env, float(timeout))
+    client = _SYNC_CLIENTS.get(key)
+    if client is None or client.is_closed:
+        client = httpx.Client(timeout=timeout, trust_env=trust_env)
+        _SYNC_CLIENTS[key] = client
+    return client
 
 from langchain_core.messages import SystemMessage, BaseMessage, HumanMessage
 from agent.model_policy import DEEPSEEK_MODEL, check_deepseek_model
@@ -291,79 +328,74 @@ class _OllamaHTTPProvider:
         on_delta: Any = None,
         **kwargs: object,
     ) -> ChatTurn:
-        import httpx
-
         payload = self._chat_payload(messages, tools, kwargs)
         if callable(on_delta):
             payload["stream"] = True
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            trust_env=False,
-        ) as client:
-            if not callable(on_delta):
-                response = await client.post(
-                    self._chat_url,
-                    headers={"Authorization": "Bearer ollama"},
-                    json=payload,
-                )
-            else:
-                async with client.stream(
-                    "POST",
-                    self._chat_url,
-                    headers={"Authorization": "Bearer ollama"},
-                    json=payload,
-                ) as stream_response:
-                    if stream_response.is_error:
-                        await stream_response.aread()
-                        raise RuntimeError(
-                            f"Ollama HTTP {stream_response.status_code}: "
-                            f"{stream_response.text[:200]}"
-                        )
-                    content_parts: list[str] = []
-                    tool_calls: tuple[ToolCall, ...] = ()
-                    usage: dict[str, object] = {}
-                    async for line in stream_response.aiter_lines():
-                        if not line.strip():
-                            continue
-                        try:
-                            chunk = json.loads(line)
-                        except ValueError:
-                            continue
-                        # Ollama 的终态 NDJSON 行带 done:true 与 token 计数。
-                        if chunk.get("done"):
-                            usage = {
-                                key: chunk[key]
-                                for key in (
-                                    "prompt_eval_count",
-                                    "eval_count",
-                                    "total_duration",
-                                )
-                                if key in chunk
-                            }
-                        message = chunk.get("message") or {}
-                        text = message.get("content")
-                        if isinstance(text, str) and text:
-                            content_parts.append(text)
-                            on_delta(text)
-                        calls = message.get("tool_calls")
-                        if calls:
-                            tool_calls = tuple(
-                                ToolCall(
-                                    id=str(call.get("id", f"call-{index}")),
-                                    name=str(
-                                        (call.get("function") or {}).get("name", "")
-                                    ),
-                                    arguments=_parse_tool_arguments(
-                                        (call.get("function") or {}).get("arguments")
-                                    ),
-                                )
-                                for index, call in enumerate(calls)
-                            )
-                    return ChatTurn(
-                        content="".join(content_parts),
-                        tool_calls=tool_calls,
-                        usage=usage,
+        client = _get_async_client(self.timeout, trust_env=False)
+        if not callable(on_delta):
+            response = await client.post(
+                self._chat_url,
+                headers={"Authorization": "Bearer ollama"},
+                json=payload,
+            )
+        else:
+            async with client.stream(
+                "POST",
+                self._chat_url,
+                headers={"Authorization": "Bearer ollama"},
+                json=payload,
+            ) as stream_response:
+                if stream_response.is_error:
+                    await stream_response.aread()
+                    raise RuntimeError(
+                        f"Ollama HTTP {stream_response.status_code}: "
+                        f"{stream_response.text[:200]}"
                     )
+                content_parts: list[str] = []
+                tool_calls: tuple[ToolCall, ...] = ()
+                usage: dict[str, object] = {}
+                async for line in stream_response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    # Ollama 的终态 NDJSON 行带 done:true 与 token 计数。
+                    if chunk.get("done"):
+                        usage = {
+                            key: chunk[key]
+                            for key in (
+                                "prompt_eval_count",
+                                "eval_count",
+                                "total_duration",
+                            )
+                            if key in chunk
+                        }
+                    message = chunk.get("message") or {}
+                    text = message.get("content")
+                    if isinstance(text, str) and text:
+                        content_parts.append(text)
+                        on_delta(text)
+                    calls = message.get("tool_calls")
+                    if calls:
+                        tool_calls = tuple(
+                            ToolCall(
+                                id=str(call.get("id", f"call-{index}")),
+                                name=str(
+                                    (call.get("function") or {}).get("name", "")
+                                ),
+                                arguments=_parse_tool_arguments(
+                                    (call.get("function") or {}).get("arguments")
+                                ),
+                            )
+                            for index, call in enumerate(calls)
+                        )
+                return ChatTurn(
+                    content="".join(content_parts),
+                    tool_calls=tool_calls,
+                    usage=usage,
+                )
         if response.is_error:
             raise RuntimeError(
                 f"Ollama HTTP {response.status_code}: {response.text[:200]}"
@@ -423,20 +455,15 @@ class _OllamaHTTPProvider:
         messages: list[BaseMessage],
         **kwargs: object,
     ) -> SimpleNamespace:
-        import httpx
-
         # Ollama is a loopback service.  ``httpx`` otherwise inherits macOS
         # system proxy settings and may send localhost traffic to an HTTP
         # proxy, producing a delayed blank 503 instead of reaching Ollama.
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            trust_env=False,
-        ) as client:
-            response = await client.post(
-                self._chat_url,
-                headers={"Authorization": "Bearer ollama"},
-                json=self._payload(messages, kwargs),
-            )
+        client = _get_async_client(self.timeout, trust_env=False)
+        response = await client.post(
+            self._chat_url,
+            headers={"Authorization": "Bearer ollama"},
+            json=self._payload(messages, kwargs),
+        )
         if response.is_error:
             raise RuntimeError(
                 f"Ollama HTTP {response.status_code}: {response.text[:200]}"
@@ -448,17 +475,12 @@ class _OllamaHTTPProvider:
         messages: list[BaseMessage],
         **kwargs: object,
     ) -> SimpleNamespace:
-        import httpx
-
-        with httpx.Client(
-            timeout=self.timeout,
-            trust_env=False,
-        ) as client:
-            response = client.post(
-                self._chat_url,
-                headers={"Authorization": "Bearer ollama"},
-                json=self._payload(messages, kwargs),
-            )
+        client = _get_sync_client(self.timeout, trust_env=False)
+        response = client.post(
+            self._chat_url,
+            headers={"Authorization": "Bearer ollama"},
+            json=self._payload(messages, kwargs),
+        )
         if response.is_error:
             raise RuntimeError(
                 f"Ollama HTTP {response.status_code}: {response.text[:200]}"
@@ -476,8 +498,6 @@ async def _openai_achat(
     kwargs: dict[str, object],
 ) -> ChatTurn:
     """Native tool calling for OpenAI-compatible endpoints."""
-    import httpx
-
     if any(isinstance(m.get("content"), list) for m in messages):
         raise PermissionError("Multimodal content is local-only")
     on_delta = kwargs.pop("on_delta", None)
@@ -504,67 +524,68 @@ async def _openai_achat(
     base_url = (
         getattr(provider, "openai_api_base", None) or DEEPSEEK_BASE_URL
     ).rstrip("/")
-    async with httpx.AsyncClient(timeout=_request_timeout(provider)) as client:
-        if not callable(on_delta):
-            response = await client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=payload,
-            )
-            if response.is_error:
-                raise RuntimeError(
-                    f"DeepSeek HTTP {response.status_code}: {response.text[:200]}"
-                )
-            return _openai_turn(response.json())
-        async with client.stream(
-            "POST",
+    trust_env = not base_url.startswith(("http://127.0.0.1", "http://localhost"))
+    client = _get_async_client(_request_timeout(provider), trust_env=trust_env)
+    if not callable(on_delta):
+        response = await client.post(
             f"{base_url}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json=payload,
-        ) as response:
-            if response.is_error:
-                await response.aread()
-                raise RuntimeError(
-                    f"DeepSeek HTTP {response.status_code}: {response.text[:200]}"
-                )
-            content_parts: list[str] = []
-            tool_acc: dict[int, dict[str, str]] = {}
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                except ValueError:
-                    continue
-                for choice in chunk.get("choices") or ():
-                    delta = choice.get("delta") or {}
-                    text = delta.get("content")
-                    if isinstance(text, str) and text:
-                        content_parts.append(text)
-                        on_delta(text)
-                    for call in delta.get("tool_calls") or ():
-                        acc = tool_acc.setdefault(
-                            int(call.get("index", 0)),
-                            {"id": "", "name": "", "arguments": ""},
-                        )
-                        function = call.get("function") or {}
-                        acc["id"] = str(call.get("id") or acc["id"])
-                        acc["name"] = str(function.get("name") or acc["name"])
-                        acc["arguments"] += str(function.get("arguments") or "")
-            return ChatTurn(
-                content="".join(content_parts),
-                tool_calls=tuple(
-                    ToolCall(
-                        id=acc["id"] or f"call-{index}",
-                        name=acc["name"],
-                        arguments=_parse_tool_arguments(acc["arguments"]),
-                    )
-                    for index, acc in sorted(tool_acc.items())
-                ),
+        )
+        if response.is_error:
+            raise RuntimeError(
+                f"DeepSeek HTTP {response.status_code}: {response.text[:200]}"
             )
+        return _openai_turn(response.json())
+    async with client.stream(
+        "POST",
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
+    ) as response:
+        if response.is_error:
+            await response.aread()
+            raise RuntimeError(
+                f"DeepSeek HTTP {response.status_code}: {response.text[:200]}"
+            )
+        content_parts: list[str] = []
+        tool_acc: dict[int, dict[str, str]] = {}
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            for choice in chunk.get("choices") or ():
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    content_parts.append(text)
+                    on_delta(text)
+                for call in delta.get("tool_calls") or ():
+                    acc = tool_acc.setdefault(
+                        int(call.get("index", 0)),
+                        {"id": "", "name": "", "arguments": ""},
+                    )
+                    function = call.get("function") or {}
+                    acc["id"] = str(call.get("id") or acc["id"])
+                    acc["name"] = str(function.get("name") or acc["name"])
+                    acc["arguments"] += str(function.get("arguments") or "")
+        return ChatTurn(
+            content="".join(content_parts),
+            tool_calls=tuple(
+                ToolCall(
+                    id=acc["id"] or f"call-{index}",
+                    name=acc["name"],
+                    arguments=_parse_tool_arguments(acc["arguments"]),
+                )
+                for index, acc in sorted(tool_acc.items())
+            ),
+        )
 
 
 def _inject_time_to_transcript(
@@ -577,13 +598,12 @@ def _inject_time_to_transcript(
     """
     now_hint = f"[当前时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}]"
     rendered = [dict(message) for message in messages]
-    import re
     for index in range(len(rendered) - 1, -1, -1):
         message = rendered[index]
         if message.get("role") in {"user", "human"}:
             content = str(message.get("content", ""))
             if "[当前时间:" in content:
-                content = re.sub(r"\[当前时间: [^\]]+\]", now_hint, content)
+                content = _TIME_HINT_RE.sub(now_hint, content)
             else:
                 content = f"{content}\n{now_hint}"
             rendered[index] = {**message, "content": content}
@@ -599,13 +619,12 @@ def _inject_time_to_system(messages: list[BaseMessage]) -> list[BaseMessage]:
     now_hint = f"[当前时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}]"
     if not messages:
         return [SystemMessage(content=now_hint)]
-    import re
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
         if isinstance(msg, HumanMessage):
             content = msg.content
             if "[当前时间:" in content:
-                content = re.sub(r"\[当前时间: [^\]]+\]", now_hint, content)
+                content = _TIME_HINT_RE.sub(now_hint, content)
             else:
                 content = f"{content}\n{now_hint}"
             messages[i] = HumanMessage(content=content)

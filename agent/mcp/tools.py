@@ -11,6 +11,7 @@ keep it to tools the Run is allowed to invoke.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 from dataclasses import dataclass, field
@@ -18,6 +19,18 @@ from typing import Any, Iterable, Mapping
 
 from .client import MCPServerSpec, list_tools
 from .servers import SERVERS
+
+_DEFAULT_DISCOVERY_TIMEOUT = 8.0
+
+
+def _discovery_timeout() -> float:
+    raw = os.getenv("TSAGENT_MCP_DISCOVERY_TIMEOUT")
+    if raw is None:
+        return _DEFAULT_DISCOVERY_TIMEOUT
+    try:
+        return float(raw)
+    except ValueError:
+        return _DEFAULT_DISCOVERY_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -81,9 +94,15 @@ async def discover_exposed_tools(
         _tool_cache.update(_load_disk())
 
     uncached = [s for s in pending if _spec_sig(s) not in _tool_cache]
-    if uncached:
+    timeout = _discovery_timeout()
+    if uncached and timeout > 0:
+        async def _probe(spec: MCPServerSpec) -> list[Any]:
+            return await asyncio.wait_for(
+                list_tools(spec), timeout=min(float(spec.session_timeout), timeout)
+            )
+
         results = await asyncio.gather(
-            *(list_tools(spec) for spec in uncached),
+            *(_probe(spec) for spec in uncached),
             return_exceptions=True,
         )
         dirty = False

@@ -8,10 +8,12 @@ before a later Finalization Bundle transaction (v2.3B-3/B-4).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import sqlite3
 import threading
+import typing
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -103,6 +105,61 @@ _WORK_ITEM_TASKS = """
 """
 
 _FINISHED_ITEM_RUN = "run.run_status IN ('COMPLETED','FAILED_TERMINAL','TIMED_OUT','CANCELLED')"
+
+_TERMINAL_RUN_STATUSES = frozenset({
+    "COMPLETED",
+    "FAILED_TERMINAL",
+    "CANCELLED",
+    "TIMED_OUT",
+})
+
+_EXPECTED_EVENT_FOR_STATUS: dict[str, frozenset[str]] = {
+    "RUNNING": frozenset({"run_started", "run_resumed"}),
+    "CANCELLING": frozenset({"run_cancelling"}),
+    "COMPLETED": frozenset({"run_completed"}),
+    "FAILED_TERMINAL": frozenset({"run_failed"}),
+    "BLOCKED": frozenset({"run_blocked"}),
+    "WAITING_USER": frozenset({"run_waiting_user"}),
+    "SUSPENDED": frozenset({"run_suspended"}),
+    "CANCELLED": frozenset({"run_cancelled"}),
+    "TIMED_OUT": frozenset({"run_timed_out"}),
+}
+
+_ALLOWED_RUN_TRANSITIONS: dict[str, frozenset[str]] = {
+    "CREATED": frozenset({"RUNNING", "CANCELLING", "FAILED_TERMINAL"}),
+    "RUNNING": frozenset({
+        "RUNNING", "CANCELLING", "COMPLETED", "FAILED_TERMINAL",
+        "BLOCKED", "WAITING_USER", "SUSPENDED",
+    }),
+    "SUSPENDED": frozenset({"RUNNING", "CANCELLING"}),
+    "WAITING_USER": frozenset({"RUNNING", "CANCELLING"}),
+    "FAILED_RECOVERABLE": frozenset({"RUNNING", "CANCELLING"}),
+    "CANCELLING": frozenset({"CANCELLED", "TIMED_OUT"}),
+    "COMPLETED": frozenset({"COMPLETED"}),
+    "FAILED_TERMINAL": frozenset({"FAILED_TERMINAL"}),
+    "BLOCKED": frozenset({"RUNNING", "BLOCKED"}),
+    "CANCELLED": frozenset({"CANCELLED"}),
+    "TIMED_OUT": frozenset({"TIMED_OUT"}),
+}
+
+_ROW_RECORD_SPECS: dict[type, tuple[tuple[str, type], ...]] = {}
+
+
+def _row_to_record(cls: type, row: sqlite3.Row) -> Any:
+    specs = _ROW_RECORD_SPECS.get(cls)
+    if specs is None:
+        hints = typing.get_type_hints(cls)
+        specs = tuple(
+            (
+                f.name,
+                bool if hints.get(f.name) is bool
+                else int if hints.get(f.name) is int
+                else str,
+            )
+            for f in dataclasses.fields(cls)
+        )
+        _ROW_RECORD_SPECS[cls] = specs
+    return cls(**{name: coerce(row[name]) for name, coerce in specs})
 
 
 def _now() -> str:
@@ -410,6 +467,11 @@ class SqliteRuntimeStore:
                 StoreErrorCode.SCHEMA_INCOMPATIBLE,
                 f"wal_autocheckpoint mismatch: {actual_autocheckpoint}",
             )
+        # Durability-preserving performance pragmas: 64 MB page cache,
+        # in-memory temp B-trees, and 256 MB mmap for faster reads.
+        connection.execute("PRAGMA cache_size = -64000")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA mmap_size = 268435456")
 
     @staticmethod
     def _bootstrap_schema(
@@ -980,12 +1042,36 @@ class SqliteRuntimeStore:
                     ON run_approvals (tenant_id, session_id, status, created_at ASC);
                 CREATE INDEX IF NOT EXISTS idx_run_events_replay
                     ON run_events (tenant_id, run_id, sequence_number ASC);
+                CREATE INDEX IF NOT EXISTS idx_run_events_type
+                    ON run_events (tenant_id, run_id, event_type, sequence_number DESC);
                 CREATE INDEX IF NOT EXISTS idx_run_interruptions_request
                     ON run_interruption_intents (tenant_id, cancel_request_id);
                 CREATE INDEX IF NOT EXISTS idx_run_outputs_session_latest
                     ON run_outputs (tenant_id, session_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_task_heads_session
                     ON task_heads (tenant_id, session_id, created_at ASC);
+                CREATE INDEX IF NOT EXISTS idx_task_heads_parent
+                    ON task_heads (tenant_id, parent_task_id);
+                CREATE INDEX IF NOT EXISTS idx_run_heads_session
+                    ON run_heads (tenant_id, session_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_run_heads_status
+                    ON run_heads (tenant_id, run_status);
+                CREATE INDEX IF NOT EXISTS idx_session_heads_user
+                    ON session_heads (tenant_id, user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_artifact_metadata_session
+                    ON artifact_metadata (tenant_id, session_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
+                    ON scheduled_tasks (status, next_fire_at ASC);
+                CREATE INDEX IF NOT EXISTS idx_scheduled_fires_schedule
+                    ON scheduled_fires (tenant_id, schedule_id, fired_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_run_handoffs_target_run
+                    ON run_handoffs (tenant_id, target_run_id);
+                CREATE INDEX IF NOT EXISTS idx_run_handoffs_session
+                    ON run_handoffs (tenant_id, session_id);
+                CREATE INDEX IF NOT EXISTS idx_run_worker_leases_expires
+                    ON run_worker_leases (expires_at ASC);
+                CREATE INDEX IF NOT EXISTS idx_checkpoints_run_seq
+                    ON checkpoints (tenant_id, run_id, sequence_number DESC);
                 """
             )
             connection.execute("BEGIN IMMEDIATE")
@@ -1030,6 +1116,10 @@ class SqliteRuntimeStore:
                 connection.execute(
                     "ALTER TABLE run_heads ADD COLUMN task_id TEXT NOT NULL DEFAULT ''"
                 )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_run_heads_task"
+                " ON run_heads (tenant_id, task_id, updated_at DESC)"
+            )
             graph_node_columns = {
                 str(row["name"])
                 for row in connection.execute(
@@ -2661,20 +2751,7 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _handoff_contract(row: sqlite3.Row) -> "HandoffRecord":
-        return HandoffRecord(
-            tenant_id=str(row["tenant_id"]),
-            session_id=str(row["session_id"]),
-            handoff_id=str(row["handoff_id"]),
-            source_run_id=str(row["source_run_id"]),
-            source_task_id=str(row["source_task_id"]),
-            target_task_id=str(row["target_task_id"]),
-            target_run_id=str(row["target_run_id"]),
-            target_planet=str(row["target_planet"]),
-            context_refs_json=str(row["context_refs_json"]),
-            approval_state=str(row["approval_state"]),
-            created_at=str(row["created_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(HandoffRecord, row)
 
     def create_schedule(
         self,
@@ -3714,49 +3791,15 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _persona_version_contract(row: sqlite3.Row) -> "PersonaVersionRecord":
-        return PersonaVersionRecord(
-            tenant_id=str(row["tenant_id"]),
-            user_id=str(row["user_id"]),
-            version_id=str(row["version_id"]),
-            core_json=str(row["core_json"]),
-            expression_json=str(row["expression_json"]),
-            source=str(row["source"]),
-            suggestion_id=str(row["suggestion_id"]),
-            note=str(row["note"]),
-            published_at=str(row["published_at"]),
-            created_at=str(row["created_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(PersonaVersionRecord, row)
 
     @staticmethod
     def _persona_draft_contract(row: sqlite3.Row) -> "PersonaDraftRecord":
-        return PersonaDraftRecord(
-            tenant_id=str(row["tenant_id"]),
-            user_id=str(row["user_id"]),
-            core_json=str(row["core_json"]),
-            expression_json=str(row["expression_json"]),
-            base_version_id=str(row["base_version_id"]),
-            updated_at=str(row["updated_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(PersonaDraftRecord, row)
 
     @staticmethod
     def _persona_suggestion_contract(row: sqlite3.Row) -> "PersonaSuggestionRecord":
-        return PersonaSuggestionRecord(
-            tenant_id=str(row["tenant_id"]),
-            user_id=str(row["user_id"]),
-            suggestion_id=str(row["suggestion_id"]),
-            expression_json=str(row["expression_json"]),
-            changed_fields_json=str(row["changed_fields_json"]),
-            quote=str(row["quote"]),
-            session_id=str(row["session_id"]),
-            run_id=str(row["run_id"]),
-            fact_id=str(row["fact_id"]),
-            status=str(row["status"]),
-            created_at=str(row["created_at"]),
-            resolved_at=str(row["resolved_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(PersonaSuggestionRecord, row)
 
     # ---------- model registry (Settings → chat models) ----------
 
@@ -3923,17 +3966,7 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _model_entry_contract(row: sqlite3.Row) -> "ModelEntryRecord":
-        return ModelEntryRecord(
-            tenant_id=str(row["tenant_id"]),
-            user_id=str(row["user_id"]),
-            entry_id=str(row["entry_id"]),
-            display_name=str(row["display_name"]),
-            provider=str(row["provider"]),
-            model_id=str(row["model_id"]),
-            is_default=bool(row["is_default"]),
-            created_at=str(row["created_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(ModelEntryRecord, row)
 
     def list_pending_approvals(
         self, tenant_id: str, user_id: str = "", *, limit: int = 200
@@ -4081,18 +4114,7 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _profile_contract(row: sqlite3.Row) -> "AgentProfileRecord":
-        return AgentProfileRecord(
-            tenant_id=str(row["tenant_id"]),
-            profile_id=str(row["profile_id"]),
-            display_name=str(row["display_name"]),
-            planet_affinity=str(row["planet_affinity"]),
-            model_ref=str(row["model_ref"]),
-            skill_refs_json=str(row["skill_refs_json"]),
-            permission_policy_json=str(row["permission_policy_json"]),
-            created_at=str(row["created_at"]),
-            updated_at=str(row["updated_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(AgentProfileRecord, row)
 
     def upsert_workspace(
         self,
@@ -4169,19 +4191,7 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _workspace_contract(row: sqlite3.Row) -> "WorkspaceRecord":
-        return WorkspaceRecord(
-            tenant_id=str(row["tenant_id"]),
-            workspace_id=str(row["workspace_id"]),
-            display_name=str(row["display_name"]),
-            path=str(row["path"]),
-            paths_json=str(row["paths_json"]),
-            capabilities_json=str(row["capabilities_json"]),
-            default_profile_id=str(row["default_profile_id"]),
-            description=str(row["description"]),
-            created_at=str(row["created_at"]),
-            updated_at=str(row["updated_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(WorkspaceRecord, row)
 
     def assign_session_workspace(
         self, tenant_id: str, session_id: str, workspace_id: str
@@ -4970,34 +4980,11 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _approval_contract(row: sqlite3.Row) -> "ApprovalRecord":
-        return ApprovalRecord(
-            tenant_id=str(row["tenant_id"]),
-            session_id=str(row["session_id"]),
-            run_id=str(row["run_id"]),
-            approval_id=str(row["approval_id"]),
-            action=str(row["action"]),
-            scope=str(row["scope"]),
-            params_json=str(row["params_json"]),
-            risk_level=str(row["risk_level"]),
-            status=str(row["status"]),
-            decided_by=str(row["decided_by"]),
-            decided_at=str(row["decided_at"]),
-            created_at=str(row["created_at"]),
-            store_generation=str(row["store_generation"]),
-        )
+        return _row_to_record(ApprovalRecord, row)
 
     @staticmethod
     def _task_contract(row: sqlite3.Row) -> "TaskHead":
-        return TaskHead(
-            tenant_id=str(row["tenant_id"]),
-            session_id=str(row["session_id"]),
-            task_id=str(row["task_id"]),
-            parent_task_id=str(row["parent_task_id"]),
-            origin_planet=str(row["origin_planet"]),
-            owner_profile_id=str(row["owner_profile_id"]),
-            store_generation=str(row["store_generation"]),
-            created_at=str(row["created_at"]),
-        )
+        return _row_to_record(TaskHead, row)
 
     @staticmethod
     def _interruption_contract(
@@ -7065,19 +7052,7 @@ class SqliteRuntimeStore:
 
     @staticmethod
     def _revision_contract(row: sqlite3.Row) -> RevisionRecord:
-        return RevisionRecord(
-            tenant_id=str(row["tenant_id"]),
-            session_id=str(row["session_id"]),
-            run_id=str(row["run_id"]),
-            revision=int(row["revision"]),
-            parent_digest=str(row["parent_digest"]),
-            payload_json=str(row["payload_json"]),
-            payload_digest=str(row["payload_digest"]),
-            request_id=str(row["request_id"]),
-            writer_id=str(row["writer_id"]),
-            fence_token=int(row["fence_token"]),
-            created_at=str(row["created_at"]),
-        )
+        return _row_to_record(RevisionRecord, row)
 
     def prepare_operation(
         self,
@@ -8739,61 +8714,17 @@ class SqliteRuntimeStore:
                     "only the current fence owner may transition the Run",
                 )
             current_status = str(row["run_status"])
-            terminal_statuses = {
-                "COMPLETED",
-                "FAILED_TERMINAL",
-                "CANCELLED",
-                "TIMED_OUT",
-            }
-            if current_status in terminal_statuses and run_status != current_status:
+            if current_status in _TERMINAL_RUN_STATUSES and run_status != current_status:
                 raise DurableStoreError(
                     StoreErrorCode.REVISION_CONFLICT,
                     "a terminal Run cannot transition back to an active state",
                 )
-            expected_event_for_status = {
-                "RUNNING": {"run_started", "run_resumed"},
-                "CANCELLING": {"run_cancelling"},
-                "COMPLETED": {"run_completed"},
-                "FAILED_TERMINAL": {"run_failed"},
-                "BLOCKED": {"run_blocked"},
-                "WAITING_USER": {"run_waiting_user"},
-                "SUSPENDED": {"run_suspended"},
-                "CANCELLED": {"run_cancelled"},
-                "TIMED_OUT": {"run_timed_out"},
-            }
-            allowed_targets = {
-                # CREATED is the accepted-but-not-yet-executing state: a
-                # start failure after reservation must still be able to
-                # commit a durable terminal fact.
-                "CREATED": {"RUNNING", "CANCELLING", "FAILED_TERMINAL"},
-                "RUNNING": {
-                    "RUNNING",
-                    "CANCELLING",
-                    "COMPLETED",
-                    "FAILED_TERMINAL",
-                    "BLOCKED",
-                    "WAITING_USER",
-                    "SUSPENDED",
-                },
-                "SUSPENDED": {"RUNNING", "CANCELLING"},
-                "WAITING_USER": {"RUNNING", "CANCELLING"},
-                "FAILED_RECOVERABLE": {"RUNNING", "CANCELLING"},
-                "CANCELLING": {"CANCELLED", "TIMED_OUT"},
-                "COMPLETED": {"COMPLETED"},
-                "FAILED_TERMINAL": {"FAILED_TERMINAL"},
-                # BLOCKED is the current attempt's outcome, not an immutable
-                # terminal state for the logical Run. A later resume may
-                # proceed after the external blocker changes.
-                "BLOCKED": {"RUNNING", "BLOCKED"},
-                "CANCELLED": {"CANCELLED"},
-                "TIMED_OUT": {"TIMED_OUT"},
-            }
-            if run_status not in allowed_targets.get(current_status, set()):
+            if run_status not in _ALLOWED_RUN_TRANSITIONS.get(current_status, frozenset()):
                 raise DurableStoreError(
                     StoreErrorCode.REVISION_CONFLICT,
                     "Run lifecycle transition is not allowed",
                 )
-            if event_type_value not in expected_event_for_status.get(run_status, set()):
+            if event_type_value not in _EXPECTED_EVENT_FOR_STATUS.get(run_status, frozenset()):
                 raise DurableStoreError(
                     StoreErrorCode.INVALID_ARGUMENT,
                     "Run status and state event type do not match",

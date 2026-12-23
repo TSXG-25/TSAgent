@@ -37,11 +37,14 @@ def _is_typeddict(tp: object) -> bool:
 
 
 def to_dict_keys(cls: type) -> set[str]:
-    """Literal keys a contract's hand-written ``to_dict`` emits (MRO-wide)."""
+    """Literal keys a contract's ``to_dict`` emits (MRO-wide)."""
     keys: set[str] = set()
     for klass in cls.__mro__:
         func = klass.__dict__.get("to_dict")
         if func is None:
+            continue
+        if getattr(func, "__wire_auto_fields__", False):
+            keys |= {item.name for item in dataclasses.fields(cls)}
             continue
         tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
         for node in ast.walk(tree):

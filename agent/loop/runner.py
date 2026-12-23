@@ -98,10 +98,8 @@ def _compact_transcript(
     old result.  With a scoped workspace each pruned result spills to
     ``.tsagent/spill/`` first, so the full content remains inspectable.
     """
-    def _chars() -> int:
-        return sum(len(str(m.get("content", ""))) for m in messages)
-
-    if _chars() <= TRANSCRIPT_CHAR_BUDGET:
+    total_chars = sum(len(str(m.get("content", ""))) for m in messages)
+    if total_chars <= TRANSCRIPT_CHAR_BUDGET:
         return
     tool_indexes = [
         index for index, message in enumerate(messages)
@@ -109,7 +107,7 @@ def _compact_transcript(
     ]
     pruned = spilled = 0
     for index in tool_indexes[:-COMPACT_KEEP_TAIL]:
-        if _chars() <= TRANSCRIPT_CHAR_BUDGET:
+        if total_chars <= TRANSCRIPT_CHAR_BUDGET:
             break
         message = messages[index]
         content = str(message.get("content", ""))
@@ -119,12 +117,14 @@ def _compact_transcript(
         if pointer:
             spilled += 1
             pointer = f"（完整结果已外置保存 {pointer}）"
+        replacement = f"[已压缩] {message.get('name', '')}: {content[:200]}…{pointer}"
+        total_chars += len(replacement) - len(content)
         messages[index] = {
             **message,
-            "content": f"[已压缩] {message.get('name', '')}: {content[:200]}…{pointer}",
+            "content": replacement,
         }
         pruned += 1
-    if _chars() > TRANSCRIPT_CHAR_BUDGET:
+    if total_chars > TRANSCRIPT_CHAR_BUDGET:
         # 第二阶段：折叠最旧的非 tool 中间段（保留 system 与尾部近窗），
         # 原文先落盘到 spill，prompt 里只留指针。
         boundary = max(1, len(messages) - COMPACT_KEEP_TAIL)

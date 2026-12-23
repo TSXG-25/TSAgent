@@ -19,16 +19,19 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
-_SKIP_DIRS = {
+_SKIP_DIRS = frozenset({
     ".git", "__pycache__", ".tsagent", "node_modules", ".venv", "venv",
-    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
-    "dist", "build", "htmlcov", ".next", ".nuxt", "coverage",
-}
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".reme",
+    ".repo_index", "dist", "build", "target", "htmlcov", ".next",
+    ".nuxt", "coverage",
+})
 _MAX_FILES = 20000
+_SMALL_WORKSPACE_HASH_LIMIT = 256
 _HASH_CAP = 8 * 1024 * 1024          # files larger than this are size/mtime-only
 _TEXT_CAP = 64 * 1024                # baseline content retained only below this
 _CONTENT_BUDGET = 4 * 1024 * 1024    # total retained baseline content
@@ -41,17 +44,53 @@ def _is_text(data: bytes) -> bool:
     return b"\x00" not in data[:8192]
 
 
-def _iter_files(root: Path):
-    for path in sorted(root.rglob("*")):
+def _iter_entries(root: Path):
+    """Yield (full_path, rel_posix, stat_result) with directory pruning."""
+    stack: list[tuple[str, str]] = [(str(root), "")]
+    while stack:
+        dir_path, rel_prefix = stack.pop()
         try:
-            if not path.is_file() or path.is_symlink():
-                continue
+            with os.scandir(dir_path) as it:
+                entries = list(it)
         except OSError:
             continue
-        rel = path.relative_to(root).as_posix()
-        if any(part in _SKIP_DIRS for part in rel.split("/")):
-            continue
-        yield path, rel
+        subdirs: list[tuple[str, str]] = []
+        for entry in entries:
+            name = entry.name
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if name not in _SKIP_DIRS:
+                        sub_rel = f"{rel_prefix}{name}/"
+                        subdirs.append((entry.path, sub_rel))
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                stat = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            yield entry.path, f"{rel_prefix}{name}", stat
+        # Reverse so traversal order stays deterministic when popping.
+        subdirs.sort(key=lambda item: item[0], reverse=True)
+        stack.extend(subdirs)
+
+
+def _git_show(root: Path, rel: str, cap: int) -> str | None:
+    """Read HEAD content for a clean tracked file on demand."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"HEAD:{rel}"],
+            capture_output=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    data = proc.stdout
+    if len(data) > cap or not _is_text(data):
+        return None
+    return data.decode("utf-8", errors="replace")
 
 
 def _git_dirty(root: Path) -> tuple[set[str], bool]:
@@ -90,41 +129,68 @@ def _root_path(root: Any) -> Path:
     return Path(root.root)
 
 
-def snapshot_workspace(root: Any) -> dict[str, Any]:
-    """Hash-snapshot every workspace file plus bounded text content.
+def snapshot_workspace(
+    root: Any, *, capture_content: bool = True
+) -> dict[str, Any]:
+    """Stat-snapshot workspace files with pruned traversal and lazy content.
 
-    Retained ``content`` enables unified diffs for non-git workspaces; it is
-    capped per file and in total, and anything beyond the cap still gets a
-    hash entry so changes are detected (only the diff text is unavailable).
+    For git repos, clean tracked files are retrievable from ``HEAD`` on demand
+    in ``diff_workspace`` so baseline snapshots only read pre-existing dirty
+    files.  Small non-git workspaces hash files directly; large workspaces rely
+    on ``(size, mtime_ns, ino)`` to avoid reading gigabytes on every run.
     """
     root_path = _root_path(root)
+    dirty, has_git = _git_dirty(root_path)
+
+    raw_entries: list[tuple[str, str, os.stat_result]] = []
+    truncated = False
+    for full_path, rel, stat in _iter_entries(root_path):
+        if len(raw_entries) >= _MAX_FILES:
+            truncated = True
+            break
+        raw_entries.append((full_path, rel, stat))
+
+    hash_all = len(raw_entries) <= _SMALL_WORKSPACE_HASH_LIMIT
     files: dict[str, dict[str, Any]] = {}
     content: dict[str, str] = {}
     budget = _CONTENT_BUDGET
-    truncated = False
-    count = 0
-    for path, rel in _iter_files(root_path):
-        count += 1
-        if count > _MAX_FILES:
-            truncated = True
-            break
-        try:
-            stat = path.stat()
-            if stat.st_size > _HASH_CAP:
-                files[rel] = {"size": stat.st_size, "mtime": stat.st_mtime_ns}
+
+    for full_path, rel, stat in raw_entries:
+        size = stat.st_size
+        need_content = (
+            capture_content
+            and budget > 0
+            and size <= _TEXT_CAP
+            and (not has_git or rel in dirty)
+        )
+        need_hash = hash_all and size <= _HASH_CAP
+        if need_content or need_hash:
+            try:
+                data = Path(full_path).read_bytes()
+            except OSError:
                 continue
-            data = path.read_bytes()
-        except OSError:
-            continue
-        files[rel] = {
-            "size": len(data),
-            "sha": hashlib.sha256(data).hexdigest()[:16],
-        }
-        if len(data) <= _TEXT_CAP and _is_text(data) and budget > 0:
-            text = data.decode("utf-8", errors="replace")
-            budget -= len(text)
-            content[rel] = text
-    dirty, has_git = _git_dirty(root_path)
+            if need_hash:
+                files[rel] = {
+                    "size": len(data),
+                    "sha": hashlib.sha256(data).hexdigest()[:16],
+                }
+            else:
+                files[rel] = {
+                    "size": size,
+                    "mtime": stat.st_mtime_ns,
+                    "ino": stat.st_ino,
+                }
+            if need_content and len(data) <= _TEXT_CAP and _is_text(data):
+                text = data.decode("utf-8", errors="replace")
+                budget -= len(text)
+                content[rel] = text
+        else:
+            files[rel] = {
+                "size": size,
+                "mtime": stat.st_mtime_ns,
+                "ino": stat.st_ino,
+            }
+
     return {
         "root": str(root_path),
         "files": files,
@@ -163,6 +229,7 @@ def diff_workspace(
     a_files: dict[str, Any] = after.get("files", {})
     dirty_at_start = set(before.get("dirty") or ())
     b_content: dict[str, str] = before.get("content", {})
+    has_git = bool(after.get("git") or before.get("git"))
     root = Path(str(after.get("root") or before.get("root") or "."))
 
     added = sorted(set(a_files) - set(b_files))
@@ -184,6 +251,8 @@ def diff_workspace(
             diff_truncated = True
             break
         old = b_content.get(rel)
+        if old is None and rel not in added and has_git and rel not in dirty_at_start:
+            old = _git_show(root, rel, _TEXT_CAP)
         new = _read_text(root, rel, _TEXT_CAP) if rel not in deleted else ""
         if old is None and rel not in added:
             diff_truncated = True  # baseline content was over the retention cap
@@ -198,7 +267,7 @@ def diff_workspace(
         budget -= len(text)
 
     return {
-        "git": bool(after.get("git") or before.get("git")),
+        "git": has_git,
         "added": added,
         "modified": modified,
         "deleted": deleted,

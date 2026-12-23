@@ -305,6 +305,7 @@ def test_incompatible_store_is_rejected_before_any_ddl(tmp_path: Path) -> None:
 
     connection = sqlite3.connect(path)
     try:
+        connection.execute("DROP INDEX IF EXISTS idx_run_heads_task")
         connection.execute("ALTER TABLE run_heads DROP COLUMN task_id")
         connection.execute(
             "UPDATE runtime_meta SET schema_version = 'v9.9-unknown'"
@@ -340,6 +341,7 @@ def test_generation_mismatch_is_rejected_before_any_ddl(tmp_path: Path) -> None:
 
     connection = sqlite3.connect(path)
     try:
+        connection.execute("DROP INDEX IF EXISTS idx_run_heads_task")
         connection.execute("ALTER TABLE run_heads DROP COLUMN task_id")
         connection.commit()
     finally:

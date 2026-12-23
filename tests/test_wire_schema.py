@@ -54,6 +54,13 @@ def _method_tree(cls: type, name: str) -> ast.FunctionDef | None:
 def _from_dict_keys(cls: type) -> set[str]:
     keys: set[str] = set()
     for klass in cls.__mro__:
+        raw = klass.__dict__.get("from_dict")
+        if raw is None:
+            continue
+        func = raw.__func__ if isinstance(raw, classmethod) else raw
+        if getattr(func, "__wire_auto_fields__", False):
+            keys |= _field_names(cls)
+            continue
         tree = _method_tree(klass, "from_dict")
         if tree is None:
             continue

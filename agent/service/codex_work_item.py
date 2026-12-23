@@ -55,6 +55,145 @@ class CodexWorkItemAttempt:
     dispatch_reason: str = ""
 
 
+@dataclass(frozen=True)
+class BaselineCheckResult:
+    """E2: Pre-dispatch verification result proving the same check fails on base_commit."""
+
+    command: str
+    base_commit: str
+    exit_code: int
+    output: str
+    reproduced_failure: bool
+
+
+@dataclass(frozen=True)
+class CodexQuotaWindow:
+    """One Codex rate-limit window from a sampled snapshot (H2)."""
+
+    name: str
+    remaining_pct: float
+    resets_at: str = ""
+
+
+@dataclass(frozen=True)
+class CodexQuotaSnapshot:
+    """H2: Point-in-time Codex quota snapshot with explicit sampling timestamp."""
+
+    sampled_at: str
+    windows: tuple[CodexQuotaWindow, ...]
+
+
+@dataclass(frozen=True)
+class QuotaGateResult:
+    """Result of pre-dispatch H2 Codex quota gate."""
+
+    allowed: bool
+    reason: str
+    sampled_at: str
+    min_window_remaining_pct: float | None = None
+    effective_remaining_pct: float | None = None
+
+
+def load_codex_quota_snapshot(path: Path) -> CodexQuotaSnapshot:
+    """Load a Codex quota snapshot JSON file; raises ValueError on unreadable/invalid schema."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"无法读取 Codex 额度快照（{path}）：{exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError("Codex 额度快照格式错误")
+    sampled_at = str(raw.get("sampled_at") or "").strip()
+    raw_windows = raw.get("windows")
+    if not sampled_at or not isinstance(raw_windows, list) or not raw_windows:
+        raise ValueError("Codex 额度快照缺少 sampled_at 或 windows")
+    windows: list[CodexQuotaWindow] = []
+    for entry in raw_windows:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise ValueError("Codex 额度窗口条目无效")
+        pct = entry.get("remaining_pct")
+        if not isinstance(pct, (int, float)) or isinstance(pct, bool) or not (0.0 <= float(pct) <= 100.0):
+            raise ValueError(f"窗口 {entry.get('name')} 的 remaining_pct 无效")
+        windows.append(CodexQuotaWindow(
+            name=entry["name"].strip(),
+            remaining_pct=float(pct),
+            resets_at=str(entry.get("resets_at") or ""),
+        ))
+    return CodexQuotaSnapshot(sampled_at=sampled_at, windows=tuple(windows))
+
+
+def check_codex_quota_gate(
+    snapshot: CodexQuotaSnapshot | None,
+    *,
+    inflight_runs: int = 0,
+    min_remaining_pct: float = 50.0,
+    per_inflight_pct: float = 5.0,
+    read_error: str = "",
+) -> QuotaGateResult:
+    """H2: Pause new coding dispatch when quota cannot be read or remaining < threshold."""
+    if snapshot is None:
+        detail = read_error or "未获取到有效快照"
+        return QuotaGateResult(
+            allowed=False,
+            reason=f"Codex 额度快照不可读，已暂停新派工（采样时间：未知；原因：{detail}）",
+            sampled_at="未知",
+        )
+    worst = min(snapshot.windows, key=lambda w: w.remaining_pct)
+    effective = max(0.0, worst.remaining_pct - max(0, inflight_runs) * per_inflight_pct)
+    if effective < min_remaining_pct:
+        return QuotaGateResult(
+            allowed=False,
+            reason=(
+                f"Codex 剩余额度不足（窗口 {worst.name} 剩余 {worst.remaining_pct:.1f}%，"
+                f"在途 {inflight_runs} 项折算后 {effective:.1f}% < 保留阈值 {min_remaining_pct:.0f}%，"
+                f"采样时间：{snapshot.sampled_at}），已暂停新派工"
+            ),
+            sampled_at=snapshot.sampled_at,
+            min_window_remaining_pct=worst.remaining_pct,
+            effective_remaining_pct=effective,
+        )
+    return QuotaGateResult(
+        allowed=True,
+        reason=f"Codex 额度充足（最低窗口 {worst.name} {worst.remaining_pct:.1f}%，采样时间：{snapshot.sampled_at}）",
+        sampled_at=snapshot.sampled_at,
+        min_window_remaining_pct=worst.remaining_pct,
+        effective_remaining_pct=effective,
+    )
+
+
+async def verify_baseline_check(
+    repository: Path,
+    base_commit: str,
+    command: str,
+    *,
+    cancellation: CancellationView | None = None,
+) -> BaselineCheckResult:
+    """E2: Run the exact verification command on base_commit in a clean detached worktree."""
+    from agent.sandbox import verification_shell_argv
+
+    async with AsyncExitStack() as stack:
+        tmp_dir = Path(stack.enter_context(TemporaryDirectory(prefix="tsagent-baseline-")))
+        check_root = tmp_dir / "base"
+        await _add_worktree(stack, repository, check_root, base_commit)
+        if cancellation is not None:
+            exit_code, output = await _verify(check_root, command, cancellation)
+        else:
+            env = {key: os.environ[key] for key in _VERIFICATION_ENV_KEYS if key in os.environ}
+            env.update(_offline_environment(check_root, check_root / ".tsagent" / "runtime.db"))
+            argv = await asyncio.to_thread(verification_shell_argv, command, check_root)
+            async with _process(*argv, cwd=check_root, env=env) as process:
+                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=VERIFICATION_TIMEOUT_SECONDS)
+                assert process.returncode is not None
+                exit_code = process.returncode
+                output = redact_sensitive_text((stdout + stderr).decode(errors="replace"))[-6000:]
+    return BaselineCheckResult(
+        command=command,
+        base_commit=base_commit,
+        exit_code=exit_code,
+        output=output,
+        reproduced_failure=exit_code != 0,
+    )
+
+
 class WorkItemExecutionError(RuntimeError):
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(detail)
@@ -243,12 +382,13 @@ def _in_scope(path: str, allowed_paths: tuple[str, ...], *, managed: bool) -> bo
 
 def _verification_file(path: str, command: str) -> bool:
     file = PurePosixPath(path)
+    cmd_tokens = [tok.strip("'\"") for tok in command.split()]
     return (
         any(part in {"test", "tests", "__tests__"} for part in file.parts)
         or file.name.startswith("test_")
         or ".test." in file.name or ".spec." in file.name
         or file.name in {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "Makefile", "package.json"}
-        or path in command
+        or any(tok == path or tok.endswith("/" + path) for tok in cmd_tokens)
     )
 
 
@@ -270,13 +410,27 @@ async def _change_evidence(
         previews[path] = preview
         remaining -= len(preview)
         truncated |= len(preview) != len(diff)
+    verification_files = [path for path in files if _verification_file(path, command)]
+    status_label = {"A": "新增", "D": "删除", "M": "修改"}
+    file_entries = [
+        {
+            "path": path,
+            "status": status,
+            "purpose": status_label.get(status, "变更") + ("测试/验收相关文件" if path in verification_files else "业务代码/资源"),
+            "impact": "可能影响验收标准，需重点复核" if path in verification_files else f"涉及模块 {PurePosixPath(path).parts[0]}",
+            "affects_verification": path in verification_files,
+        }
+        for path, status in files.items()
+    ]
     return {
         "git": True,
         "agent_files": list(files),
         "added": [path for path, status in files.items() if status == "A"],
         "deleted": [path for path, status in files.items() if status == "D"],
         "modified": [path for path, status in files.items() if status not in {"A", "D"}],
-        "verification_files": [path for path in files if _verification_file(path, command)],
+        "verification_files": verification_files,
+        "verification_highlighted": bool(verification_files),
+        "file_entries": file_entries,
         "diff": previews,
         "diff_truncated": truncated,
     }
@@ -606,6 +760,8 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         if not passed:
             payload.update(failure_code="WORK_ITEM_VERIFICATION_FAILED", failure_class="verification", failure_detail=output)
         summary = f"独立核验{'通过' if passed else '失败'}（退出码 {receipt.exit_code}）。候选提交 {receipt.candidate_commit}。"
+        if changes.get("verification_files"):
+            summary += f"\n⚠️ 高亮提示：本次改动涉及测试或验收命令相关文件：{', '.join(changes['verification_files'])}。"
         view.transition_run_with_event(
             run_status="COMPLETED" if passed else "FAILED_TERMINAL", expected_status="RUNNING",
             event_id=f"work-item-verified:{view.run_id}", event_type="run_completed" if passed else "run_failed",

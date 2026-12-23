@@ -299,3 +299,29 @@ test("G1 delivery card renders open button, checks, gaps, and spend without open
   fireEvent.click(screen.getByRole("button", { name: t("wi.deliveryOpen") }));
   expect(ctx.openRun).toHaveBeenCalledWith("run-research-1", "sess-sun-1");
 });
+
+test("Omni work item starts collaborative public research with goals and Flash consent", async () => {
+  const { service, ctx, mount } = await setup();
+  const startRun = vi.fn().mockResolvedValue(undefined);
+  (ctx.controller as unknown as Record<string, unknown>).startRun = startRun;
+  const created = await service.createWorkItem({ originalText: "调研个人 Agent 协调架构" });
+  mount(workItemLink(created.taskId));
+  fireEvent.change(await screen.findByLabelText(t("wi.researchTopic")), { target: { value: "个人 Agent 协调架构与 Skills" } });
+  fireEvent.change(screen.getByLabelText(t("wi.researchGoals")), { target: { value: "派工机制\n独立验收" } });
+  fireEvent.click(screen.getByLabelText(t("wi.researchFlash")));
+  fireEvent.click(screen.getByRole("button", { name: t("wi.researchStart") }));
+  await waitFor(() => expect(startRun).toHaveBeenCalledWith({
+    sessionId: "omni",
+    originPlanet: "sun",
+    requestText: t("wi.research"),
+    metadata: {
+      project_research: {
+        task_id: created.taskId,
+        public_topic: "个人 Agent 协调架构与 Skills",
+        collaborative: true,
+        allow_flash: true,
+        goal_items: ["派工机制", "独立验收"],
+      },
+    },
+  }));
+});

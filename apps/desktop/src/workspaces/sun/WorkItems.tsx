@@ -163,6 +163,9 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const { data, error, loadedRevision } = useInboxQuery(read, 3000, revision);
   const [topic, setTopic] = useState("");
   const [flash, setFlash] = useState(false);
+  const [researchTopic, setResearchTopic] = useState("");
+  const [researchGoals, setResearchGoals] = useState("");
+  const [researchFlash, setResearchFlash] = useState(false);
   const [planner, setPlanner] = useState("deepseek-flash");
   const [coordinator, setCoordinator] = useState("deepseek-flash");
   const [vision, setVision] = useState("");
@@ -242,6 +245,28 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
           <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{plan.text}</pre>
         </details>}
       </div>}
+      <fieldset className="wi-fields" disabled={busy || editing}>
+        <legend>{t("wi.research")}</legend>
+        <small>{t("wi.publicOnly")}</small>
+        <label>{t("wi.researchTopic")}<input maxLength={160} value={researchTopic}
+          onChange={(e) => setResearchTopic(e.target.value)} /></label>
+        <label>{t("wi.researchGoals")}<textarea rows={3} value={researchGoals}
+          onChange={(e) => setResearchGoals(e.target.value)} /></label>
+        <label style={{ display: "flex", alignItems: "center" }}>
+          <input type="checkbox" style={{ width: "auto" }} checked={researchFlash} disabled={!researchTopic.trim()}
+            onChange={(e) => setResearchFlash(e.target.checked)} />{t("wi.researchFlash")}
+        </label>
+        <button type="button" className="btn primary" disabled={!researchTopic.trim()} onClick={() => void perform(() => ctx.controller.startRun({
+          sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.research"),
+          metadata: { project_research: {
+            task_id: taskId,
+            public_topic: researchTopic.trim(),
+            collaborative: true,
+            allow_flash: researchFlash,
+            goal_items: researchGoals.split("\n").map((s) => s.trim()).filter(Boolean),
+          } },
+        }))}>{t("wi.researchStart")}</button>
+      </fieldset>
       {data.delivery && <section className="wi-fields" aria-label={t("wi.deliveryCard")}>
         <div className="wi-actions">
           <strong>{t("wi.deliveryCard")}</strong>

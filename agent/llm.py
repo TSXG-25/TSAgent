@@ -524,7 +524,7 @@ async def _openai_achat(
     base_url = (
         getattr(provider, "openai_api_base", None) or DEEPSEEK_BASE_URL
     ).rstrip("/")
-    trust_env = not base_url.startswith(("http://127.0.0.1", "http://localhost"))
+    trust_env = api_key != "local" and not base_url.startswith(("http://127.0.0.1", "http://localhost"))
     client = _get_async_client(_request_timeout(provider), trust_env=trust_env)
     if not callable(on_delta):
         response = await client.post(

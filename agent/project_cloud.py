@@ -62,7 +62,7 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     elif not gateway:
         body.update(response_format={"type": "json_object"}, temperature=0, thinking={"type": "disabled"})
     output_bound = limit
-    async with httpx.AsyncClient(trust_env=False, timeout=420) as client:
+    async with httpx.AsyncClient(trust_env=True, timeout=420) as client:
         if gateway:
             catalog = (await client.get(url + "/models", headers=headers)).raise_for_status().json()
             entry = next((e for e in catalog["data"] if e["id"] == model), None)

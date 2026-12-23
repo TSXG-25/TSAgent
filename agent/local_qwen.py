@@ -21,7 +21,8 @@ def endpoint() -> str:
     port = os.environ.get("TSAGENT_QWEN_PORT")
     if not port:
         raise ValueError("Configure TSAGENT_QWEN_PORT for the shared local Qwen instance")
-    return f"http://127.0.0.1:{int(port)}"
+    host = os.environ.get("TSAGENT_QWEN_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    return f"http://{host}:{int(port)}"
 
 
 def response_format(schema: dict) -> dict:

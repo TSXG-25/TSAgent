@@ -227,3 +227,215 @@ def test_research_card_has_only_public_scope_and_flexible_queries(monkeypatch):
     monkeypatch.setattr(planning, "_ask", ask)
     brief, _ = asyncio.run(planning.plan_research("相册参考"))
     assert [t.query for t in brief.tasks] == ["家庭相册 排版"]
+
+
+def test_c1_c2_c3_c4_autonomous_research_pipeline(monkeypatch, tmp_path):
+    """Verify Batch 3 (C1–C4):
+    - C1: decomposes topic into mechanism/project/skill queries
+    - C2: adapts strategy after round-1 empty hits
+    - C3: snippet-only numbers stay in leads and never enter verified facts;
+          invalid line citations are rejected; real full-text lines are preserved with version & quote
+    - C4: real SKILL.md is inspected (purpose/limits/required_tools); templates are skipped; nothing installed
+    """
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: True)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+
+    async def ddg_search(self, query, *, max_results=4):
+        return SimpleNamespace(sources=[{
+            "url": "https://blog.example.org/snippet-only",
+            "title": "未读原文的博客",
+            "snippet": "摘要宣称吞吐量提升 999%，但没有打开正文",
+        }])
+
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "search", ddg_search)
+
+    plan_calls = []
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage == "research_plan_r1":
+            plan_calls.append((stage, list(data["previous_attempts"])))
+            return schema.model_validate({
+                "queries": [
+                    {"kind": "mechanism", "terms": "hyper-rare-nonexistent-xyz-1", "strategy": "首轮精确机制词"},
+                    {"kind": "project", "terms": "hyper-rare-nonexistent-xyz-2", "strategy": "首轮精确项目词"},
+                    {"kind": "skill", "terms": "hyper-rare-nonexistent-xyz-3", "strategy": "首轮精确技能词"},
+                ]
+            }), {"stage": stage, "provider": "ollama"}
+        if stage == "research_plan_r2":
+            # C2: round 1 empty attempts must be fed back as observation
+            plan_calls.append((stage, list(data["previous_attempts"])))
+            assert any(a["source"] == "github" and a["hits"] == 0 for a in data["previous_attempts"])
+            return schema.model_validate({
+                "queries": [
+                    {"kind": "mechanism", "terms": "agent orchestration", "strategy": "缩短关键词改英文"},
+                    {"kind": "project", "terms": "personal agent runtime", "strategy": "换项目通用词"},
+                    {"kind": "skill", "terms": "agent SKILL.md", "strategy": "换技能检索词"},
+                ]
+            }), {"stage": stage, "provider": "ollama"}
+        if stage.startswith("inspect_skill:"):
+            assert "template" not in data["path"].lower()
+            return schema.model_validate({
+                "purpose": "拆解复杂课题并核验来源出处",
+                "limits": "仅限只读公开网页与开源仓库，不修改本地代码",
+                "required_tools": ["web_search", "read_file"],
+            }), {"stage": stage, "provider": "ollama"}
+        if stage == "extract_facts":
+            # Snippet-only URL must never appear in full-text materials
+            material_urls = {m["url"] for m in data["materials"].values()}
+            assert "https://blog.example.org/snippet-only" not in material_urls
+            return schema.model_validate({
+                "facts": [
+                    {"source_id": 1, "line": 1, "fact": "协调器采用任务委派与独立核验机制", "relevance": "适合霄复用"},
+                    {"source_id": 1, "line": 999, "fact": "编造的无效行号事实", "relevance": "应被机械拒收"},
+                ],
+                "gaps": ["尚未核实多机并发锁机制"],
+            }), {"stage": stage, "provider": "ollama"}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+
+    real_skill_md = (
+        "---\nname: evidence-research\ndescription: Collect verifiable public evidence from docs\n---\n"
+        "# Evidence Research Skill\n\nUse web_search and read_file to inspect primary documentation.\n"
+        "Never install external packages or trust search snippets without opening the source text.\n"
+    )
+    template_skill_md = (
+        "---\nname: template\ndescription: replace me\n---\n"
+        "Insert <skill-name> instructions here.\n"
+    )
+    readme_md = (
+        "Orchestrator delegates subtasks to isolated workers and verifies deliverables independently.\n"
+        "Checkpoints persist stage state in SQLite for crash recovery.\n"
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            q = request.url.params.get("q", "")
+            if "hyper-rare-nonexistent" in q:
+                return httpx.Response(200, json={"items": []})
+            return httpx.Response(200, json={"items": [{
+                "full_name": "acme/agent-hub",
+                "default_branch": "main",
+                "license": {"spdx_id": "MIT"},
+                "description": "Personal agent coordinator and skills",
+                "pushed_at": "2026-12-01T00:00:00Z",
+                "html_url": "https://github.com/acme/agent-hub",
+            }]})
+        if request.url.host == "api.github.com" and request.url.path == "/repos/acme/agent-hub/git/trees/main":
+            return httpx.Response(200, json={
+                "sha": "abcdef1234567890",
+                "truncated": False,
+                "tree": [
+                    {"path": "README.md", "type": "blob"},
+                    {"path": "templates/SKILL.md", "type": "blob"},
+                    {"path": "examples/demo/SKILL.md", "type": "blob"},
+                    {"path": "skills/research/SKILL.md", "type": "blob"},
+                ],
+            })
+        if request.url.host == "raw.githubusercontent.com":
+            if request.url.path.endswith("/README.md"):
+                return httpx.Response(200, text=readme_md)
+            if request.url.path.endswith("/skills/research/SKILL.md"):
+                return httpx.Response(200, text=real_skill_md)
+            if "SKILL.md" in request.url.path:
+                return httpx.Response(200, text=template_skill_md)
+        pytest.fail(f"Unexpected HTTP request: {url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+    )
+
+    packet = asyncio.run(research.collect_topic_evidence("个人 Agent 协调架构与已有 Skills", max_retry_rounds=2))
+    report = research.render_research_report(packet)
+
+    # C1: mechanism, project, skill all covered
+    kinds = {a["kind"] for a in packet.attempts}
+    assert {"mechanism", "project", "skill"}.issubset(kinds)
+    # C2: round 1 empty -> round 2 adapted strategy with hits
+    assert any(a["round"] == 1 and a["source"] == "github" and a["hits"] == 0 for a in packet.attempts)
+    assert any(a["round"] == 2 and a["source"] == "github" and a["hits"] > 0 for a in packet.attempts)
+    # C3: only line-verified full-text fact accepted; fabricated line & snippet 999% excluded from facts
+    assert len(packet.facts) == 1
+    assert packet.facts[0].version == "abcdef123456"
+    assert "Orchestrator delegates subtasks" in packet.facts[0].quote
+    assert packet.facts[0].url == "https://github.com/acme/agent-hub/blob/abcdef1234567890/README.md"
+    assert any(lead["url"] == "https://blog.example.org/snippet-only" for lead in packet.leads)
+    assert "999%" not in report
+    assert "编造的无效行号事实" not in report
+    # C4: only real SKILL.md included (templates excluded), with purpose/limits/required_tools & clickable URL
+    assert [s.name for s in packet.skills] == ["evidence-research"]
+    assert packet.skills[0].required_tools == ["web_search", "read_file"]
+    assert "skills/research/SKILL.md" in packet.skills[0].url
+    assert not list(tmp_path.iterdir())
+
+
+def test_work_item_project_research_persists_durable_event(monkeypatch, tmp_path):
+    """Formal TSAgent Omni entry runs C1–C4 research and persists project.research event."""
+    from agent.service.contracts import EventStreamRequest, StartRunRequest
+    from tests.test_ha_r1_harness import service_at
+
+    fake_packet = research.ResearchPacket(
+        topic="个人知识库软件对比",
+        attempts=[{"round": 1, "source": "github", "kind": "project", "terms": "local knowledge base", "strategy": "开源项目", "hits": 2}],
+        facts=[research.EvidenceFact(
+            fact="支持本地 Markdown 双链存储",
+            quote="Stores notes as local Markdown files with wikilinks.",
+            url="https://github.com/acme/kb/blob/1234567890ab/README.md",
+            kind="project",
+            version="1234567890ab",
+            accessed_at="2026-12-23T00:00:00Z",
+            relevance="满足离线数据自主权",
+        )],
+        skills=[],
+        leads=[],
+        gaps=["未找到专用 SKILL.md"],
+        notes=["在线材料只读，未安装或创建外部技能"],
+    )
+
+    async def fake_collect(topic, *, max_retry_rounds=2):
+        assert topic == "个人知识库软件对比"
+        return fake_packet
+
+    monkeypatch.setattr(research, "collect_topic_evidence", fake_collect)
+
+    # Validation guard: requires non-empty public_topic & direct Omni request
+    with pytest.raises(ValueError, match="public topic"):
+        StartRunRequest(
+            tenant_id="t", user_id="u", session_id="s", request_id="bad",
+            origin_planet="sun", user_utterance=True, request_text="调研",
+            metadata={"project_research": {"task_id": "task-1", "public_topic": "   "}},
+        )
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            item = store.create_work_item("t", "u", "kb-idea", "我想做一个个人知识库软件")
+            req = StartRunRequest(
+                tenant_id="t", user_id="u", session_id="omni", request_id="res-1",
+                origin_planet="sun", user_utterance=True, request_text="调研个人知识库",
+                metadata={"project_research": {"task_id": item.task_id, "public_topic": "个人知识库软件对比"}},
+            )
+            handle = await service.start_run(req)
+            async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id="omni", request_id="ev-1", run_id=handle.run_id,
+            )):
+                pass
+            snap = store.read_run_snapshot("t", handle.run_id, session_id="omni")
+            assert snap.head.run_status == "COMPLETED"
+            assert "本地 Markdown 双链存储" in snap.output.text
+            assert "1234567890ab" in snap.output.text
+            events = store.read_events("t", handle.run_id, session_id="omni", after_sequence=0, limit=50)
+            research_events = [e for e in events if e.event_type == "project.research"]
+            assert len(research_events) == 1
+            import json as _json
+            payload = _json.loads(research_events[0].payload_json)
+            assert payload["task_id"] == item.task_id
+            assert payload["facts"][0]["version"] == "1234567890ab"
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())

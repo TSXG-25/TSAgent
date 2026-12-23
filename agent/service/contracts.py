@@ -481,6 +481,15 @@ class StartRunRequest:
                     raise ValueError("Unknown or unauthorized project role")
                 if spec[role] != "deepseek-flash" and spec.get("allow_ogrouter") is not True:
                     raise ValueError("OGrouter requires explicit consent")
+        if "project_research" in self.metadata:
+            spec = self.metadata["project_research"]
+            if (self.origin_planet != "sun" or not self.user_utterance or self.task_id
+                    or self.view_ids or self.context_refs or not isinstance(spec, Mapping)):
+                raise ValueError("Research requires a direct Omni request")
+            _required_identifier(spec.get("task_id"), "task_id")
+            topic = spec.get("public_topic", "")
+            if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
+                raise ValueError("Research requires a public topic up to 200 characters")
         if "desktop" in self.metadata:
             target = self.metadata["desktop"]
             if (self.origin_planet != "mercury" or not self.user_utterance or self.view_ids

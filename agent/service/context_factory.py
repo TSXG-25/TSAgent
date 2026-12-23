@@ -142,6 +142,7 @@ class ServiceContextFactory:
             context.work_item_chat = WorkItemChat(
                 self._store, request.tenant_id, request.user_id, run_id, request.request_text,
                 plan_request=request.metadata.get("project_plan"),
+                research_request=request.metadata.get("project_research"),
             )
         context.agent_profile = dict(
             (getattr(request, "metadata", None) or {}).get("agent_profile") or {}

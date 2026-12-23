@@ -20,7 +20,25 @@ class WorkItemChat:
     run_id: str
     text: str
     plan_request: Mapping[str, Any] | None = None
+    research_request: Mapping[str, Any] | None = None
     dispatch: Callable[[Any], Awaitable[Any]] | None = None
+
+    async def research(self, ctx: Any, task_id: str, public_topic: str, *, max_retry_rounds: int = 2) -> str:
+        from datetime import datetime, timezone
+        from agent.interruption import await_interruptibly
+        from agent.project_research import collect_topic_evidence, render_research_report
+
+        item = self.store.get_work_item(self.tenant, self.user, task_id)
+        packet = await await_interruptibly(
+            collect_topic_evidence(public_topic, max_retry_rounds=max_retry_rounds),
+            view=ctx.cancellation_view,
+        )
+        self.store.append_event(
+            self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
+            event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
+            payload=dict(packet.model_dump(mode="json"), task_id=item.task_id),
+        )
+        return render_research_report(packet)
 
     async def plan(self, ctx: Any, task_id: str, public_topic: str = "", allow_flash: bool = False) -> str:
         from datetime import datetime, timezone

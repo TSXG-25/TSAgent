@@ -381,6 +381,14 @@ class PlannerStage:
             # Explicit, window-scoped runs bypass general intent and cloud routing.
             return state, "LOOP", None
         item_chat = run_context.work_item_chat if run_context is not None else None
+        if item_chat is not None and item_chat.research_request is not None:
+            spec = item_chat.research_request
+            return state, "FINISH", await item_chat.research(
+                run_context,
+                spec["task_id"],
+                spec["public_topic"],
+                max_retry_rounds=int(spec.get("max_retry_rounds", 2)),
+            )
         if item_chat is not None and item_chat.plan_request is not None:
             spec = item_chat.plan_request
             return state, "FINISH", await item_chat.plan(

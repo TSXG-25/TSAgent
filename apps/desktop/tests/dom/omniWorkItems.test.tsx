@@ -272,7 +272,7 @@ test("only the selected idea starts, and removing a requirement changes the hand
   expect(started[0]!.goal).toBe(goal);
 });
 
-test("G1 delivery card renders open button, checks, gaps, and spend without opening logs", async () => {
+test("G1 delivery card renders single card face, opens key outputs with folded gaps, and shows wave running state", async () => {
   const { service, ctx, mount } = await setup();
   const created = await service.createWorkItem({ originalText: "调研个人知识库架构" });
   const baseGet = service.getWorkItem.bind(service);
@@ -285,22 +285,41 @@ test("G1 delivery card renders open button, checks, gaps, and spend without open
       summary: "公开调研「个人知识库」：已核验 4 条原文事实、2 份技能",
       factsCount: 4,
       skillsCount: 2,
-      gaps: ["目标 G2 尚缺已核验证据：多端同步冲突"],
+      gaps: [
+        "目标 G2 尚缺已核验证据：多端同步冲突；建议下一轮查询：\"sync conflict\"",
+        "目标缺失：G2: 多端同步冲突",
+      ],
       costMicroCny: 2700,
       nextStep: "补查多端同步冲突",
-      reportText: "# 协同调研报告：个人知识库",
+      reportText: [
+        "# 协同调研报告：个人知识库",
+        "| G1 | 存储格式 | 已覆盖 | qwen |",
+        "| G2 | 多端同步冲突 | **缺失** | — |",
+        "### 右栏 · 霄的建议（推断与取舍）",
+        "1. **[霄的建议]** 采用本地 Markdown 与 SQLite 索引分离架构",
+      ].join("\n"),
     },
   });
   mount(workItemLink(created.taskId));
   const card = await screen.findByRole("region", { name: t("wi.deliveryCard") });
+  // Collapsed card face shows only concise summary, gap count & cost
   expect(card.textContent).toContain("已核验 4 条原文事实");
-  expect(card.textContent).toContain("多端同步冲突");
   expect(card.textContent).toContain("¥0.0027");
+  expect(screen.queryByRole("button", { name: t("wi.deliveryOpen") })).toBeNull();
+  // Click card to expand key outputs only
+  fireEvent.click(within(card).getByRole("button", { expanded: false }));
+  expect(card.textContent).toContain("采用本地 Markdown 与 SQLite 索引分离架构");
+  // Deduplicated gaps are folded inside <details> by default
+  const gapsFold = card.querySelector<HTMLDetailsElement>(".wi-gaps-fold")!;
+  expect(gapsFold.open).toBe(false);
+  expect(gapsFold.querySelectorAll("li")).toHaveLength(1);
+  expect(gapsFold.textContent).toContain("多端同步冲突");
+  expect(gapsFold.textContent).not.toContain("建议下一轮查询");
   fireEvent.click(screen.getByRole("button", { name: t("wi.deliveryOpen") }));
   expect(ctx.openRun).toHaveBeenCalledWith("run-research-1", "sess-sun-1");
 });
 
-test("Omni work item starts collaborative public research with goals and Flash consent", async () => {
+test("Omni work item shows pulsing running badge while active and starts collaborative research", async () => {
   const { service, ctx, mount } = await setup();
   const startRun = vi.fn().mockResolvedValue(undefined);
   (ctx.controller as unknown as Record<string, unknown>).startRun = startRun;
@@ -324,4 +343,6 @@ test("Omni work item starts collaborative public research with goals and Flash c
       },
     },
   }));
+  // Wave-gradient running indicator appears immediately when launched
+  expect(screen.getByRole("status").textContent).toContain(t("wi.running"));
 });

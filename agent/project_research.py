@@ -864,8 +864,9 @@ async def collect_topic_evidence(
             plan_instruction = (
                 "你是霄的公开课题研究员。只依据公开课题拆解检索查询，不要臆造结果。"
                 "首轮尽量分别覆盖 mechanism（机制/架构）、project（开源项目实现）、skill（已有 SKILL.md 技能）三类查询，共 1 到 4 条。"
-                "若 previous_attempts 中出现 hits=0 的空结果，必须调整策略：缩短关键词、切换中英文或换检索角度，并在 strategy 字段写明调整原因。"
-                + ("若 focus_gaps 非空，只针对缺口设计新的不重复查询，不要重复 previous_queries。" if gap_hints else "")
+                "GitHub 仓库检索会对全部词取逻辑与，每条 terms 必须精炼控制在 2 到 4 个核心关键词，切忌堆砌长词串。"
+                "若 previous_attempts 中出现 hits=0 的空结果，必须调整策略：大幅缩短关键词至 2 到 3 个核心词、切换中英文或换检索角度，并在 strategy 字段写明调整原因。"
+                + ("若 focus_gaps 非空，只针对缺口设计新的简洁短查询，不要重复 previous_queries。" if gap_hints else "")
             )
             plan_payload: dict[str, Any] = {
                 "public_topic": clean_topic,
@@ -1589,7 +1590,7 @@ async def collaborative_research(
         else:
             packet = await collect_topic_evidence(
                 clean_topic,
-                max_retry_rounds=2 if round_index == 1 else 1,
+                max_retry_rounds=2,
                 max_repos=max_repos,
                 max_web_docs=max_web_docs,
                 exclude_urls=set(read_urls),

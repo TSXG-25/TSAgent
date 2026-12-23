@@ -967,3 +967,91 @@ def test_h3_collaborative_research_resumes_from_step3_checkpoint(monkeypatch, tm
     assert draft.completed_steps == ["r1:research", "r1:review", "r2:research", "r2:review"]
     assert draft.status == "completed"
     assert draft.cost_micro_cny == 2100
+
+
+def test_round2_empty_hits_triggers_short_query_retry(monkeypatch):
+    """Round 2 keeps max_retry_rounds=2 so overly long gap queries retry with concise terms."""
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            q = request.url.params.get("q", "")
+            # Long 8-word gap query returns 0 hits; concise 2-word retry hits repo-beta
+            if len(q.split()) >= 6:
+                return httpx.Response(200, json={"items": []})
+            if "verifier" in q:
+                return httpx.Response(200, json={"items": [{
+                    "full_name": "org/repo-beta",
+                    "default_branch": "main",
+                    "license": {"spdx_id": "MIT"},
+                    "description": "Independent verifier",
+                    "pushed_at": "2026-12-10T00:00:00Z",
+                    "html_url": "https://github.com/org/repo-beta",
+                }]})
+            return httpx.Response(200, json={"items": [{
+                "full_name": "org/repo-alpha",
+                "default_branch": "main",
+                "license": {"spdx_id": "MIT"},
+                "description": "Alpha coordinator",
+                "pushed_at": "2026-12-01T00:00:00Z",
+                "html_url": "https://github.com/org/repo-alpha",
+            }]})
+        if request.url.host == "api.github.com" and request.url.path == "/repos/org/repo-alpha/git/trees/main":
+            return httpx.Response(200, json={"sha": "1111aaaa", "tree": [{"path": "README.md", "type": "blob"}]})
+        if request.url.host == "api.github.com" and request.url.path == "/repos/org/repo-beta/git/trees/main":
+            return httpx.Response(200, json={"sha": "2222bbbb", "tree": [{"path": "README.md", "type": "blob"}]})
+        if request.url.host == "raw.githubusercontent.com":
+            body = (
+                "Alpha coordinates subagents cleanly.\n"
+                if "repo-alpha" in request.url.path
+                else "Beta runs independent verifier checks on candidate commits.\n"
+            )
+            return httpx.Response(200, text=body)
+        pytest.fail(f"Unexpected request: {request.url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw))
+
+    r2_plans: list[int] = []
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage.startswith("research_plan_"):
+            if not data.get("focus_gaps"):
+                return schema.model_validate({
+                    "queries": [{"kind": "project", "terms": "alpha coordinator", "strategy": "首轮"}]
+                }), {"stage": stage}
+            r2_plans.append(data["round"])
+            if data["round"] == 1:
+                return schema.model_validate({
+                    "queries": [{"kind": "mechanism", "terms": "independent reviewer agent acceptance criteria rework loop pipeline", "strategy": "过长首查"}]
+                }), {"stage": stage}
+            # Round 2 retry after hits=0 shortens to 2 words
+            assert any(a["hits"] == 0 for a in data["previous_attempts"])
+            return schema.model_validate({
+                "queries": [{"kind": "project", "terms": "agent verifier", "strategy": "缩短为2个核心词"}]
+            }), {"stage": stage}
+        if stage == "extract_facts":
+            facts_out = []
+            for sid, mat in data["materials"].items():
+                first_line = int(next(iter(mat["lines"])))
+                facts_out.append({"source_id": int(sid), "line": first_line, "fact": f"已读 {mat['url'].rsplit('/', 1)[-1]}", "relevance": "相关"})
+            return schema.model_validate({"facts": facts_out, "gaps": []}), {"stage": stage}
+        if stage.startswith("research_review_"):
+            fids = [int(k) for k in data["facts"]]
+            return schema.model_validate({
+                "accepted_ids": fids,
+                "covered_goals": ["G1"] if data["round"] == 1 else ["G1", "G2"],
+                "gaps": ["缺少独立验收实现"] if data["round"] == 1 else [],
+            }), {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+
+    draft = asyncio.run(research.collaborative_research(
+        "个人 Agent 协调与验收", goal_items=["派工", "独立验收"], allow_flash=False, max_rounds=2,
+    ))
+    assert r2_plans == [1, 2]
+    assert len(draft.accepted_facts) == 2
+    assert draft.status == "completed"

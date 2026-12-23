@@ -5,7 +5,7 @@ import { t } from "../../app/i18n";
 import type { RunCtx } from "../../app/runCtx";
 import { Icon, StatusBadge } from "../../app/ui";
 import { pickFolder } from "../../service/tauriBridge";
-import type { WorkItemSummary, WorkspaceSummary } from "../../types/service";
+import type { WorkItemDelivery, WorkItemSummary, WorkspaceSummary } from "../../types/service";
 import WorkItemResult from "./WorkItemResult";
 import { useInboxQuery } from "./useInboxQuery";
 
@@ -153,6 +153,96 @@ function NextStep({ item, busy, perform, ctx }: { item: WorkItemSummary; busy: b
   </div>;
 }
 
+function dedupeGaps(rawGaps: string[]): string[] {
+  const seenGoals = new Set<string>();
+  const seenText = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawGaps) {
+    const trimmed = raw.replace(/；建议下一轮查询：[\s\S]*$/, "").trim();
+    if (!trimmed) continue;
+    const goalMatch = trimmed.match(/目标\s*(G\d+)/);
+    if (goalMatch) seenGoals.add(goalMatch[1]!);
+    const dupGoal = trimmed.match(/^目标缺失[：:]\s*(G\d+)/);
+    if (dupGoal && seenGoals.has(dupGoal[1]!)) continue;
+    if (seenText.has(trimmed)) continue;
+    seenText.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function extractKeyOutput(delivery: WorkItemDelivery) {
+  const text = delivery.reportText || "";
+  const goals: { id: string; goal: string; covered: boolean }[] = [];
+  const recommendations: string[] = [];
+  const facts: string[] = [];
+  for (const line of text.split("\n")) {
+    const tLine = line.trim();
+    const gMatch = tLine.match(/^\|\s*(G\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|/);
+    if (gMatch) {
+      goals.push({ id: gMatch[1]!, goal: gMatch[2]!.trim(), covered: !gMatch[3]!.includes("缺失") });
+      continue;
+    }
+    const rMatch = tLine.match(/^\d+\.\s+\*\*\[霄的建议\]\*\*\s*(.+)$/);
+    if (rMatch && recommendations.length < 5) {
+      recommendations.push(rMatch[1]!.replace(/\*\*/g, "").trim());
+      continue;
+    }
+    const fMatch = tLine.match(/^-\s+\*\*\[E\d+\s*·\s*[^\]]+\]\*\*\s*(.+)$/);
+    if (fMatch && facts.length < 4) {
+      facts.push(fMatch[1]!.replace(/\*\*/g, "").trim());
+    }
+  }
+  return {
+    goals,
+    keyPoints: recommendations.length > 0 ? recommendations : facts,
+    gaps: dedupeGaps(delivery.gaps),
+  };
+}
+
+function DeliveryCard({ delivery, ctx }: { delivery: WorkItemDelivery; ctx: RunCtx }) {
+  const [open, setOpen] = useState(false);
+  const { goals, keyPoints, gaps } = extractKeyOutput(delivery);
+  const completed = delivery.status === "completed";
+  const cost = `¥${(delivery.costMicroCny / 1e6).toFixed(4)}`;
+
+  return <section className="wi-delivery-card" aria-label={t("wi.deliveryCard")}>
+    <button type="button" className="wi-delivery-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <div className="wi-delivery-top">
+        <span className="wi-delivery-badge" data-status={delivery.status}>
+          {t(completed ? "wi.deliveryDone" : "wi.deliveryPartial")}
+        </span>
+        <span className="wi-delivery-meta">
+          {gaps.length > 0 && <span>{t("wi.deliveryGapsCount", { n: gaps.length })}</span>}
+          <span>{cost}</span>
+          <span>{t(open ? "wi.deliveryCollapse" : "wi.deliveryDetail")} {open ? "▴" : "›"}</span>
+        </span>
+      </div>
+      <div className="wi-delivery-summary">{delivery.summary}</div>
+    </button>
+    {open && <div className="wi-delivery-body">
+      {goals.length > 0 && <div className="wi-goal-pills">
+        {goals.map((g) => <span key={g.id} className="wi-goal-pill" data-covered={g.covered}>
+          {g.id} · {g.goal}
+        </span>)}
+      </div>}
+      {keyPoints.length > 0 && <ul className="wi-key-list" aria-label={t("wi.deliveryKeyPoints")}>
+        {keyPoints.map((pt, i) => <li key={i}>{pt}</li>)}
+      </ul>}
+      {gaps.length > 0 ? <details className="wi-gaps-fold">
+        <summary>{t("wi.deliveryGapsCount", { n: gaps.length })}</summary>
+        <ul>{gaps.map((g, i) => <li key={i}>{g}</li>)}</ul>
+      </details> : <small>{t("wi.deliveryNoGaps")}</small>}
+      <div className="wi-delivery-foot">
+        <span>{t("wi.deliveryCost")} {cost}</span>
+        <button type="button" className="btn compact" onClick={() => ctx.openRun(delivery.runId, delivery.sessionId)}>
+          {t("wi.deliveryOpen")}
+        </button>
+      </div>
+    </div>}
+  </section>;
+}
+
 export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: Props & {
   taskId: string; linkedRun: string | null; workspaces: WorkspaceSummary[];
 }) {
@@ -166,6 +256,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const [researchTopic, setResearchTopic] = useState("");
   const [researchGoals, setResearchGoals] = useState("");
   const [researchFlash, setResearchFlash] = useState(false);
+  const [researchLaunchedRunId, setResearchLaunchedRunId] = useState<string | null>(null);
   const [planner, setPlanner] = useState("deepseek-flash");
   const [coordinator, setCoordinator] = useState("deepseek-flash");
   const [vision, setVision] = useState("");
@@ -200,6 +291,23 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const progress = attempt?.progress;
   const trial = attempt && data?.runs.find(r => r.progress?.trial === attempt.runId);
   const recovered = attempt && data?.runs.find(r => r.progress?.parent === attempt.runId);
+  const sessionActive = ctx.runs.some((r) => r.sessionId === ctx.sessionId && ["active", "pending"].includes(r.status));
+  const workItemActive = Boolean(planning) || Boolean(data?.runs.some((r) => ["active", "pending"].includes(r.status)));
+  const isRunning = sessionActive || workItemActive || (
+    researchLaunchedRunId !== null && (data?.delivery?.runId ?? "") === researchLaunchedRunId
+  );
+  const sawActiveRef = useRef(false);
+  useEffect(() => {
+    if (sessionActive) {
+      sawActiveRef.current = true;
+    } else if (researchLaunchedRunId !== null && (sawActiveRef.current || (data?.delivery?.runId ?? "") !== researchLaunchedRunId)) {
+      sawActiveRef.current = false;
+      setResearchLaunchedRunId(null);
+    }
+  }, [researchLaunchedRunId, sessionActive, data?.delivery?.runId]);
+  const showAdvanced = Boolean(
+    editing || dispatch || plan || item?.scopeRequested || item?.verificationCommand || (data?.runs.length ?? 0) > 0,
+  );
   function launch(feedbackRunId?: string, resumeRunId?: string, trialRunId?: string) {
     const request = { requestId: crypto.randomUUID(), feedbackRunId, resumeRunId, trialRunId,
       ...(trialRunId && vision && { visionModel: vision }) };
@@ -216,161 +324,168 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
     {actionError && <p role="alert">{actionError}</p>}
     {!item && !error && <p role="status">{t("settings.loading")}</p>}
     {item && data && <>
-      <h2>{item.goal.split("\n")[0] || t("wi.original")}</h2>
-      <blockquote aria-label={t("wi.original")}>{item.originalText}</blockquote>
-      <NextStep item={item} busy={busy} perform={perform} ctx={ctx} />
-      <fieldset className="wi-fields" disabled={busy || planning || editing}>
-        <legend>{t("wi.plan")}</legend>
-        <small>{t("wi.planHint")} {t("wi.publicOnly")}</small>
-        <label>{t("wi.planTopic")}<input maxLength={120} value={topic}
-          onChange={(e) => { setTopic(e.target.value); setFlash(false); }} /></label>
-        <label>{t("wi.planner")}<select value={planner}
-          onChange={e => { setPlanner(e.target.value); setFlash(false); }}>{choices}</select></label>
-        <label>{t("wi.coordinator")}<select value={coordinator}
-          onChange={e => { setCoordinator(e.target.value); setFlash(false); }}>{choices}</select></label>
-        <label style={{ display: "flex", alignItems: "center" }}>
-          <input type="checkbox" style={{ width: "auto" }} checked={flash} disabled={!topic.trim()}
-            onChange={(e) => setFlash(e.target.checked)} />{t("wi.planFlash")} {gateway && t("wi.gateway")}
-        </label>
-        <button type="button" className="btn compact" onClick={() => void perform(() => ctx.controller.startRun({
-          sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.plan"),
-          metadata: { project_plan: { task_id: taskId, public_topic: topic.trim(), flash_design_review: flash,
-            ...(flash && { planner, coordinator, allow_ogrouter: gateway }) } },
-        }))}>{t("wi.planStart")}</button>
-      </fieldset>
-      {plan && <div className="wi-next">
-        <StatusBadge status={plan.status} />
-        <button className="btn compact" onClick={() => ctx.openRun(plan.runId, plan.sessionId)}>{t("wi.planRun")}</button>
-        {plan.text && <details open><summary>{t("wi.planResult")}</summary>
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{plan.text}</pre>
-        </details>}
+      <header className="wi-minimal-head">
+        <h2>{item.goal.split("\n")[0] || item.originalText}</h2>
+        <blockquote aria-label={t("wi.original")}>{item.originalText}</blockquote>
+      </header>
+
+      <div className="wi-composer">
+        <div className="wi-composer-row">
+          <input aria-label={t("wi.researchTopic")} maxLength={160} placeholder={t("wi.researchTopic")}
+            disabled={busy || editing} value={researchTopic} onChange={(e) => setResearchTopic(e.target.value)} />
+          <label className="wi-flash-chip">
+            <input type="checkbox" checked={researchFlash} disabled={busy || editing || !researchTopic.trim()}
+              onChange={(e) => setResearchFlash(e.target.checked)} />
+            {t("wi.researchFlash")}
+          </label>
+          <button type="button" className="btn primary" disabled={busy || editing || !researchTopic.trim()} onClick={() => {
+            setResearchLaunchedRunId(data.delivery?.runId ?? "");
+            void perform(() => ctx.controller.startRun({
+              sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.research"),
+              metadata: { project_research: {
+                task_id: taskId,
+                public_topic: researchTopic.trim(),
+                collaborative: true,
+                allow_flash: researchFlash,
+                goal_items: researchGoals.split("\n").map((s) => s.trim()).filter(Boolean),
+              } },
+            }));
+          }}>{t("wi.researchStart")}</button>
+        </div>
+        <details className="wi-fold-inline">
+          <summary>{t("wi.researchGoalsOpt")}</summary>
+          <textarea aria-label={t("wi.researchGoals")} rows={2} placeholder={t("wi.researchGoals")}
+            disabled={busy || editing} value={researchGoals} onChange={(e) => setResearchGoals(e.target.value)} />
+        </details>
+      </div>
+
+      {isRunning && <div className="wi-running-wave" role="status" aria-live="polite">
+        <span className="wi-running-dot" aria-hidden="true" />
+        <span>{t("wi.running")}</span>
       </div>}
-      <fieldset className="wi-fields" disabled={busy || editing}>
-        <legend>{t("wi.research")}</legend>
-        <small>{t("wi.publicOnly")}</small>
-        <label>{t("wi.researchTopic")}<input maxLength={160} value={researchTopic}
-          onChange={(e) => setResearchTopic(e.target.value)} /></label>
-        <label>{t("wi.researchGoals")}<textarea rows={3} value={researchGoals}
-          onChange={(e) => setResearchGoals(e.target.value)} /></label>
-        <label style={{ display: "flex", alignItems: "center" }}>
-          <input type="checkbox" style={{ width: "auto" }} checked={researchFlash} disabled={!researchTopic.trim()}
-            onChange={(e) => setResearchFlash(e.target.checked)} />{t("wi.researchFlash")}
-        </label>
-        <button type="button" className="btn primary" disabled={!researchTopic.trim()} onClick={() => void perform(() => ctx.controller.startRun({
-          sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.research"),
-          metadata: { project_research: {
-            task_id: taskId,
-            public_topic: researchTopic.trim(),
-            collaborative: true,
-            allow_flash: researchFlash,
-            goal_items: researchGoals.split("\n").map((s) => s.trim()).filter(Boolean),
-          } },
-        }))}>{t("wi.researchStart")}</button>
-      </fieldset>
-      {data.delivery && <section className="wi-fields" aria-label={t("wi.deliveryCard")}>
-        <div className="wi-actions">
-          <strong>{t("wi.deliveryCard")}</strong>
-          <span>{data.delivery.status}</span>
-          <button type="button" className="btn compact" onClick={() => ctx.openRun(data.delivery!.runId, data.delivery!.sessionId)}>
-            {t("wi.deliveryOpen")}
-          </button>
+
+      {!isRunning && data.delivery && <DeliveryCard delivery={data.delivery} ctx={ctx} />}
+
+      <details className="wi-advanced-fold" open={showAdvanced || undefined}>
+        <summary>{t("wi.moreControls")}</summary>
+        <div className="wi-advanced-inner">
+          <NextStep item={item} busy={busy} perform={perform} ctx={ctx} />
+          <fieldset className="wi-fields" disabled={busy || planning || editing}>
+            <legend>{t("wi.plan")}</legend>
+            <small>{t("wi.planHint")} {t("wi.publicOnly")}</small>
+            <label>{t("wi.planTopic")}<input maxLength={120} value={topic}
+              onChange={(e) => { setTopic(e.target.value); setFlash(false); }} /></label>
+            <label>{t("wi.planner")}<select value={planner}
+              onChange={e => { setPlanner(e.target.value); setFlash(false); }}>{choices}</select></label>
+            <label>{t("wi.coordinator")}<select value={coordinator}
+              onChange={e => { setCoordinator(e.target.value); setFlash(false); }}>{choices}</select></label>
+            <label style={{ display: "flex", alignItems: "center" }}>
+              <input type="checkbox" style={{ width: "auto" }} checked={flash} disabled={!topic.trim()}
+                onChange={(e) => setFlash(e.target.checked)} />{t("wi.planFlash")} {gateway && t("wi.gateway")}
+            </label>
+            <button type="button" className="btn compact" onClick={() => void perform(() => ctx.controller.startRun({
+              sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.plan"),
+              metadata: { project_plan: { task_id: taskId, public_topic: topic.trim(), flash_design_review: flash,
+                ...(flash && { planner, coordinator, allow_ogrouter: gateway }) } },
+            }))}>{t("wi.planStart")}</button>
+          </fieldset>
+          {plan && <div className="wi-next">
+            <StatusBadge status={plan.status} />
+            <button className="btn compact" onClick={() => ctx.openRun(plan.runId, plan.sessionId)}>{t("wi.planRun")}</button>
+            {plan.text && <details open><summary>{t("wi.planResult")}</summary>
+              <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{plan.text}</pre>
+            </details>}
+          </div>}
+          {editing ? <ScopeForm planText={plan?.text} ctx={ctx} item={item} workspaces={workspaces} busy={busy} perform={perform} close={() => setEditing(false)} /> : <>
+            {item.goal && <section className="wi-fields" aria-label={t("wi.goalCard")}>
+              <strong>{t(item.verificationCommand ? "wi.handoff" : "wi.goalCard")}</strong>
+              <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.goal}</div>
+              {item.verificationCommand && <small>{t("wi.stop")}</small>}
+            </section>}
+            {item.repositoryRoot && <dl className="wi-facts">
+              <dt>{t("wi.repo")}</dt><dd>{item.repositoryRoot}</dd>
+              <dt>{t("wi.baseline")}</dt><dd><code>{item.baselineCommit}</code></dd>
+              <dt>{t("wi.paths")}</dt><dd>{item.allowedPaths.join("\n")}</dd>
+              <dt>{t("wi.command")}</dt><dd><code>{item.verificationCommand || t("wi.await-scope")}</code></dd>
+            </dl>}
+            <div className="wi-actions">
+              <button className="btn secondary" disabled={busy} onClick={async () => {
+                if (item.scopeRequested || await perform(() => service.requestWorkItemScope({ taskId }))) setEditing(true);
+              }} type="button">{t(!item.scopeRequested ? "wi.begin" : item.verificationCommand ? "wi.edit-scope" : "wi.confirm")}</button>
+              {item.aeliaManaged && <small>{t("wi.managed")}</small>}
+              {item.verificationCommand && !dispatch && <button className="btn primary" type="button" disabled={busy || managedBusy}
+                onClick={() => launch()}>{t(item.aeliaManaged ? "wi.delegate" : data.runs.length ? "wi.continue" : "wi.dispatch")}</button>}
+            </div>
+          </>}
+          {dispatch && !editing && item.verificationCommand && <section className="wi-version">
+            <div><strong>GPT-6 Luna · Max</strong><p>{t("wi.quota")}</p>
+              {dispatch.feedbackRunId && <p>{t("wi.rework")} · {dispatch.feedbackRunId}</p>}
+              <button className="btn secondary" type="button" disabled={busy} onClick={() => setDispatch(null)}>{t("common.cancel")}</button>
+              <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
+                const run = await service.startWorkItem({ taskId, ...dispatch, approvedModel: "gpt-6-luna/max" });
+                setDispatch(null);
+                if (mounted.current) navigate(workItemLink(taskId, run.runId), { replace: true });
+              })}>{t("wi.authorize")}</button>
+            </div>
+          </section>}
+          {item.baselineCommit && <div className="wi-version">
+            <Icon name="layers" /><div><small>{t(adopted ? "wi.adopted-base" : "wi.initial-base")}</small>
+            {adopted ? <Link to={workItemLink(taskId, adopted.runId)}><code>{adopted.candidateCommit}</code></Link>
+              : <code>{item.baselineCommit}</code>}</div>
+          </div>}
+          {data.runs.length > 0 && <>
+            <h3>{t("wi.attempts")} <small>{data.runs.length}</small></h3>
+            <div className="wi-history">{data.runs.map((r) => <Link key={r.runId} to={workItemLink(taskId, r.runId)}
+              aria-current={attempt?.runId === r.runId ? "true" : undefined}>
+              <code>{r.runId}</code> <StatusBadge status={r.status} /> {adopted?.runId === r.runId && <span>{t("wi.adopted")}</span>}
+            </Link>)}</div>
+          </>}
+          {attempt && <section className="wi-attempt" aria-label={t("wi.result")}>
+            {["active", "pending"].includes(attempt.status) && <button type="button" className="btn compact"
+              disabled={busy} onClick={() => void perform(() => service.cancelRun({
+                sessionId: attempt.sessionId, runId: attempt.runId, requestedBy: service.identity.userId,
+              }))}>{t("wstasks.cancel")}</button>}
+            {progress && <div className="wi-next">
+              <strong>{t("wi.checkpoint")} · {progress.stage} · Luna × {progress.calls}</strong>
+              {progress.parent && <Link to={workItemLink(taskId, progress.parent)}>{t("wi.from")} {progress.parent}</Link>}
+              {progress.plan && <details><summary>{t("wi.plan")}</summary><pre>{progress.plan}</pre></details>}
+              {progress.commit && <code>{progress.commit}</code>}
+              {progress.files.length > 0 && <pre>{progress.files.join("\n")}</pre>}
+              {progress.report && <details><summary>{t("wi.trialReport")}</summary><pre>{progress.report}</pre></details>}
+              {progress.detail && <p>{progress.error} · {progress.detail}</p>}
+              {progress.error === "CODEX_QUOTA" && <p>{t("wi.retryAt")} {progress.retryAt || "—"}</p>}
+              {recovered ? <Link to={workItemLink(taskId, recovered.runId)}>{t("wi.resumed")}</Link> :
+                !receipt && !dispatch && item.verificationCommand && ["failed","cancelled","timed_out"].includes(attempt.status)
+                && ["draft","interrupted","planned","candidate","trial","trial_paused"].includes(progress.stage) &&
+                <button type="button" className="btn primary" disabled={busy || managedBusy}
+                  onClick={() => launch(undefined, attempt.runId)}>
+                  {t(progress.trial ? "wi.trialContinue" : progress.stage === "candidate" ? "wi.recheck" : "wi.recover")}
+                </button>}
+            </div>}
+            {receipt?.exitCode === 0 && item.allowedPaths.includes("index.html") && (trial ?
+              <Link to={workItemLink(taskId, trial.runId)}>{t("wi.trialReport")}</Link> :
+              <><label>{t("wi.mentor")}<select disabled={busy || managedBusy} value={vision} onChange={e => setVision(e.target.value)}>
+                <option value="">{t("wi.localOnly")}</option>{choices}
+              </select></label>
+              {vision && <small>{t("wi.shareWindow")} {vision !== "deepseek-flash" && t("wi.gateway")}</small>}
+              <button type="button" className="btn secondary" disabled={busy || managedBusy}
+                onClick={() => launch(undefined, undefined, attempt.runId)}>{t(item.aeliaManaged ? "wi.managedTrial" : "wi.trial")}</button></>)}
+            {receipt && <><h4>{t(receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</h4>
+              <dl className="wi-facts">
+                <dt>{t("wi.base")}</dt><dd><code>{receipt.baseCommit}</code></dd>
+                <dt>{t("wi.candidate")}</dt><dd><code>{receipt.candidateCommit}</code></dd>
+                <dt>{t("wi.command")}</dt><dd><code>{receipt.command}</code></dd>
+                <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
+              </dl>
+              {receipt.exitCode !== 0 && !dispatch && !editing && item.verificationCommand && <button className="btn secondary" disabled={busy || managedBusy} type="button"
+                onClick={() => launch(receipt.runId)}>{t("wi.rework")}</button>}
+              {receipt.exitCode === 0 && adopted?.runId !== receipt.runId && <button className="btn secondary" disabled={busy} type="button"
+                onClick={() => void perform(() => service.adoptWorkItemVersion({ taskId, verificationRunId: receipt.runId }))}>{t("wi.adopt")}</button>}
+            </>}
+            <WorkItemResult key={attempt.runId} ctx={ctx} attempt={attempt} />
+          </section>}
         </div>
-        <dl className="wi-facts">
-          <dt>{t("wi.deliveryChecks")}</dt><dd>{data.delivery.summary}</dd>
-          <dt>{t("wi.deliveryGaps")}</dt><dd>{data.delivery.gaps.length ? data.delivery.gaps.join("；") : t("wi.deliveryNoGaps")}</dd>
-          <dt>{t("wi.deliveryCost")}</dt><dd>{`¥${(data.delivery.costMicroCny / 1e6).toFixed(4)}`}</dd>
-        </dl>
-        {data.delivery.reportText && <details><summary>{t("wi.deliveryReport")}</summary>
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit" }}>{data.delivery.reportText}</pre>
-        </details>}
-      </section>}
-      {editing ? <ScopeForm planText={plan?.text} ctx={ctx} item={item} workspaces={workspaces} busy={busy} perform={perform} close={() => setEditing(false)} /> : <>
-        {item.goal && <section className="wi-fields" aria-label={t("wi.goalCard")}>
-          <strong>{t(item.verificationCommand ? "wi.handoff" : "wi.goalCard")}</strong>
-          <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.goal}</div>
-          {item.verificationCommand && <small>{t("wi.stop")}</small>}
-        </section>}
-        {item.repositoryRoot && <dl className="wi-facts">
-          <dt>{t("wi.repo")}</dt><dd>{item.repositoryRoot}</dd>
-          <dt>{t("wi.baseline")}</dt><dd><code>{item.baselineCommit}</code></dd>
-          <dt>{t("wi.paths")}</dt><dd>{item.allowedPaths.join("\n")}</dd>
-          <dt>{t("wi.command")}</dt><dd><code>{item.verificationCommand || t("wi.await-scope")}</code></dd>
-        </dl>}
-        <div className="wi-actions">
-          <button className="btn secondary" disabled={busy} onClick={async () => {
-            if (item.scopeRequested || await perform(() => service.requestWorkItemScope({ taskId }))) setEditing(true);
-          }} type="button">{t(!item.scopeRequested ? "wi.begin" : item.verificationCommand ? "wi.edit-scope" : "wi.confirm")}</button>
-          {item.aeliaManaged && <small>{t("wi.managed")}</small>}
-          {item.verificationCommand && !dispatch && <button className="btn primary" type="button" disabled={busy || managedBusy}
-            onClick={() => launch()}>{t(item.aeliaManaged ? "wi.delegate" : data.runs.length ? "wi.continue" : "wi.dispatch")}</button>}
-        </div>
-      </>}
-      {dispatch && !editing && item.verificationCommand && <section className="wi-version">
-        <div><strong>GPT-6 Luna · Max</strong><p>{t("wi.quota")}</p>
-          {dispatch.feedbackRunId && <p>{t("wi.rework")} · {dispatch.feedbackRunId}</p>}
-          <button className="btn secondary" type="button" disabled={busy} onClick={() => setDispatch(null)}>{t("common.cancel")}</button>
-          <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
-            const run = await service.startWorkItem({ taskId, ...dispatch, approvedModel: "gpt-6-luna/max" });
-            setDispatch(null);
-            if (mounted.current) navigate(workItemLink(taskId, run.runId), { replace: true });
-          })}>{t("wi.authorize")}</button>
-        </div>
-      </section>}
-      {item.baselineCommit && <div className="wi-version">
-        <Icon name="layers" /><div><small>{t(adopted ? "wi.adopted-base" : "wi.initial-base")}</small>
-        {adopted ? <Link to={workItemLink(taskId, adopted.runId)}><code>{adopted.candidateCommit}</code></Link>
-          : <code>{item.baselineCommit}</code>}</div>
-      </div>}
-      <h3>{t("wi.attempts")} <small>{data.runs.length}</small></h3>
-      {!data.runs.length && <p className="omni-empty">{t("wi.no-attempt")}</p>}
-      <div className="wi-history">{data.runs.map((r) => <Link key={r.runId} to={workItemLink(taskId, r.runId)}
-        aria-current={attempt?.runId === r.runId ? "true" : undefined}>
-        <code>{r.runId}</code> <StatusBadge status={r.status} /> {adopted?.runId === r.runId && <span>{t("wi.adopted")}</span>}
-      </Link>)}</div>
-      {attempt && <section className="wi-attempt" aria-label={t("wi.result")}>
-        {["active", "pending"].includes(attempt.status) && <button type="button" className="btn compact"
-          disabled={busy} onClick={() => void perform(() => service.cancelRun({
-            sessionId: attempt.sessionId, runId: attempt.runId, requestedBy: service.identity.userId,
-          }))}>{t("wstasks.cancel")}</button>}
-        {progress && <div className="wi-next">
-          <strong>{t("wi.checkpoint")} · {progress.stage} · Luna × {progress.calls}</strong>
-          {progress.parent && <Link to={workItemLink(taskId, progress.parent)}>{t("wi.from")} {progress.parent}</Link>}
-          {progress.plan && <details><summary>{t("wi.plan")}</summary><pre>{progress.plan}</pre></details>}
-          {progress.commit && <code>{progress.commit}</code>}
-          {progress.files.length > 0 && <pre>{progress.files.join("\n")}</pre>}
-          {progress.report && <details><summary>{t("wi.trialReport")}</summary><pre>{progress.report}</pre></details>}
-          {progress.detail && <p>{progress.error} · {progress.detail}</p>}
-          {progress.error === "CODEX_QUOTA" && <p>{t("wi.retryAt")} {progress.retryAt || "—"}</p>}
-          {recovered ? <Link to={workItemLink(taskId, recovered.runId)}>{t("wi.resumed")}</Link> :
-            !receipt && !dispatch && item.verificationCommand && ["failed","cancelled","timed_out"].includes(attempt.status)
-            && ["draft","interrupted","planned","candidate","trial","trial_paused"].includes(progress.stage) &&
-            <button type="button" className="btn primary" disabled={busy || managedBusy}
-              onClick={() => launch(undefined, attempt.runId)}>
-              {t(progress.trial ? "wi.trialContinue" : progress.stage === "candidate" ? "wi.recheck" : "wi.recover")}
-            </button>}
-        </div>}
-        {receipt?.exitCode === 0 && item.allowedPaths.includes("index.html") && (trial ?
-          <Link to={workItemLink(taskId, trial.runId)}>{t("wi.trialReport")}</Link> :
-          <><label>{t("wi.mentor")}<select disabled={busy || managedBusy} value={vision} onChange={e => setVision(e.target.value)}>
-            <option value="">{t("wi.localOnly")}</option>{choices}
-          </select></label>
-          {vision && <small>{t("wi.shareWindow")} {vision !== "deepseek-flash" && t("wi.gateway")}</small>}
-          <button type="button" className="btn secondary" disabled={busy || managedBusy}
-            onClick={() => launch(undefined, undefined, attempt.runId)}>{t(item.aeliaManaged ? "wi.managedTrial" : "wi.trial")}</button></>)}
-        {receipt && <><h4>{t(receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</h4>
-          <dl className="wi-facts">
-            <dt>{t("wi.base")}</dt><dd><code>{receipt.baseCommit}</code></dd>
-            <dt>{t("wi.candidate")}</dt><dd><code>{receipt.candidateCommit}</code></dd>
-            <dt>{t("wi.command")}</dt><dd><code>{receipt.command}</code></dd>
-            <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
-          </dl>
-          {receipt.exitCode !== 0 && !dispatch && !editing && item.verificationCommand && <button className="btn secondary" disabled={busy || managedBusy} type="button"
-            onClick={() => launch(receipt.runId)}>{t("wi.rework")}</button>}
-          {receipt.exitCode === 0 && adopted?.runId !== receipt.runId && <button className="btn secondary" disabled={busy} type="button"
-            onClick={() => void perform(() => service.adoptWorkItemVersion({ taskId, verificationRunId: receipt.runId }))}>{t("wi.adopt")}</button>}
-        </>}
-        <WorkItemResult key={attempt.runId} ctx={ctx} attempt={attempt} />
-      </section>}
+      </details>
     </>}
   </section>;
 }

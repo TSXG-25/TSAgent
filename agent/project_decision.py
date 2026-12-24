@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Action = Literal["prototype", "investigate", "clarify", "rework", "deliver", "pause"]
@@ -315,3 +315,150 @@ def assign_single_writers(assignments: list[FileAssignment]) -> FileOwnershipPla
                     "suggestion": item.suggestion.strip(),
                 })
     return FileOwnershipPlan(writers=writers, suggestions=suggestions)
+
+
+# ── Stage 2 · Batch 3 (F2, F3, F4, F5, F6): Verification triage & bounded rework ──
+
+
+class ReviewTriage(BaseModel):
+    """F5: Separate requirement-blocking findings from non-blocking advisory polish."""
+
+    blocking: list[Finding] = Field(default_factory=list)
+    advisory_backlog: list[Finding] = Field(default_factory=list)
+    blocks_delivery: bool = False
+
+
+def triage_review_findings(
+    findings: list[Finding],
+    confirmed_criteria: Mapping[str, str],
+) -> ReviewTriage:
+    """F5: Only findings tied to confirmed criteria or concrete risk may block delivery."""
+    blocking: list[Finding] = []
+    advisory: list[Finding] = []
+    for finding in findings:
+        if finding.risk != "none" or (finding.criterion and finding.criterion in confirmed_criteria):
+            blocking.append(finding)
+        else:
+            advisory.append(finding)
+    return ReviewTriage(
+        blocking=blocking,
+        advisory_backlog=advisory,
+        blocks_delivery=bool(blocking),
+    )
+
+
+class ReworkTicket(BaseModel):
+    """F3: Scoped defect return sent back to the original programmer."""
+
+    task_id: str = Field(min_length=1)
+    source_run_id: str = Field(min_length=1)
+    candidate_commit: str = Field(min_length=1)
+    repro_command: str = Field(min_length=1)
+    expected: str = Field(min_length=1)
+    actual_output: str = ""
+    preserve_passed_criteria: list[str] = Field(default_factory=list)
+    rework_round: int = Field(ge=1)
+
+    def render_feedback(self) -> str:
+        lines = [
+            f"返工单（第 {self.rework_round} 次，针对候选版本 {self.candidate_commit}，Run {self.source_run_id}）：",
+            f"- 复现命令：{self.repro_command}",
+            f"- 期望结果：{self.expected}",
+            f"- 实际输出：{self.actual_output[:2000] or '（无输出，非零退出）'}",
+        ]
+        if self.preserve_passed_criteria:
+            lines.append("- 已通过要求必须保持原样：" + "；".join(self.preserve_passed_criteria))
+        lines.append("只修复上述失败项，不扩展范围、不改动已通过的功能。")
+        return "\n".join(lines)
+
+
+class VerificationFollowup(BaseModel):
+    """F2/F3/F4/F6: Host-decided follow-up after inspecting candidate & verification receipts."""
+
+    action: Literal["deliver", "recheck_only", "rework", "stop_limit_reached"]
+    reason: str
+    verify_only_run_id: str = ""
+    rework_ticket: ReworkTicket | None = None
+    last_usable_run_id: str = ""
+    last_usable_commit: str = ""
+
+
+def decide_verification_followup(
+    *,
+    task_id: str,
+    latest_run_id: str,
+    latest_candidate_commit: str,
+    verification_command: str,
+    expected_outcome: str,
+    receipts_by_commit: Mapping[str, dict[str, Any]],
+    rework_attempts_used: int = 0,
+    max_rework_attempts: int = 1,
+    preserve_passed_criteria: list[str] | None = None,
+    last_usable_run_id: str = "",
+    last_usable_commit: str = "",
+) -> VerificationFollowup:
+    """F2 + F3 + F4 + F6: Distinguish missing check vs real defect and enforce rework cap.
+
+    - F4: Only a receipt matching ``latest_candidate_commit`` can certify the new version;
+      an older commit's pass record never stamps a newer commit.
+    - F2: Missing verification receipt/log triggers ``recheck_only`` without buying coding.
+    - F3: Verified failure builds a scoped ``ReworkTicket`` targeting only failed checks.
+    - F6: Exhausting ``max_rework_attempts`` stops cleanly and returns the last usable version.
+    """
+    if not latest_candidate_commit.strip():
+        return VerificationFollowup(
+            action="stop_limit_reached",
+            reason="尚未产出可核验的候选提交",
+            last_usable_run_id=last_usable_run_id,
+            last_usable_commit=last_usable_commit,
+        )
+
+    receipt = receipts_by_commit.get(latest_candidate_commit)
+    # F2 & F4: No receipt for THIS exact commit (or missing check log) -> recheck only!
+    if receipt is None or receipt.get("exit_code") is None:
+        return VerificationFollowup(
+            action="recheck_only",
+            reason=f"候选版本 {latest_candidate_commit[:12]} 缺少独立核验记录，先补跑检查，不重新派发开发",
+            verify_only_run_id=latest_run_id,
+            last_usable_run_id=last_usable_run_id,
+            last_usable_commit=last_usable_commit,
+        )
+
+    exit_code = int(receipt["exit_code"])
+    if exit_code == 0:
+        return VerificationFollowup(
+            action="deliver",
+            reason=f"候选版本 {latest_candidate_commit[:12]} 独立复验通过（退出码 0）",
+            last_usable_run_id=latest_run_id,
+            last_usable_commit=latest_candidate_commit,
+        )
+
+    # Verification failed on this commit -> check F6 rework ceiling
+    if rework_attempts_used >= max(0, max_rework_attempts):
+        return VerificationFollowup(
+            action="stop_limit_reached",
+            reason=(
+                f"同一问题返工已达上限（{rework_attempts_used}/{max_rework_attempts}），"
+                f"停止自动返工并保留最后可用版本 {last_usable_commit[:12] or '无'}"
+            ),
+            last_usable_run_id=last_usable_run_id,
+            last_usable_commit=last_usable_commit,
+        )
+
+    ticket = ReworkTicket(
+        task_id=task_id,
+        source_run_id=str(receipt.get("run_id") or latest_run_id),
+        candidate_commit=latest_candidate_commit,
+        repro_command=str(receipt.get("command") or verification_command),
+        expected=expected_outcome,
+        actual_output=str(receipt.get("output") or ""),
+        preserve_passed_criteria=list(preserve_passed_criteria or ()),
+        rework_round=rework_attempts_used + 1,
+    )
+    return VerificationFollowup(
+        action="rework",
+        reason=f"候选版本 {latest_candidate_commit[:12]} 独立复验失败（退出码 {exit_code}），退回原执行者定向修复",
+        rework_ticket=ticket,
+        last_usable_run_id=last_usable_run_id,
+        last_usable_commit=last_usable_commit,
+    )

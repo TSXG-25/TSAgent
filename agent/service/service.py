@@ -1060,6 +1060,37 @@ class AgentService:
             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
         return WorkItemSummary(**asdict(item))
 
+    async def continue_work_item_instruction(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        request_id: str,
+        task_id: str,
+        instruction: str,
+        approved_model: str = "gpt-6-luna/max",
+    ) -> RunHandle:
+        """G5: Continue a specific work item from its adopted base with one follow-up sentence."""
+        clean = instruction.strip()
+        if not clean:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Follow-up instruction cannot be empty")
+        item = self._store.get_work_item(tenant_id, user_id, task_id)
+        self._store.update_work_item(
+            tenant_id, user_id, task_id,
+            goal=item.goal,
+            next_step=clean,
+        )
+        return await self.start_work_item(
+            StartWorkItemRequest(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                request_id=request_id,
+                task_id=task_id,
+                approved_model=approved_model,
+            ),
+            continuation_instruction=clean,
+        )
+
     async def stop_work_item(self, request: WorkItemLookupRequest) -> dict[str, Any]:
         """H8: Stop a work item, cancel active runs, block late follow-ups, preserve outputs."""
         self._ensure_open()
@@ -1102,6 +1133,7 @@ class AgentService:
         review_run_id: str = "",
         dispatch_reason: str = "",
         auto_followup: bool = False,
+        continuation_instruction: str = "",
     ) -> RunHandle:
         import asyncio
         import os
@@ -1155,6 +1187,8 @@ class AgentService:
                             ServiceErrorCode.INVALID_REQUEST, "confirm the work item repository, scope and verification first",
                         )
                     feedback = ""
+                    if continuation_instruction.strip():
+                        feedback = f"本次续做要求（仅限当前项目已确认范围，基于已采用版本继续）：{continuation_instruction.strip()}"
                     source_commit = ""
                     base_commit = self._store.work_item_base_commit(request.tenant_id, item)
                     vision_model = request.vision_model

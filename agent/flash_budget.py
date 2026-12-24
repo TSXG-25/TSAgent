@@ -233,3 +233,125 @@ def settle(ticket: Ticket, usage: dict) -> int:
     if cost > ticket.ceiling:
         raise ValueError("Reported cost exceeded reservation")
     return cost
+
+
+# ── Stage 3 · Batch 3 (H5, H6, H7): Per-project accounting, reviewer ROI & offline continuation ──
+
+
+def _ensure_project_ledger(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS work_item_costs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        model_micro_cny INTEGER NOT NULL DEFAULT 0,
+        search_credits INTEGER NOT NULL DEFAULT 0,
+        codex_calls INTEGER NOT NULL DEFAULT 0,
+        elapsed_ms INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )""")
+
+
+def record_work_item_cost(
+    task_id: str,
+    *,
+    model_micro_cny: int = 0,
+    search_credits: int = 0,
+    codex_calls: int = 0,
+    elapsed_ms: int = 0,
+    note: str = "",
+    allocation: Allocation | None = None,
+) -> None:
+    """H5: Record isolated per-work-item costs; search credits are never converted to model CNY."""
+    if not task_id.strip():
+        raise ValueError("task_id is required")
+    if min(model_micro_cny, search_credits, codex_calls, elapsed_ms) < 0:
+        raise ValueError("Costs cannot be negative")
+    path = _ledger_path(allocation)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with closing(sqlite3.connect(path)) as db, db:
+        _ensure_project_ledger(db)
+        db.execute(
+            """INSERT INTO work_item_costs
+               (task_id, model_micro_cny, search_credits, codex_calls, elapsed_ms, note, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (task_id.strip(), int(model_micro_cny), int(search_credits), int(codex_calls), int(elapsed_ms), note, now),
+        )
+
+
+def work_item_cost_summary(task_id: str, *, allocation: Allocation | None = None) -> dict[str, Any]:
+    """H5: Return separate totals for model spend, search credits, coding calls, and elapsed time."""
+    path = _ledger_path(allocation)
+    if not path.exists():
+        return {
+            "task_id": task_id,
+            "model_micro_cny": 0,
+            "search_credits": 0,
+            "codex_calls": 0,
+            "elapsed_ms": 0,
+        }
+    with closing(sqlite3.connect(path)) as db:
+        _ensure_project_ledger(db)
+        row = db.execute(
+            """SELECT COALESCE(SUM(model_micro_cny),0), COALESCE(SUM(search_credits),0),
+                      COALESCE(SUM(codex_calls),0), COALESCE(SUM(elapsed_ms),0)
+               FROM work_item_costs WHERE task_id=?""",
+            (task_id.strip(),),
+        ).fetchone()
+    return {
+        "task_id": task_id.strip(),
+        "model_micro_cny": int(row[0]),
+        "search_credits": int(row[1]),
+        "codex_calls": int(row[2]),
+        "elapsed_ms": int(row[3]),
+    }
+
+
+def evaluate_reviewer_roi(reviews: list[dict[str, Any]]) -> dict[str, Any]:
+    """H6: Track what extra reviews actually discovered vs cost/time; flag paraphrase-only stages."""
+    total_cost = sum(int(r.get("cost_micro_cny", 0)) for r in reviews)
+    total_ms = sum(int(r.get("elapsed_ms", 0)) for r in reviews)
+    total_new_findings = sum(int(r.get("new_findings_count", 0)) for r in reviews)
+    consecutive_empty = 0
+    for r in reversed(reviews):
+        if int(r.get("new_findings_count", 0)) == 0:
+            consecutive_empty += 1
+        else:
+            break
+    recommend_prune = len(reviews) >= 3 and consecutive_empty >= 3
+    return {
+        "reviews_count": len(reviews),
+        "total_new_findings": total_new_findings,
+        "total_cost_micro_cny": total_cost,
+        "total_elapsed_ms": total_ms,
+        "consecutive_no_value_reviews": consecutive_empty,
+        "recommend_prune": recommend_prune,
+    }
+
+
+def plan_offline_execution(
+    steps: list[dict[str, Any]],
+    *,
+    online: bool,
+    completed_step_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """H7: Keep running local steps while offline; defer cloud steps and skip finished local steps on reconnect."""
+    done = set(completed_step_ids or ())
+    run_now: list[str] = []
+    blocked_offline: list[str] = []
+    skipped_done: list[str] = []
+    for step in steps:
+        sid = str(step["step_id"])
+        if sid in done:
+            skipped_done.append(sid)
+            continue
+        if bool(step.get("requires_network")) and not online:
+            blocked_offline.append(sid)
+        else:
+            run_now.append(sid)
+    return {
+        "online": online,
+        "run_now": run_now,
+        "blocked_offline": blocked_offline,
+        "skipped_done": skipped_done,
+    }

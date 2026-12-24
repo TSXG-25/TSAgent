@@ -475,3 +475,119 @@ def decide_verification_followup(
         last_usable_run_id=last_usable_run_id,
         last_usable_commit=last_usable_commit,
     )
+
+
+# ── Stage 3 · Batch 1 (B6, B8): Dynamic plan pruning & sanitized reusable process templates ──
+
+
+class PlanAdjustment(BaseModel):
+    """B6: Audit record when a redundant step is pruned from an active plan."""
+
+    cancelled_step_id: str
+    reason: str
+    saved_work: str
+    preserved_checks: list[str] = Field(default_factory=list)
+
+
+def prune_work_plan_step(
+    plan: WorkPlan,
+    step_id: str,
+    *,
+    reason: str,
+    saved_work: str,
+    preserved_checks: list[str],
+) -> tuple[WorkPlan, PlanAdjustment]:
+    """B6: Remove a redundant step (e.g. existing component fits) while keeping verify gates intact."""
+    by_id = {s.step_id: s for s in plan.steps}
+    if step_id not in by_id:
+        raise ValueError(f"Unknown step_id: {step_id}")
+    target = by_id[step_id]
+    if target.kind == "verify":
+        raise ValueError("Cannot prune required verification step")
+    upstream = list(target.depends_on)
+    new_steps: list[WorkStep] = []
+    for step in plan.steps:
+        if step.step_id == step_id:
+            continue
+        rewired_deps: list[str] = []
+        for dep in step.depends_on:
+            if dep == step_id:
+                for u in upstream:
+                    if u not in rewired_deps:
+                        rewired_deps.append(u)
+            elif dep not in rewired_deps:
+                rewired_deps.append(dep)
+        new_steps.append(step.model_copy(update={"depends_on": rewired_deps}))
+    if not new_steps:
+        raise ValueError("Cannot prune the only step in a WorkPlan")
+    updated = WorkPlan(
+        request=plan.request,
+        mode="single_step" if len(new_steps) == 1 else "multi_step",
+        steps=new_steps,
+        rationale=f"{plan.rationale}；已裁剪 {step_id}：{reason}".strip("；"),
+    )
+    adjustment = PlanAdjustment(
+        cancelled_step_id=step_id,
+        reason=reason,
+        saved_work=saved_work,
+        preserved_checks=list(preserved_checks),
+    )
+    return updated, adjustment
+
+
+class TemplateStep(BaseModel):
+    step_id: str
+    kind: StepKind
+    owner: StepOwner
+    goal_template: str
+    depends_on: list[str] = Field(default_factory=list)
+
+
+class ReusableProcessTemplate(BaseModel):
+    """B8: Sanitized step checklist extracted from a successful run — no files, secrets, or past decisions."""
+
+    name: str = Field(min_length=1)
+    mode: Literal["single_step", "multi_step"]
+    steps: list[TemplateStep] = Field(min_length=1)
+
+
+def extract_process_template(plan: WorkPlan, *, name: str) -> ReusableProcessTemplate:
+    """B8: Save reusable step structure only; strip candidate commits, paths, secrets, and past decisions."""
+    from agent.security import redact_sensitive_text
+    import re
+
+    clean_steps: list[TemplateStep] = []
+    for step in plan.steps:
+        sanitized_goal = redact_sensitive_text(step.goal)
+        # Strip absolute paths and commit SHAs so no previous project files leak into the template
+        sanitized_goal = re.sub(r"(?:/[\w.\-]+){2,}", "<path>", sanitized_goal)
+        sanitized_goal = re.sub(r"\b[0-9a-f]{7,40}\b", "<commit>", sanitized_goal)
+        clean_steps.append(TemplateStep(
+            step_id=step.step_id,
+            kind=step.kind,
+            owner=step.owner,
+            goal_template=sanitized_goal,
+            depends_on=list(step.depends_on),
+        ))
+    return ReusableProcessTemplate(name=name.strip(), mode=plan.mode, steps=clean_steps)
+
+
+def instantiate_process_template(template: ReusableProcessTemplate, request: str) -> WorkPlan:
+    """B8: Instantiate a fresh pending WorkPlan from a saved template with zero prior state."""
+    return WorkPlan(
+        request=request.strip(),
+        mode=template.mode,
+        steps=[
+            WorkStep(
+                step_id=s.step_id,
+                kind=s.kind,
+                owner=s.owner,
+                goal=s.goal_template,
+                depends_on=list(s.depends_on),
+                status="pending",
+                candidate_ref="",
+            )
+            for s in template.steps
+        ],
+        rationale=f"复用流程模板「{template.name}」",
+    )

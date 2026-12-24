@@ -935,8 +935,9 @@ class AgentService:
 
     async def get_work_item(self, request: WorkItemLookupRequest) -> WorkItemDetail:
         self._ensure_open()
+        resolved_task_id = self._resolve_work_item_redirect(request.task_id)
         try:
-            item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
+            item = self._store.get_work_item(request.tenant_id, request.user_id, resolved_task_id)
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
         progress = self._store.work_item_progress(request.tenant_id, item.task_id)
@@ -1059,6 +1060,169 @@ class AgentService:
         except (OSError, WorkItemExecutionError) as error:
             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
         return WorkItemSummary(**asdict(item))
+
+    def _work_item_meta_dir(self) -> Path:
+        return Path(self._store.path).resolve().parent / "work-item-meta"
+
+    def _resolve_work_item_redirect(self, task_id: str) -> str:
+        """A8: Follow merged work-item redirect links so old links still find the merged item."""
+        redirect_file = self._work_item_meta_dir() / "redirects.json"
+        if not redirect_file.is_file():
+            return task_id
+        redirects: dict[str, str] = json.loads(redirect_file.read_text(encoding="utf-8"))
+        seen: set[str] = set()
+        current = task_id
+        while current in redirects and current not in seen:
+            seen.add(current)
+            current = redirects[current]
+        return current
+
+    async def work_item_next_action(
+        self, *, tenant_id: str, user_id: str, task_id: str,
+    ) -> dict[str, str]:
+        """A5: Return one crisp current action, owner, and explicit user decision when waiting."""
+        self._ensure_open()
+        resolved = self._resolve_work_item_redirect(task_id)
+        item = self._store.get_work_item(tenant_id, user_id, resolved)
+        runs = self._store.list_work_item_runs(tenant_id, item.task_id)
+        verifications = self._store.list_work_item_verifications(tenant_id, item.task_id)
+        if runs and runs[0].run_status in {"CREATED", "RUNNING"}:
+            return {
+                "task_id": item.task_id, "owner": "aelia",
+                "action": "正在执行当前步骤", "waiting_decision": "",
+            }
+        if not item.scope_requested:
+            return {
+                "task_id": item.task_id, "owner": "user",
+                "action": "等你决定是否开工",
+                "waiting_decision": "点「开始」进入范围确认，未启动不花钱",
+            }
+        if not item.verification_command:
+            return {
+                "task_id": item.task_id, "owner": "user",
+                "action": "等你确认执行范围",
+                "waiting_decision": "请确认项目仓库、允许修改路径与独立核验命令",
+            }
+        if verifications and verifications[0].exit_code == 0 and item.adopted_verification_run_id != verifications[0].run_id:
+            return {
+                "task_id": item.task_id, "owner": "user",
+                "action": "等你决定是否采用新版本",
+                "waiting_decision": f"候选提交 {verifications[0].candidate_commit[:12]} 已通过核验，请决定采用或继续调整",
+            }
+        if verifications and verifications[0].exit_code != 0:
+            return {
+                "task_id": item.task_id, "owner": "aelia",
+                "action": "按失败证据定向返工或决定是否停止", "waiting_decision": "",
+            }
+        return {
+            "task_id": item.task_id, "owner": "aelia",
+            "action": item.next_step or "等待派发下一步", "waiting_decision": "",
+        }
+
+    async def search_work_items(
+        self, *, tenant_id: str, user_id: str, query: str, aliases: Mapping[str, list[str]] | None = None,
+    ) -> list[WorkItemSummary]:
+        """A6: Find past work items by nickname/alias, original quote, goal, note, or artifact name."""
+        self._ensure_open()
+        needle = query.strip().casefold()
+        if not needle:
+            return []
+        alias_map = aliases or {}
+        matches: list[WorkItemSummary] = []
+        for item in self._store.list_work_items(tenant_id, user_id, limit=200):
+            haystack_parts = [
+                item.original_text,
+                item.goal,
+                item.next_step,
+                item.repository_root,
+                *alias_map.get(item.task_id, ()),
+            ]
+            for receipt in self._store.list_work_item_verifications(tenant_id, item.task_id):
+                haystack_parts.append(receipt.command)
+                haystack_parts.append(receipt.candidate_commit)
+            for art in self._store.search_artifacts(tenant_id, query="", session_id=item.session_id, limit=50):
+                haystack_parts.append(str(art.get("reference") or ""))
+                haystack_parts.append(str(art.get("artifact_id") or ""))
+            haystack = "\n".join(str(p) for p in haystack_parts if p).casefold()
+            if needle in haystack:
+                matches.append(WorkItemSummary(**asdict(item)))
+        return matches
+
+    async def revise_work_item_goal(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        task_id: str,
+        new_goal: str,
+        revision_note: str,
+        cancelled_steps: list[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """A7: Save a goal change without losing the old goal, recording cancelled steps & reusable outputs."""
+        self._ensure_open()
+        resolved = self._resolve_work_item_redirect(task_id)
+        item = self._store.get_work_item(tenant_id, user_id, resolved)
+        old_goal = item.goal or item.original_text
+        updated = self._store.update_work_item(
+            tenant_id, user_id, item.task_id, goal=new_goal.strip(), next_step=revision_note.strip(),
+        )
+        verifications = self._store.list_work_item_verifications(tenant_id, item.task_id)
+        usable = [v.run_id for v in verifications if v.exit_code == 0]
+        record = {
+            "task_id": item.task_id,
+            "revised_at": self._timestamp(),
+            "old_goal": old_goal,
+            "new_goal": updated.goal,
+            "revision_note": revision_note.strip(),
+            "cancelled_steps": list(cancelled_steps),
+            "usable_verification_runs": usable,
+            "adopted_verification_run_id": updated.adopted_verification_run_id,
+        }
+        meta_dir = self._work_item_meta_dir()
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        rev_file = meta_dir / f"{item.task_id}-revisions.json"
+        history: list[dict[str, Any]] = json.loads(rev_file.read_text(encoding="utf-8")) if rev_file.is_file() else []
+        history.append(record)
+        rev_file.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {**record, "revision_count": len(history)}
+
+    async def merge_work_items(
+        self, *, tenant_id: str, user_id: str, primary_task_id: str, duplicate_task_id: str,
+    ) -> dict[str, Any]:
+        """A8: Merge two duplicate ideas keeping both original quotes and redirecting the old link."""
+        self._ensure_open()
+        p_id = self._resolve_work_item_redirect(primary_task_id)
+        d_id = self._resolve_work_item_redirect(duplicate_task_id)
+        if p_id == d_id:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Cannot merge a work item into itself")
+        primary = self._store.get_work_item(tenant_id, user_id, p_id)
+        dup = self._store.get_work_item(tenant_id, user_id, d_id)
+        merged_quotes = [primary.original_text, dup.original_text]
+        combined_goal = (primary.goal or primary.original_text).rstrip()
+        if dup.original_text not in combined_goal:
+            combined_goal = f"{combined_goal}\n（合并原话：{dup.original_text}）"
+        self._store.update_work_item(
+            tenant_id, user_id, primary.task_id,
+            goal=combined_goal,
+            next_step=f"已合并重复想法 {dup.task_id}",
+        )
+        meta_dir = self._work_item_meta_dir()
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        redirect_file = meta_dir / "redirects.json"
+        redirects: dict[str, str] = json.loads(redirect_file.read_text(encoding="utf-8")) if redirect_file.is_file() else {}
+        redirects[dup.task_id] = primary.task_id
+        redirect_file.write_text(json.dumps(redirects, ensure_ascii=False, indent=2), encoding="utf-8")
+        quotes_file = meta_dir / f"{primary.task_id}-merged.json"
+        existing: list[str] = json.loads(quotes_file.read_text(encoding="utf-8")) if quotes_file.is_file() else []
+        for q in merged_quotes:
+            if q not in existing:
+                existing.append(q)
+        quotes_file.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {
+            "primary_task_id": primary.task_id,
+            "redirected_task_id": dup.task_id,
+            "merged_original_texts": existing,
+        }
 
     async def build_cross_model_identity_context(
         self,

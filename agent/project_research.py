@@ -2048,3 +2048,102 @@ def reconcile_evidence_conflicts(
                 ))
 
     return active, resolutions
+
+
+# ── Stage 3 · Batch 1 (C7, C8): Reviewable research dossiers & incremental update tracking ──
+
+
+def save_research_dossier(draft: CollaborativeResearchDraft, dossier_path: Path) -> dict[str, Any]:
+    """C7: Save a reviewable dossier grouped by goal/question with exact URL, version, date, and quotes."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    url_to_fact = {f.url: f for f in draft.accepted_facts.values()}
+    for slot in draft.goal_slots:
+        key = f"{slot.goal_id}: {slot.goal}"
+        entries = []
+        for url in slot.evidence_urls:
+            fact = url_to_fact.get(url)
+            if fact is not None:
+                entries.append({
+                    "fact": fact.fact,
+                    "quote": fact.quote,
+                    "url": fact.url,
+                    "repo": fact.repo,
+                    "version": fact.version,
+                    "accessed_at": fact.accessed_at,
+                    "digest": fact.digest,
+                    "source_type": fact.source_type,
+                })
+        grouped[key] = entries
+    if not grouped:
+        grouped["general"] = [
+            {
+                "fact": f.fact, "quote": f.quote, "url": f.url, "repo": f.repo,
+                "version": f.version, "accessed_at": f.accessed_at, "digest": f.digest,
+                "source_type": f.source_type,
+            }
+            for f in draft.accepted_facts.values()
+        ]
+    dossier = {
+        "topic": draft.topic,
+        "saved_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "status": draft.status,
+        "grouped_by_goal": grouped,
+        "sources": {
+            f.url: {
+                "repo": f.repo, "version": f.version, "accessed_at": f.accessed_at,
+                "digest": f.digest, "quote": f.quote,
+            }
+            for f in draft.accepted_facts.values()
+        },
+        "recommendations": [r.model_dump(mode="json") for r in draft.recommendations],
+    }
+    dossier_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dossier_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(dossier_path)
+    return dossier
+
+
+def load_research_dossier(dossier_path: Path) -> dict[str, Any]:
+    """C7: Reload a saved research dossier to verify exact source versions used for past conclusions."""
+    return dict(json.loads(dossier_path.read_text(encoding="utf-8")))
+
+
+def diff_tracked_project_updates(
+    previous_dossier: dict[str, Any],
+    latest_snapshots: dict[str, dict[str, Any]],
+    *,
+    relevant_keywords: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """C8: Detect only work-item-relevant updates on tracked projects; skip report rewrite when unchanged."""
+    prev_sources: dict[str, dict[str, Any]] = dict(previous_dossier.get("sources") or {})
+    prev_by_repo: dict[str, str] = {}
+    for meta in prev_sources.values():
+        repo = str(meta.get("repo") or "").strip()
+        if repo and repo not in prev_by_repo:
+            prev_by_repo[repo] = str(meta.get("version") or "")
+
+    keywords = [k.strip().casefold() for k in relevant_keywords if str(k).strip()]
+    changes: list[dict[str, Any]] = []
+    for repo, snap in latest_snapshots.items():
+        new_version = str(snap.get("version") or "").strip()
+        old_version = prev_by_repo.get(repo, "")
+        if not new_version or new_version == old_version:
+            continue
+        notes = [str(n) for n in (snap.get("changes") or ())]
+        if keywords:
+            matched = [n for n in notes if any(kw in n.casefold() for kw in keywords)]
+        else:
+            matched = notes
+        if matched:
+            changes.append({
+                "repo": repo,
+                "previous_version": old_version,
+                "latest_version": new_version,
+                "relevant_changes": matched,
+            })
+    return {
+        "has_relevant_updates": bool(changes),
+        "should_rewrite_report": bool(changes),
+        "changes": changes,
+    }

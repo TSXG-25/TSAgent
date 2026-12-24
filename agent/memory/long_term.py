@@ -189,6 +189,43 @@ def _init_facts_db() -> None:
 
 _init_facts_db()
 
+FACT_PROVENANCES = ("user_stated", "verified_run", "document", "model_inference")
+_PERSONAL_PREF_CATEGORIES = frozenset({"preference", "personal", "profile", "style", "identity"})
+
+
+def record_provenanced_fact(
+    user_id: str,
+    category: str,
+    key: str,
+    value: str,
+    *,
+    provenance: str,
+    source_ref: str,
+    evidence_id: str = "",
+    scope: str = "user",
+    action: str = "UPDATE",
+) -> dict[str, Any]:
+    """J1: Persist a fact with explicit provenance; model guesses cannot become fixed preferences."""
+    if provenance not in FACT_PROVENANCES:
+        raise ValueError(f"Unsupported provenance '{provenance}'; expected one of {FACT_PROVENANCES}")
+    clean_category = category.strip().lower()
+    if provenance == "model_inference" and (
+        clean_category in _PERSONAL_PREF_CATEGORIES or scope == "user"
+    ):
+        raise ValueError("模型推断不能自动写入你的固定个人偏好，须由本人明确确认")
+    _init_facts_db()
+    return _persist_fact(
+        user_id,
+        category.strip(),
+        key.strip(),
+        value,
+        scope=scope,
+        action=action,
+        evidence_id=evidence_id or f"{provenance}:{source_ref}",
+        source_kind=provenance,
+        source_ref=source_ref,
+    )
+
 
 def _persist_fact(
     user_id: str,

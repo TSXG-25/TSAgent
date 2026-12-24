@@ -1060,6 +1060,218 @@ class AgentService:
             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
         return WorkItemSummary(**asdict(item))
 
+    async def build_cross_model_identity_context(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        task_id: str = "",
+        coordinator_model: str = "",
+    ) -> dict[str, Any]:
+        """J6: Load durable persona, verified user preferences, and adopted work-item state
+        from TSAgent storage so switching coordinator models preserves continuity."""
+        import asyncio
+        from agent.persona import DEFAULT_CORE, DEFAULT_EXPRESSION, normalize_core, normalize_expression
+        from ..memory.long_term import list_fact_records
+
+        self._ensure_open()
+        published = self._store.get_current_persona(tenant_id, user_id)
+        core = normalize_core(published[0]) if published else dict(DEFAULT_CORE)
+        expression = normalize_expression(published[1]) if published else dict(DEFAULT_EXPRESSION)
+        raw_facts = await asyncio.to_thread(list_fact_records, f"{tenant_id}:{user_id}", scope="user", limit=200)
+        # J1 + J6: Never feed unconfirmed model_inference into cross-model personal facts
+        trusted_facts = [f for f in raw_facts if f.get("source_kind") != "model_inference"]
+        work_item_ctx: dict[str, Any] | None = None
+        if task_id:
+            item = self._store.get_work_item(tenant_id, user_id, task_id)
+            work_item_ctx = {
+                "task_id": item.task_id,
+                "goal": item.goal or item.original_text,
+                "adopted_verification_run_id": item.adopted_verification_run_id,
+                "base_commit": self._store.work_item_base_commit(tenant_id, item),
+            }
+        return {
+            "coordinator_model": coordinator_model,
+            "persona_core": core,
+            "persona_expression": expression,
+            "trusted_facts": trusted_facts,
+            "work_item": work_item_ctx,
+        }
+
+    async def build_morning_brief(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        now_iso: str = "",
+        window_hours: int = 24,
+    ) -> dict[str, Any]:
+        """I1: Summarize yesterday's completions, waiting work, and items needing approval.
+        Returns should_notify=False on completely idle days so idle days never disturb the user."""
+        from datetime import datetime, timedelta, timezone
+
+        self._ensure_open()
+        now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        cutoff = now - timedelta(hours=max(1, window_hours))
+
+        items = self._store.list_work_items(tenant_id, user_id, limit=100)
+        pending_rows = self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+
+        completed_recent: list[dict[str, str]] = []
+        waiting_items: list[dict[str, str]] = []
+        needs_approval: list[dict[str, str]] = []
+
+        for item in items:
+            title = (item.goal.splitlines()[0] if item.goal else item.original_text).strip()[:80]
+            link = f"#/w/sun?item={item.task_id}"
+            runs = self._store.list_work_item_runs(tenant_id, item.task_id)
+            if runs:
+                latest = runs[0]
+                if latest.run_status == "COMPLETED":
+                    try:
+                        ts = datetime.fromisoformat(latest.updated_at.replace("Z", "+00:00"))
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=timezone.utc)
+                        if ts >= cutoff:
+                            completed_recent.append({
+                                "task_id": item.task_id, "run_id": latest.run_id,
+                                "title": title, "link": link,
+                            })
+                    except ValueError:
+                        pass
+                elif latest.run_status in {"CREATED", "RUNNING", "SUSPENDED", "WAITING_USER"}:
+                    waiting_items.append({
+                        "task_id": item.task_id, "run_id": latest.run_id,
+                        "title": title, "status": latest.run_status, "link": link,
+                    })
+
+        seen_pending: set[tuple[str, str]] = set()
+        for row in pending_rows:
+            tid = str(row.get("task_id") or "")
+            kind = str(row.get("kind") or "")
+            if not tid or (tid, kind) in seen_pending:
+                continue
+            seen_pending.add((tid, kind))
+            needs_approval.append({
+                "task_id": tid,
+                "kind": kind,
+                "title": str(row.get("title") or tid)[:80],
+                "link": f"#/w/sun?item={tid}",
+            })
+
+        should_notify = bool(completed_recent or waiting_items or needs_approval)
+        if not should_notify:
+            return {
+                "should_notify": False,
+                "completed_recent": [],
+                "waiting_items": [],
+                "needs_approval": [],
+                "markdown": "",
+            }
+
+        lines = ["# 霄 · 每日简报"]
+        if completed_recent:
+            lines.append("\n## 近期已完成")
+            lines.extend(f"- [{r['title']}]({r['link']})（`{r['run_id']}`）" for r in completed_recent)
+        if waiting_items:
+            lines.append("\n## 进行中 / 等待中")
+            lines.extend(f"- [{r['title']}]({r['link']})（`{r['status']}`）" for r in waiting_items)
+        if needs_approval:
+            lines.append("\n## 需要你点头")
+            lines.extend(f"- [{r['title']}]({r['link']})（`{r['kind']}`）" for r in needs_approval)
+        return {
+            "should_notify": True,
+            "completed_recent": completed_recent,
+            "waiting_items": waiting_items,
+            "needs_approval": needs_approval,
+            "markdown": "\n".join(lines),
+        }
+
+    async def collect_key_notifications(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+    ) -> list[dict[str, Any]]:
+        """I2: Notify only on completion, failure/stall, or needed approval; collapse
+        repeated retries of the same failure into a single notification."""
+        self._ensure_open()
+        notifications: list[dict[str, Any]] = []
+        items = self._store.list_work_items(tenant_id, user_id, limit=100)
+        pending_rows = self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+        pending_by_task = {str(r.get("task_id") or ""): r for r in pending_rows}
+
+        for item in items:
+            title = (item.goal.splitlines()[0] if item.goal else item.original_text).strip()[:80]
+            link = f"#/w/sun?item={item.task_id}"
+            runs = self._store.list_work_item_runs(tenant_id, item.task_id)
+            if not runs:
+                if item.task_id in pending_by_task and item.scope_requested:
+                    notifications.append({
+                        "kind": "needs_approval",
+                        "task_id": item.task_id,
+                        "title": title,
+                        "link": link,
+                        "retry_count": 1,
+                        "detail": "等待你确认范围或授权",
+                    })
+                continue
+
+            # Collapse consecutive retries of the same failure signature into ONE alert
+            latest = runs[0]
+            if latest.run_status in {"FAILED_TERMINAL", "TIMED_OUT"}:
+                def _fail_sig(run_id: str) -> str:
+                    snap = self._store.read_run_snapshot(tenant_id, run_id, session_id=item.session_id)
+                    if snap.terminal_event is not None:
+                        payload = json.loads(snap.terminal_event.payload_json)
+                        code = str(payload.get("failure_code") or "")
+                        detail = str(payload.get("failure_detail") or "")[:120]
+                        return f"{code}:{detail}"
+                    return latest.run_status
+
+                sig = _fail_sig(latest.run_id)
+                retry_count = 1
+                for prev in runs[1:]:
+                    if prev.run_status not in {"FAILED_TERMINAL", "TIMED_OUT"}:
+                        break
+                    if _fail_sig(prev.run_id) == sig:
+                        retry_count += 1
+                    else:
+                        break
+                notifications.append({
+                    "kind": "failed",
+                    "task_id": item.task_id,
+                    "run_id": latest.run_id,
+                    "title": title,
+                    "link": link,
+                    "failure_signature": sig,
+                    "retry_count": retry_count,
+                    "detail": f"同类失败已重试 {retry_count} 次，合并提醒一次",
+                })
+            elif latest.run_status == "COMPLETED" and item.task_id in pending_by_task:
+                notifications.append({
+                    "kind": "completed",
+                    "task_id": item.task_id,
+                    "run_id": latest.run_id,
+                    "title": title,
+                    "link": link,
+                    "retry_count": 1,
+                    "detail": "已完成待你查看",
+                })
+            elif latest.run_status == "WAITING_USER":
+                notifications.append({
+                    "kind": "needs_approval",
+                    "task_id": item.task_id,
+                    "run_id": latest.run_id,
+                    "title": title,
+                    "link": link,
+                    "retry_count": 1,
+                    "detail": "等待你的确认后继续",
+                })
+        return notifications
+
     async def continue_work_item_instruction(
         self,
         *,

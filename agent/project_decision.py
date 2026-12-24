@@ -242,22 +242,35 @@ async def propose_work_plan(
         "你是霄的任务调度员。根据用户需求决定直接一步完成（single_step）还是拆成多步协作（multi_step）。"
         "简单查资料、总结或单一查询用 single_step（1 个 research 步骤）。"
         "需要做成工具/应用/代码修改的复杂任务用 multi_step，至少包含 prototype（owner=programmer）和 verify（owner=verifier），"
-        "且 verify 的 depends_on 必须包含对应 prototype 的 step_id（需要查资料时先放 research 步骤）。"
-        "step_id 用简短编号如 s1、s2、s3，所有状态填 pending。"
+        "且每个 verify 步骤的 depends_on 数组必须包含前面 prototype 步骤的 step_id"
+        "（例如：s1 research depends_on=[] -> s2 prototype depends_on=[\"s1\"] -> s3 verify depends_on=[\"s2\"]）。"
+        "step_id 用简短编号如 s1、s2、s3，所有 status 填 pending。"
     )
-    draft, _ = await asker(
-        system,
-        {"user_request": clean},
-        _WorkSplitDraft,
-        stage="work_split_b1",
-        max_tokens=1024,
-    )
-    return WorkPlan(
-        request=clean,
-        mode=draft.mode,
-        steps=draft.steps,
-        rationale=draft.rationale,
-    )
+    payload: dict[str, Any] = {"user_request": clean}
+    last_error: Exception | None = None
+    for attempt in range(2):
+        draft, _ = await asker(
+            system,
+            payload,
+            _WorkSplitDraft,
+            stage="work_split_b1" if attempt == 0 else "work_split_b1_fix",
+            max_tokens=1024,
+        )
+        try:
+            return WorkPlan(
+                request=clean,
+                mode=draft.mode,
+                steps=draft.steps,
+                rationale=draft.rationale,
+            )
+        except ValueError as exc:
+            last_error = exc
+            payload["previous_steps"] = [s.model_dump() for s in draft.steps]
+            payload["validation_error"] = (
+                f"上一轮输出未通过依赖校验：{exc}。请把对应 prototype 的 step_id 加入 verify 步骤的 depends_on。"
+            )
+    assert last_error is not None
+    raise last_error
 
 
 class FileAssignment(BaseModel):

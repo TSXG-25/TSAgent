@@ -2147,3 +2147,85 @@ def diff_tracked_project_updates(
         "should_rewrite_report": bool(changes),
         "changes": changes,
     }
+
+
+# ── Stage 3 · Batch 2 (D2, D7, D8): Evidence dedup, minority options & immutable source anchors ──
+
+
+def _canonical_quote_key(quote: str) -> str:
+    return re.sub(r"[\W_]+", " ", quote.casefold()).strip()
+
+
+def deduplicate_evidence_facts(
+    facts: list[EvidenceFact],
+) -> tuple[list[EvidenceFact], list[dict[str, str]]]:
+    """D2: Same underlying quote cited by multiple reposts/workers counts once, keeping one canonical source."""
+    canonical: dict[str, EvidenceFact] = {}
+    order: list[str] = []
+    merged: list[dict[str, str]] = []
+    for fact in facts:
+        key = _canonical_quote_key(fact.quote) or fact.digest or fact.url
+        if key not in canonical:
+            canonical[key] = fact
+            order.append(key)
+        else:
+            keeper = canonical[key]
+            # Prefer primary GitHub source over reposted web mirrors
+            if keeper.kind != "project" and fact.kind == "project":
+                merged.append({"dropped_url": keeper.url, "kept_url": fact.url, "quote": fact.quote[:120]})
+                canonical[key] = fact
+            else:
+                merged.append({"dropped_url": fact.url, "kept_url": keeper.url, "quote": fact.quote[:120]})
+    return [canonical[k] for k in order], merged
+
+
+class MinorityOption(BaseModel):
+    """D7: Preserved abandoned option with rationale and revisit conditions (e.g. cheaper fallback)."""
+
+    option_id: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+    reason_rejected: str = Field(min_length=1)
+    estimated_cost_micro_cny: int = Field(default=0, ge=0)
+    revisit_condition: str = ""
+    evidence_urls: list[str] = Field(default_factory=list)
+
+
+def retrieve_minority_options(
+    options: list[MinorityOption],
+    *,
+    max_cost_micro_cny: int | None = None,
+) -> list[MinorityOption]:
+    """D7: Recover previously rejected options when budget or constraints change."""
+    matched = [
+        opt for opt in options
+        if max_cost_micro_cny is None or opt.estimated_cost_micro_cny <= max_cost_micro_cny
+    ]
+    return sorted(matched, key=lambda o: o.estimated_cost_micro_cny)
+
+
+class SourceAnchor(BaseModel):
+    """D8: Immutable reference pointing back to the original paragraph, file, or test record."""
+
+    model_config = {"frozen": True}
+
+    url: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    digest: str = ""
+    path: str = ""
+    line_range: str = ""
+
+
+class ConclusionLink(BaseModel):
+    """D8: Summary bound to an immutable SourceAnchor; editing summary never detaches the source."""
+
+    conclusion_id: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+    anchor: SourceAnchor
+
+
+def rephrase_conclusion(link: ConclusionLink, new_summary: str) -> ConclusionLink:
+    """D8: Update summary text while guaranteeing the original immutable SourceAnchor stays intact."""
+    clean = new_summary.strip()
+    if not clean:
+        raise ValueError("Updated summary cannot be empty")
+    return ConclusionLink(conclusion_id=link.conclusion_id, summary=clean, anchor=link.anchor)

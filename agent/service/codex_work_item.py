@@ -779,3 +779,167 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             tenant_id=view.tenant_id, session_id=view.session_id, run_id=view.run_id,
             request_id=interruption.intent.request_id, writer_id=view.writer_id, fence_token=view.fence_epoch,
         )
+
+
+# ── Stage 3 · Batch 2 (E6, E7, E8, F7, F8): Release guide, pilot rollout, tool swap, env fault & hidden checks ──
+
+
+@dataclass(frozen=True)
+class OpenableReleaseNote:
+    """E6: Self-contained instructions to open, test with sample data, and roll back a delivered build."""
+
+    candidate_commit: str
+    base_commit: str
+    open_command: str
+    sample_data: str
+    rollback_command: str
+
+    def render_markdown(self) -> str:
+        return (
+            f"### 可直接打开的交付说明（候选 `{self.candidate_commit[:12]}`）\n"
+            f"- **打开方式**：`{self.open_command}`\n"
+            f"- **样例数据**：{self.sample_data}\n"
+            f"- **撤回方式**：`{self.rollback_command}`"
+        )
+
+
+def build_openable_release_note(
+    *,
+    candidate_commit: str,
+    base_commit: str,
+    open_command: str,
+    sample_data: str,
+) -> OpenableReleaseNote:
+    """E6: Produce a standalone open/sample/rollback guide for the user."""
+    if not open_command.strip() or not sample_data.strip():
+        raise ValueError("Release note requires open_command and sample_data")
+    return OpenableReleaseNote(
+        candidate_commit=candidate_commit.strip(),
+        base_commit=base_commit.strip(),
+        open_command=open_command.strip(),
+        sample_data=sample_data.strip(),
+        rollback_command=f"git checkout {base_commit.strip()}",
+    )
+
+
+async def run_incremental_rollout(
+    steps: list[str],
+    execute_step: Any,
+) -> dict[str, Any]:
+    """E7: Verify the first pilot path before starting any subsequent batch edits."""
+    completed: list[str] = []
+    failed_step = ""
+    for idx, step in enumerate(steps):
+        ok = bool(await execute_step(step))
+        if ok:
+            completed.append(step)
+            continue
+        failed_step = step
+        return {
+            "passed": False,
+            "completed": completed,
+            "failed_step": failed_step,
+            "skipped": list(steps[idx + 1:]),
+        }
+    return {"passed": True, "completed": completed, "failed_step": "", "skipped": []}
+
+
+@dataclass(frozen=True)
+class ToolBenchmarkRun:
+    """One measured run of an old or candidate tool on the exact same input (E8)."""
+
+    tool_name: str
+    input_digest: str
+    passed: bool
+    score: float
+    latency_ms: float
+
+
+def evaluate_tool_replacement(
+    old_run: ToolBenchmarkRun,
+    new_run: ToolBenchmarkRun,
+    *,
+    active_registry: dict[str, str],
+) -> dict[str, Any]:
+    """E8: Replace an existing tool only after proving the new tool beats it on identical input."""
+    if old_run.input_digest != new_run.input_digest:
+        raise ValueError("Tool comparison requires identical input_digest")
+    better = new_run.passed and (
+        (not old_run.passed)
+        or (new_run.score > old_run.score)
+        or (new_run.score == old_run.score and new_run.latency_ms < old_run.latency_ms)
+    )
+    retired_old = False
+    if better:
+        active_registry.pop(old_run.tool_name, None)
+        active_registry[new_run.tool_name] = "active"
+        retired_old = True
+    return {
+        "replaced": better,
+        "retired_old": retired_old,
+        "old_tool": old_run.tool_name,
+        "new_tool": new_run.tool_name,
+        "input_digest": old_run.input_digest,
+        "before": {"passed": old_run.passed, "score": old_run.score, "latency_ms": old_run.latency_ms},
+        "after": {"passed": new_run.passed, "score": new_run.score, "latency_ms": new_run.latency_ms},
+        "active_tools": sorted(active_registry),
+    }
+
+
+_ENV_FAULT_MARKERS = (
+    "modulenotfounderror",
+    "command not found",
+    "no such file or directory",
+    "connecterror",
+    "connection refused",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "timed out",
+    "sslerror",
+)
+
+
+def classify_failure_origin(
+    *,
+    exit_code: int,
+    output: str,
+    error_code: str = "",
+) -> dict[str, Any]:
+    """F7: Separate environment/network/dependency failures from program bugs."""
+    if exit_code == 0 and not error_code:
+        return {"origin": "none", "send_to_programmer": False, "impact": ""}
+    lower = f"{error_code} {output}".casefold()
+    env_codes = {"EXECUTION_ENVIRONMENT_UNAVAILABLE", "PROVIDER_UNAVAILABLE", "CODEX_QUOTA", "VERIFICATION_TIMEOUT"}
+    is_env = error_code in env_codes or any(marker in lower for marker in _ENV_FAULT_MARKERS)
+    if is_env:
+        return {
+            "origin": "environment_fault",
+            "send_to_programmer": False,
+            "impact": "受阻于依赖缺失、断网或运行环境故障，不是程序缺陷，不退回开发者重写",
+        }
+    return {
+        "origin": "code_defect",
+        "send_to_programmer": True,
+        "impact": "程序逻辑或实现未通过约定验收，可附失败证据定向返工",
+    }
+
+
+async def run_hidden_acceptance_check(
+    repository: Path,
+    candidate_commit: str,
+    *,
+    visible_command: str,
+    hidden_command: str,
+) -> dict[str, Any]:
+    """F8: Run both visible and unseen hidden normal-usage checks on the same candidate commit."""
+    vis = await verify_baseline_check(repository, candidate_commit, visible_command)
+    hid = await verify_baseline_check(repository, candidate_commit, hidden_command)
+    return {
+        "candidate_commit": candidate_commit,
+        "visible_passed": vis.exit_code == 0,
+        "hidden_passed": hid.exit_code == 0,
+        "overall_passed": vis.exit_code == 0 and hid.exit_code == 0,
+        "hardcoded_suspected": vis.exit_code == 0 and hid.exit_code != 0,
+        "visible_output": vis.output,
+        "hidden_output": hid.output,
+    }

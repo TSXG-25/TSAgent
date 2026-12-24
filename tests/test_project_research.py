@@ -1055,3 +1055,79 @@ def test_round2_empty_hits_triggers_short_query_retry(monkeypatch):
     assert r2_plans == [1, 2]
     assert len(draft.accepted_facts) == 2
     assert draft.status == "completed"
+
+
+def test_llama_cpp_research_disables_thinking_and_isolates_single_skill_truncation(monkeypatch):
+    """Root-cause regression: llama.cpp structured calls pass enable_thinking=False and a single
+    truncated skill inspection does not abort the entire research run."""
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    seen_payloads: list[dict] = []
+
+    def respond_llama(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        return httpx.Response(200, json={
+            "model": "sc117-qwen4-35b",
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+                "purpose": "生成研究想法", "limits": "仅只读", "required_tools": ["read_file"],
+            })}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 30},
+        })
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond_llama), **kw))
+
+    result, _ = asyncio.run(research._ask_local_research(
+        "inspect", {"name": "s1"}, research.SkillInspection, stage="inspect_skill:s1", max_tokens=1536,
+    ))
+    assert result.purpose == "生成研究想法"
+    assert seen_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen_payloads[0]["max_tokens"] == 1536
+
+    # Also verify a single skill truncation during collect_topic_evidence does not abort facts/other skills
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+
+    def respond_gh(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            return httpx.Response(200, json={"items": [{
+                "full_name": "org/two-skills", "default_branch": "main",
+                "license": {"spdx_id": "MIT"}, "description": "Two skills",
+                "pushed_at": "2026-12-20T00:00:00Z", "html_url": "https://github.com/org/two-skills",
+            }]})
+        if request.url.host == "api.github.com" and request.url.path == "/repos/org/two-skills/git/trees/main":
+            return httpx.Response(200, json={"sha": "abcd1234", "tree": [
+                {"path": "README.md", "type": "blob"},
+                {"path": "skills/broken/SKILL.md", "type": "blob"},
+                {"path": "skills/good/SKILL.md", "type": "blob"},
+            ]})
+        if request.url.host == "raw.githubusercontent.com":
+            if request.url.path.endswith("README.md"):
+                return httpx.Response(200, text="Two-skills repo demonstrates isolated skill inspection.\n")
+            if "broken" in request.url.path:
+                return httpx.Response(200, text="---\nname: broken-skill\ndescription: huge\n---\n" + ("detailed instructions " * 10))
+            return httpx.Response(200, text="---\nname: good-skill\ndescription: clean\n---\n" + ("clear instructions " * 10))
+        pytest.fail(f"Unexpected URL: {request.url}")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond_gh), **kw))
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage.startswith("research_plan_"):
+            return schema.model_validate({"queries": [{"kind": "skill", "terms": "two skills", "strategy": "test"}]}), {"stage": stage}
+        if stage == "inspect_skill:broken-skill":
+            raise ValueError("inspect_skill:broken-skill response incomplete: length (limit=1536)")
+        if stage == "inspect_skill:good-skill":
+            assert max_tokens == 1536
+            return schema.model_validate({"purpose": "正常技能", "limits": "无", "required_tools": []}), {"stage": stage}
+        if stage == "extract_facts":
+            sid = int(next(iter(data["materials"])))
+            line = int(next(iter(data["materials"][sid]["lines"])))
+            return schema.model_validate({"facts": [{"source_id": sid, "line": line, "fact": "提取成功", "relevance": "ok"}], "gaps": []}), {"stage": stage}
+        raise AssertionError(stage)
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+    packet = asyncio.run(research.collect_topic_evidence("测试技能截断容错", max_retry_rounds=1))
+    assert [s.name for s in packet.skills] == ["good-skill"]
+    assert len(packet.facts) == 1
+    assert any("broken-skill" in n for n in packet.notes)

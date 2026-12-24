@@ -429,3 +429,242 @@ def clear_facts(user_id: str, *, scope: str | None = None) -> None:
                 "DELETE FROM facts WHERE user_id = ? AND scope = ?",
                 (user_id, scope),
             )
+
+
+# ── Stage 3 · Batch 4 (J2, J3, J4, J5, J7, J8): Memory moments, scope isolation, history, deletion, Blackhole & lessons ──
+
+MEMORABLE_MOMENTS = frozenset({"adopt", "reject", "explicit_feedback", "postmortem"})
+BLACKHOLE_SCOPE = "blackhole"
+
+
+def _ensure_stage3_memory_tables(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS fact_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            category TEXT NOT NULL,
+            key TEXT NOT NULL,
+            previous_value TEXT NOT NULL,
+            previous_source_kind TEXT NOT NULL,
+            previous_revision INTEGER NOT NULL,
+            archived_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS failure_lessons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            error_signature TEXT NOT NULL,
+            fix_summary TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            times_applied INTEGER NOT NULL DEFAULT 0,
+            last_applied_run_id TEXT NOT NULL DEFAULT '',
+            last_outcome TEXT NOT NULL DEFAULT 'unused',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+
+def record_memorable_moment(
+    user_id: str,
+    *,
+    moment: str,
+    category: str,
+    key: str,
+    value: str,
+    provenance: str,
+    source_ref: str,
+    scope: str = "user",
+) -> dict[str, Any] | None:
+    """J2: Extract memory ONLY on adopt/reject/explicit_feedback/postmortem; small talk creates 0 rows."""
+    if moment not in MEMORABLE_MOMENTS:
+        return None
+    return update_scoped_preference(
+        user_id,
+        category=category,
+        key=key,
+        value=value,
+        scope=scope,
+        provenance=provenance,
+        source_ref=source_ref,
+    )
+
+
+def project_scope(project_id: str) -> str:
+    clean = project_id.strip()
+    if not clean:
+        raise ValueError("project_id is required")
+    return f"project:{clean}"
+
+
+def update_scoped_preference(
+    user_id: str,
+    *,
+    category: str,
+    key: str,
+    value: str,
+    scope: str,
+    provenance: str,
+    source_ref: str,
+) -> dict[str, Any]:
+    """J3 + J4: Respect scope boundaries (ephemeral never overwrites long-term user prefs) and keep history."""
+    if provenance not in FACT_PROVENANCES:
+        raise ValueError(f"Unsupported provenance '{provenance}'")
+    if provenance == "model_inference" and (
+        category.strip().lower() in _PERSONAL_PREF_CATEGORIES or scope == "user"
+    ):
+        raise ValueError("模型推断不能自动写入你的固定个人偏好，须由本人明确确认")
+    if scope == "ephemeral":
+        # One-off temporary instruction is returned for the current turn only, never overwriting long-term prefs
+        return {"ephemeral": True, "scope": "ephemeral", "key": key, "value": value}
+    _init_facts_db()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        prev = conn.execute(
+            """SELECT value, source_kind, revision FROM facts
+               WHERE user_id = ? AND scope = ? AND category = ? AND key = ?""",
+            (user_id, scope, category.strip(), key.strip()),
+        ).fetchone()
+        if prev is not None and str(prev[0]) != str(value).strip():
+            conn.execute(
+                """INSERT INTO fact_history
+                   (user_id, scope, category, key, previous_value, previous_source_kind, previous_revision)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, scope, category.strip(), key.strip(), str(prev[0]), str(prev[1]), int(prev[2])),
+            )
+    return _persist_fact(
+        user_id,
+        category.strip(),
+        key.strip(),
+        value,
+        scope=scope,
+        action="UPDATE",
+        evidence_id=f"{provenance}:{source_ref}",
+        source_kind=provenance,
+        source_ref=source_ref,
+    )
+
+
+def get_fact_history(user_id: str, *, scope: str, category: str, key: str) -> list[dict[str, Any]]:
+    """J4: Read archived prior preference values for the same scope."""
+    _init_facts_db()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        rows = conn.execute(
+            """SELECT previous_value, previous_source_kind, previous_revision, archived_at
+               FROM fact_history
+               WHERE user_id = ? AND scope = ? AND category = ? AND key = ?
+               ORDER BY id ASC""",
+            (user_id, scope, category, key),
+        ).fetchall()
+    return [
+        {"value": str(r[0]), "source_kind": str(r[1]), "revision": int(r[2]), "archived_at": str(r[3])}
+        for r in rows
+    ]
+
+
+def get_scoped_preferences(
+    user_id: str, *, project_id: str | None = None, include_blackhole: bool = False,
+) -> dict[str, str]:
+    """J3 + J7: Combine global user preferences with ONLY the specified project's habits (never Blackhole unless isolated)."""
+    merged: dict[str, str] = {}
+    for rec in list_fact_records(user_id, scope="user", limit=200):
+        if rec["source_kind"] == "model_inference":
+            continue
+        merged[f"{rec['category']}.{rec['key']}"] = rec["value"]
+    if project_id:
+        for rec in list_fact_records(user_id, scope=project_scope(project_id), limit=200):
+            merged[f"{rec['category']}.{rec['key']}"] = rec["value"]
+    if include_blackhole:
+        for rec in list_fact_records(f"blackhole:{user_id}", scope=BLACKHOLE_SCOPE, limit=200):
+            merged[f"{rec['category']}.{rec['key']}"] = rec["value"]
+    return merged
+
+
+def forget_fact_completely(
+    user_id: str, category: str, key: str, *, scope: str | None = None,
+) -> bool:
+    """J5: Delete fact and its archived history so subsequent generations never retrieve it."""
+    removed = forget_fact(user_id, category, key, scope=scope)
+    _init_facts_db()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        if scope is None:
+            conn.execute(
+                "DELETE FROM fact_history WHERE user_id = ? AND category = ? AND key = ?",
+                (user_id, category, key),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM fact_history WHERE user_id = ? AND scope = ? AND category = ? AND key = ?",
+                (user_id, scope, category, key),
+            )
+    return removed
+
+
+def enforce_blackhole_isolation(
+    *, provider_mode: str, target_surface: str,
+) -> None:
+    """J7: Blackhole may only use local Qwen and never share content with external workbenches, cloud, or daily briefs."""
+    if provider_mode not in {"ollama", "llama_cpp"}:
+        raise PermissionError("黑洞私人区仅允许本地千问模型，禁止外发云端")
+    if target_surface in {"cloud", "daily_brief", "external_workbench"}:
+        raise PermissionError(f"黑洞私人区内容禁止进入 {target_surface}")
+
+
+def record_failure_lesson(
+    user_id: str, *, error_signature: str, fix_summary: str, evidence_ref: str,
+) -> int:
+    """J8: Link a verified failure signature to the fix that resolved it."""
+    if not error_signature.strip() or not fix_summary.strip() or not evidence_ref.strip():
+        raise ValueError("Failure lesson requires error_signature, fix_summary, and evidence_ref")
+    _init_facts_db()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        cur = conn.execute(
+            """INSERT INTO failure_lessons (user_id, error_signature, fix_summary, evidence_ref)
+               VALUES (?, ?, ?, ?)""",
+            (user_id, error_signature.strip(), fix_summary.strip(), evidence_ref.strip()),
+        )
+        assert cur.lastrowid is not None
+        return int(cur.lastrowid)
+
+
+def recall_failure_lessons(user_id: str, query: str) -> list[dict[str, Any]]:
+    """J8: Retrieve matching past failure lessons with original evidence."""
+    _init_facts_db()
+    needle = query.strip().casefold()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        rows = conn.execute(
+            """SELECT id, error_signature, fix_summary, evidence_ref, times_applied, last_applied_run_id, last_outcome
+               FROM failure_lessons WHERE user_id = ? ORDER BY id DESC""",
+            (user_id,),
+        ).fetchall()
+    return [
+        {
+            "lesson_id": int(r[0]),
+            "error_signature": str(r[1]),
+            "fix_summary": str(r[2]),
+            "evidence_ref": str(r[3]),
+            "times_applied": int(r[4]),
+            "last_applied_run_id": str(r[5]),
+            "last_outcome": str(r[6]),
+        }
+        for r in rows
+        if not needle or needle in str(r[1]).casefold() or needle in str(r[2]).casefold()
+    ]
+
+
+def mark_lesson_applied(lesson_id: int, *, run_id: str, applied: bool) -> None:
+    """J8: Record whether a recalled failure lesson was actually used on a later task."""
+    _init_facts_db()
+    with sqlite3.connect(FACTS_DB_PATH) as conn:
+        _ensure_stage3_memory_tables(conn)
+        conn.execute(
+            """UPDATE failure_lessons
+               SET times_applied = times_applied + ?, last_applied_run_id = ?, last_outcome = ?
+               WHERE id = ?""",
+            (1 if applied else 0, run_id, "applied" if applied else "skipped", int(lesson_id)),
+        )

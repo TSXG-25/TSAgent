@@ -108,6 +108,8 @@ emit(type='item.completed', item={'id': 'one', 'type': 'agent_message', 'text': 
 emit(type='turn.completed')
 """)
     codex.chmod(0o755)
+    from agent.memory import long_term
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("TSAGENT_ALLOW_LOCAL_EXECUTION", "1")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key-in-parent")
@@ -862,6 +864,45 @@ def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path,
             assert "git checkout" in text
             baseline = git(project, "rev-parse", "HEAD")
             assert f"git checkout {baseline}" in text
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_failure_lessons_recalled_at_dispatch_and_marked_on_pass(tmp_path, project):
+    """J8 live loop: seed a lesson for the verification command, dispatch recalls it into the
+    attempt, and a passing verification marks it applied."""
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            from agent.memory import long_term
+            lid = long_term.record_failure_lesson(
+                f"{TENANT}:{USER}",
+                error_signature="python tests/verify.py :: exit 1 :: AssertionError: bad candidate v3",
+                fix_summary="保持已通过交互，只修正候选取值口径",
+                evidence_ref="run-seed:abc",
+            )
+            other = long_term.record_failure_lesson(
+                f"{TENANT}:{USER}",
+                error_signature="pytest tests/other.py :: exit 1 :: unrelated failure",
+                fix_summary="无关教训不应被召回",
+                evidence_ref="run-seed:def",
+            )
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            handle = await start(dispatcher, item, "lessons-loop")
+            final = await stopped_run(dispatcher, handle)
+            assert final["status"] == "COMPLETED"
+            recalled = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "python tests/verify.py")
+            mine = [row for row in recalled if row["lesson_id"] == lid][0]
+            assert mine["times_applied"] == 1
+            assert mine["last_applied_run_id"] == handle["run_id"]
+            assert mine["last_outcome"] == "applied"
+            unrelated = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "other.py")[0]
+            assert unrelated["times_applied"] == 0
         finally:
             await dispatcher.close()
             store.close()

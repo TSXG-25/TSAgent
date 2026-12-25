@@ -1413,6 +1413,12 @@ class AgentService:
         notifications = await self._collect_key_notifications(
             tenant_id=request.tenant_id, user_id=request.user_id,
         )
+        # J7: blackhole memory content never enters the daily-brief surface
+        from agent.memory.egress import assert_no_blackhole_egress
+        assert_no_blackhole_egress(
+            {"brief": brief, "notifications": notifications},
+            provider_mode="ollama", target_surface="daily_brief",
+        )
         return MorningBriefResult(
             generated_at=self._timestamp(),
             summary=str(brief.get("markdown") or ""),
@@ -1804,6 +1810,23 @@ class AgentService:
                         tenant_id=request.tenant_id, user_id=request.user_id, task_id=item.task_id,
                         coordinator_model="gpt-6-luna",
                     )
+                    # J8: recall verified failure lessons for this project's verification surface
+                    # so a repeated dispatch avoids known pitfalls instead of paying for them again
+                    from agent.memory.long_term import recall_failure_lessons
+                    lessons = await asyncio.to_thread(
+                        recall_failure_lessons, f"{request.tenant_id}:{request.user_id}", item.verification_command,
+                    )
+                    recalled_ids: tuple[int, ...] = ()
+                    if lessons:
+                        included = lessons[:3]
+                        recalled_ids = tuple(int(l["lesson_id"]) for l in included)
+                        lesson_lines = "\n".join(
+                            f"- 错误特征：{l['error_signature'][:160]}\n  修复经验：{l['fix_summary'][:240]}"
+                            for l in included
+                        )
+                        feedback = (feedback + "\n" if feedback else "") + (
+                            "历史同类失败教训（仅供规避已知坑点，不扩大任务范围或授权）：\n" + lesson_lines
+                        )
                     attempt = CodexWorkItemAttempt(
                         task_id=item.task_id, goal=item.goal,
                         repository_root=item.repository_root, base_commit=base_commit,
@@ -1814,6 +1837,8 @@ class AgentService:
                         trial_run_id=trial_run_id, review_run_id=review_run_id, vision_model=vision_model,
                         dispatch_reason=dispatch_reason,
                         identity_context=render_identity_constraint(identity_ctx),
+                        recalled_lesson_ids=recalled_ids,
+                        user_id=request.user_id,
                     )
                     recorded = StartRunRequest(
                         tenant_id=request.tenant_id, user_id=request.user_id, session_id=item.session_id,
@@ -3635,10 +3660,11 @@ class AgentService:
         self._ensure_open()
         import asyncio
 
-        from ..memory.long_term import forget_fact
+        from ..memory.long_term import forget_fact_completely
 
+        # J5: 「忘记」必须同时清除主表与关联历史归档，后续生成永不再检索到
         removed = await asyncio.to_thread(
-            forget_fact,
+            forget_fact_completely,
             f"{request.tenant_id}:{request.user_id}",
             request.category,
             request.key,

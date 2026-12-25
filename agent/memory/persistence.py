@@ -124,19 +124,40 @@ class MemoryPersistenceBoundary:
         try:
             receipt: dict[str, Any]
             if decision.memory_type in {"fact", "preference"}:
-                from agent.memory.long_term import _persist_fact
+                # J1: all fact/preference writes pass the provenance gate — unconfirmed
+                # model inferences never become fixed personal preferences silently.
+                from agent.memory.long_term import _PERSONAL_PREF_CATEGORIES, record_provenanced_fact
 
                 category, key = decision.canonical_key.split(".", 1)
-                receipt = _persist_fact(
+                # The learning layer speaks `user_statement` / `user_confirmed_resolution`;
+                # the provenance gate stores the canonical FACT_PROVENANCES vocabulary.
+                _PROVENANCE_MAP = {"user_statement": "user_stated", "user_confirmed_resolution": "user_stated"}
+                provenance = _PROVENANCE_MAP.get(
+                    decision.provenance["source_kind"], decision.provenance["source_kind"],
+                )
+                if provenance == "model_inference" and (
+                    category.strip().lower() in _PERSONAL_PREF_CATEGORIES or decision.scope == "user"
+                ):
+                    return MemoryCommitEvidence(
+                        committed=False,
+                        action=decision.action,
+                        store=store_name,
+                        scope=decision.scope,
+                        canonical_key=decision.canonical_key,
+                        evidence_id=evidence_id,
+                        reason_code="INFERENCE_NOT_PROMOTED",
+                        error="模型推断不能自动写入你的固定个人偏好，须由本人明确确认",
+                    )
+                receipt = record_provenanced_fact(
                     policy.namespace,
                     category,
                     key,
                     decision.value,
+                    provenance=provenance,
+                    source_ref=decision.provenance["source_ref"],
+                    evidence_id=evidence_id,
                     scope=decision.scope,
                     action=decision.action,
-                    evidence_id=evidence_id,
-                    source_kind=decision.provenance["source_kind"],
-                    source_ref=decision.provenance["source_ref"],
                 )
             elif decision.memory_type == "summary":
                 from agent.memory.long_term import _persist_summary

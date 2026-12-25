@@ -54,6 +54,8 @@ class CodexWorkItemAttempt:
     review_run_id: str = ""
     dispatch_reason: str = ""
     identity_context: str = ""
+    recalled_lesson_ids: tuple[int, ...] = ()
+    user_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -836,7 +838,29 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                     summary += f"\n返工决策：{followup.reason}\n{followup.rework_ticket.render_feedback()}"
                 else:
                     summary += f"\n返工决策：{followup.reason}"
+                # J8: persist the verified failure signature linked to the corrective decision
+                # so future dispatches to this project recall the lesson instead of repeating it
+                from agent.memory.long_term import record_failure_lesson
+                first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
+                error_signature = f"{attempt.verification_command} :: exit {receipt.exit_code} :: {first_line[:160]}"
+                fix_summary = (
+                    followup.rework_ticket.render_feedback()[:400]
+                    if followup.action == "rework" and followup.rework_ticket is not None
+                    else followup.reason[:400]
+                )
+                await asyncio.to_thread(
+                    record_failure_lesson,
+                    f"{view.tenant_id}:{attempt.user_id}",
+                    error_signature=error_signature,
+                    fix_summary=fix_summary,
+                    evidence_ref=f"{view.run_id}:{receipt.candidate_commit}",
+                )
         else:
+            # J8: a passing verification after recalled lessons confirms the lesson was applied
+            if attempt.recalled_lesson_ids:
+                from agent.memory.long_term import mark_lesson_applied
+                for lesson_id in attempt.recalled_lesson_ids:
+                    await asyncio.to_thread(mark_lesson_applied, int(lesson_id), run_id=view.run_id, applied=True)
             # E6: passing deliveries ship with open/rollback instructions the user can act on directly
             note = build_openable_release_note(
                 candidate_commit=receipt.candidate_commit,

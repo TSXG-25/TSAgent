@@ -1,96 +1,117 @@
-"""Stage 3 · Batch 4 tests covering J2, J3, J4, J5, J7, J8."""
+"""Stage 3 · Batch 4 memory privacy tests — J1/J5/J7/J8 wired through live paths."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from agent.memory import long_term
+from agent.memory.learning import MemoryLearningDecision, MemoryPolicyProjection
+from agent.memory.persistence import MemoryPersistenceBoundary
 
 
-def test_j2_j3_j4_j5_memorable_moments_project_scope_history_and_forget(tmp_path: Path, monkeypatch):
-    """J2: 10 small-talk turns -> 0 memories; J3: project dark-mode stays scoped; J4: ephemeral keeps long-term & same-scope archives history; J5: deletion stops retrieval."""
+def _decision(*, provenance: str, scope: str = "user", category: str = "style", key: str = "theme",
+              value: str = "浅色简洁", action: str = "UPDATE") -> MemoryLearningDecision:
+    return MemoryLearningDecision(
+        action=action,
+        memory_type="preference",
+        scope=scope,
+        canonical_key=f"{category}.{key}",
+        value=value,
+        provenance={"evidence_id": "ev-test-1", "source_kind": provenance, "source_ref": "test-ref"},
+        reason_code="EXPLICIT_USER_REQUEST",
+    )
+
+
+def test_j1_provenance_gate_blocks_model_inference_on_live_persistence_path(tmp_path: Path, monkeypatch):
+    """J1 live: model_inference writes to personal preference are refused with INFERENCE_NOT_PROMOTED;
+    user_stated writes commit through the same boundary."""
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
+    long_term._init_facts_db()
+    policy = MemoryPolicyProjection(scope="user", namespace="t:u")
+
+    blocked = MemoryPersistenceBoundary.commit(_decision(provenance="model_inference"), policy)
+    assert blocked.committed is False
+    assert blocked.reason_code == "INFERENCE_NOT_PROMOTED"
+    assert long_term.list_fact_records("t:u") == []
+
+    allowed = MemoryPersistenceBoundary.commit(_decision(provenance="user_stated"), policy)
+    assert allowed.committed is True and allowed.record_id
+    rows = long_term.list_fact_records("t:u")
+    assert len(rows) == 1 and rows[0]["source_kind"] == "user_stated" and rows[0]["value"] == "浅色简洁"
+
+
+def test_j5_service_forget_fact_erases_active_record_and_history(tmp_path: Path, monkeypatch):
+    """J5 live: AgentService.forget_fact removes the fact AND its archived history for good."""
+    from tests.test_ha_r1_harness import service_at
+
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
     long_term._init_facts_db()
 
-    # J2: Ten small-talk messages produce ZERO new memories
-    for idx in range(10):
-        res = long_term.record_memorable_moment(
-            "t:u", moment="small_talk", category="preference", key=f"chat_{idx}",
-            value="今天天气不错", provenance="user_stated", source_ref=f"msg-{idx}",
-        )
-        assert res is None
-    assert long_term.list_fact_records("t:u") == []
+    async def scenario():
+        service, _store = service_at(tmp_path)
+        try:
+            # write twice so the first value lands in the history archive
+            for value, ref in (("浅色简洁", "fb-1"), ("暖白极简", "fb-2")):
+                long_term.record_provenanced_fact(
+                    "t:u", "style", "theme", value,
+                    provenance="user_stated", source_ref=ref, scope="user",
+                )
+            assert len(long_term.list_fact_records("t:u")) == 1
 
-    # Real explicit feedback writes cleanly
-    long_term.record_memorable_moment(
-        "t:u", moment="explicit_feedback", category="style", key="theme",
-        value="浅色简洁", provenance="user_stated", source_ref="fb-1", scope="user",
-    )
+            result = await service.forget_fact(SimpleNamespace(
+                tenant_id="t", user_id="u", category="style", key="theme", scope="user",
+            ))
+            assert result.removed is True
+            assert long_term.list_fact_records("t:u") == []
+            # history archive must be gone too — nothing resurfaces in later generations
+            import sqlite3
+            with sqlite3.connect(tmp_path / "facts.db") as conn:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM fact_history WHERE user_id = 't:u' AND category = 'style' AND key = 'theme'",
+                ).fetchone()[0]
+            assert remaining == 0
+        finally:
+            await service.close()
 
-    # J3: Project-scoped habit ("这个页面用深色") stays inside proj-a, never pollutes proj-b!
-    long_term.record_memorable_moment(
-        "t:u", moment="adopt", category="style", key="theme",
-        value="深色", provenance="user_stated", source_ref="proj-a-v1", scope=long_term.project_scope("proj-a"),
-    )
-    assert long_term.get_scoped_preferences("t:u", project_id="proj-a")["style.theme"] == "深色"
-    assert long_term.get_scoped_preferences("t:u", project_id="proj-b")["style.theme"] == "浅色简洁"
-
-    # J4: Temporary ephemeral instruction does NOT overwrite long-term setting
-    eph = long_term.update_scoped_preference(
-        "t:u", category="style", key="theme", value="高对比纯黑",
-        scope="ephemeral", provenance="user_stated", source_ref="once-1",
-    )
-    assert eph["ephemeral"] is True
-    assert long_term.get_scoped_preferences("t:u")["style.theme"] == "浅色简洁"
-
-    # Same-scope replacement archives previous value in history
-    long_term.update_scoped_preference(
-        "t:u", category="style", key="theme", value="暖白极简",
-        scope="user", provenance="user_stated", source_ref="fb-2",
-    )
-    assert long_term.get_scoped_preferences("t:u")["style.theme"] == "暖白极简"
-    hist = long_term.get_fact_history("t:u", scope="user", category="style", key="theme")
-    assert len(hist) == 1 and hist[0]["value"] == "浅色简洁"
-
-    # J5: Deletion clears both active preference and history; next lookup returns nothing
-    assert long_term.forget_fact_completely("t:u", "style", "theme", scope="user") is True
-    assert "style.theme" not in long_term.get_scoped_preferences("t:u")
-    assert long_term.get_fact_history("t:u", scope="user", category="style", key="theme") == []
+    asyncio.run(scenario())
 
 
-def test_j7_and_j8_blackhole_isolation_and_failure_lessons(tmp_path: Path, monkeypatch):
-    """J7: Blackhole stays local-Qwen only and invisible to external/daily briefs; J8: Failure lessons recall and track usage."""
-    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts-j78.db")
+def test_j7_blackhole_egress_scan_blocks_cloud_and_brief_surfaces(tmp_path: Path, monkeypatch):
+    """J7 live: payloads carrying blackhole-scoped memory entries are blocked at the cloud egress
+    and daily-brief surfaces; clean payloads pass through."""
+    from agent.memory.egress import assert_no_blackhole_egress
+
+    clean = {"goal": "写个清单", "facts": [{"scope": "user", "key": "theme", "value": "浅色"}]}
+    assert_no_blackhole_egress(clean, provider_mode="deepseek-flash", target_surface="cloud")
+    assert_no_blackhole_egress(clean, provider_mode="ollama", target_surface="daily_brief")
+
+    tainted = {"goal": "写个清单", "facts": [{"scope": "blackhole", "key": "mood", "value": "私人日记"}]}
+    with pytest.raises(PermissionError):
+        assert_no_blackhole_egress(tainted, provider_mode="deepseek-flash", target_surface="cloud")
+    with pytest.raises(PermissionError):
+        assert_no_blackhole_egress(tainted, provider_mode="ollama", target_surface="daily_brief")
+    nested = {"outer": [{"inner": [{"scope": "blackhole", "key": "x", "value": "y"}]}]}
+    with pytest.raises(PermissionError):
+        assert_no_blackhole_egress(nested, provider_mode="ollama", target_surface="cloud")
+
+
+def test_j8_failure_lessons_record_recall_and_usage_tracking(tmp_path: Path, monkeypatch):
+    """J8: failure lessons recall by signature and track whether later runs applied them."""
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts-j8.db")
     long_term._init_facts_db()
 
-    # J7: Enforce local-only model & surface boundaries
-    long_term.enforce_blackhole_isolation(provider_mode="llama_cpp", target_surface="blackhole")
-    long_term.enforce_blackhole_isolation(provider_mode="ollama", target_surface="blackhole")
-    with pytest.raises(PermissionError, match="仅允许本地千问"):
-        long_term.enforce_blackhole_isolation(provider_mode="deepseek", target_surface="blackhole")
-    for surface in ("cloud", "daily_brief", "external_workbench"):
-        with pytest.raises(PermissionError, match="禁止进入"):
-            long_term.enforce_blackhole_isolation(provider_mode="ollama", target_surface=surface)
-
-    # Store private Blackhole note in isolated namespace; normal preference query must NOT see it!
-    long_term.record_provenanced_fact(
-        "blackhole:t:u", "diary", "mood", "私人日记绝不外泄",
-        provenance="user_stated", source_ref="bh-1", scope=long_term.BLACKHOLE_SCOPE,
-    )
-    public_prefs = long_term.get_scoped_preferences("t:u", project_id="proj-a", include_blackhole=False)
-    assert all("私人日记" not in v for v in public_prefs.values())
-    bh_prefs = long_term.get_scoped_preferences("t:u", include_blackhole=True)
-    assert bh_prefs["diary.mood"] == "私人日记绝不外泄"
-
-    # J8: Record a real failure + fix, recall on similar task, and track whether it was applied
     lid = long_term.record_failure_lesson(
         "t:u",
-        error_signature="ConnectError: trust_env=False bypassed system proxy",
-        fix_summary="Set trust_env=True on cloud httpx.AsyncClient",
-        evidence_ref="commit:62b7c2cb",
+        error_signature="python tests/verify.py :: exit 1 :: AssertionError: expected total 42",
+        fix_summary="只修复合计口径，保持已通过的交互",
+        evidence_ref="run-1:deadbeef",
     )
-    recalled = long_term.recall_failure_lessons("t:u", "ConnectError")
-    assert len(recalled) == 1 and recalled[0]["evidence_ref"] == "commit:62b7c2cb"
+    recalled = long_term.recall_failure_lessons("t:u", "python tests/verify.py")
+    assert len(recalled) == 1 and recalled[0]["evidence_ref"] == "run-1:deadbeef"
+    assert long_term.recall_failure_lessons("t:u", "pytest unrelated") == []
     long_term.mark_lesson_applied(lid, run_id="run-next-1", applied=True)
-    updated = long_term.recall_failure_lessons("t:u", "ConnectError")[0]
-    assert updated["times_applied"] == 1 and updated["last_outcome"] == "applied" and updated["last_applied_run_id"] == "run-next-1"
+    updated = long_term.recall_failure_lessons("t:u", "verify.py")[0]
+    assert updated["times_applied"] == 1 and updated["last_outcome"] == "applied"

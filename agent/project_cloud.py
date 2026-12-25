@@ -42,6 +42,9 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
         raise ValueError("Missing OGROUTER_API_KEY" if gateway else "Missing DeepSeek key")
     headers = {"Authorization": f"Bearer {key}"}
     url = GATEWAY if gateway else llm.DEEPSEEK_BASE_URL
+    # J7: blackhole memory content never leaves for a cloud endpoint
+    from agent.memory.egress import assert_no_blackhole_egress
+    assert_no_blackhole_egress(data, provider_mode=model, target_surface="cloud")
     system += "\n只输出一个 JSON 对象，遵守以下 JSON Schema：" + json.dumps(schema, ensure_ascii=False)
     text = json.dumps(data, ensure_ascii=False)
     # Bound the two messages by UTF-8 byte count plus envelope. Images have a

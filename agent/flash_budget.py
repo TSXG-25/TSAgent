@@ -49,6 +49,20 @@ def _ledger_path(allocation: Allocation | None = None) -> Path:
     return allocation.ledger if allocation else Path.home() / ".tsagent" / "flash-planning.sqlite"
 
 
+def allocation_for_store(store_path: str | Path) -> Allocation:
+    """Per-work-item cost ledger colocated with the runtime store's directory.
+
+    Production runs rooted at ``~/.tsagent/runtime.db`` therefore keep using
+    ``~/.tsagent/flash-planning.sqlite``, while isolated test/acceptance stores
+    write their own sibling ledger and never touch the host file.
+    """
+    return Allocation(
+        month=month_now(),
+        limit=LIMIT,
+        ledger=Path(store_path).resolve().parent / "flash-planning.sqlite",
+    )
+
+
 def _ensure_schema(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS charges(
         id INTEGER PRIMARY KEY, month TEXT, stage TEXT, amount INTEGER, settled INTEGER)""")

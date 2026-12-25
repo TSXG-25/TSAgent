@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -706,8 +707,6 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
     from agent.service.contracts import EventStreamRequest, StartRunRequest
     from tests.test_ha_r1_harness import service_at
 
-    monkeypatch.setattr(flash_budget, "_ledger_path", lambda allocation=None: tmp_path / "ledger.sqlite")
-
     fake_draft = research.CollaborativeResearchDraft(
         topic="个人知识库架构对比",
         status="partial",
@@ -1152,7 +1151,6 @@ def test_live_research_path_dedup_conflict_dossier_and_cost(monkeypatch, tmp_pat
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
     monkeypatch.setattr(research, "public_proxy", lambda: None)
-    monkeypatch.setattr(flash_budget, "_ledger_path", lambda allocation=None: tmp_path / "ledger.sqlite")
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
@@ -1254,9 +1252,113 @@ def test_live_research_path_dedup_conflict_dossier_and_cost(monkeypatch, tmp_pat
             assert len(dossier["sources"]) == 2  # two distinct source documents (alpha + beta READMEs)
 
             # 3. cost ledger records non-zero totals for the work item
-            summary = flash_budget.work_item_cost_summary(item.task_id)
+            summary = flash_budget.work_item_cost_summary(
+                item.task_id, allocation=flash_budget.allocation_for_store(store.path),
+            )
             assert summary["model_micro_cny"] == 800
             assert summary["search_credits"] >= 2
+        finally:
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_work_item_cost_ledger_colocated_with_store_not_host(monkeypatch, tmp_path):
+    """Patch-1 regression: the per-item ledger follows the runtime store's directory.
+
+    No ``_ledger_path`` monkeypatch here — production must be inherently isolated:
+    costs write to ``<store-dir>/flash-planning.sqlite`` and the default
+    ``~/.tsagent/flash-planning.sqlite`` (here a controlled fake home) is never created.
+    """
+    from agent import flash_budget
+    from agent.runtime_store import SqliteRuntimeStore
+    from agent.service.contracts import WorkItemLookupRequest
+    from agent.service.service import AgentService
+    from agent.service.context_factory import ServiceContextFactory
+    from agent.work_item_chat import WorkItemChat
+
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            return httpx.Response(200, json={"items": [{
+                "full_name": "org/repo-alpha", "default_branch": "main",
+                "license": {"spdx_id": "MIT"}, "description": "Alpha lock library",
+                "pushed_at": "2026-12-01T00:00:00Z", "html_url": "https://github.com/org/repo-alpha",
+            }]})
+        if request.url.host == "api.github.com" and request.url.path.endswith("/git/trees/main"):
+            return httpx.Response(200, json={"sha": "aaaa1111", "tree": [{"path": "README.md", "type": "blob"}]})
+        if request.url.host == "raw.githubusercontent.com":
+            return httpx.Response(200, text="Alpha uses a single writer lock.\nAlpha lock timeout is 30 seconds.\n")
+        pytest.fail(f"Unexpected HTTP request: {request.url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw))
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage.startswith("research_plan_"):
+            return schema.model_validate({
+                "queries": [{"kind": "project", "terms": "alpha writer lock", "strategy": "首轮找锁实现"}]
+            }), {"stage": stage, "provider": "ollama"}
+        if stage == "extract_facts":
+            facts_out = []
+            for sid, mat in data["materials"].items():
+                for ln, line in sorted(mat["lines"].items(), key=lambda kv: int(kv[0])):
+                    if "writer lock" in line or "timeout" in line:
+                        facts_out.append({
+                            "source_id": int(sid), "line": int(ln),
+                            "fact": f"记载：{line.strip()}", "relevance": "锁机制直接相关",
+                        })
+            return schema.model_validate({"facts": facts_out, "gaps": []}), {"stage": stage, "provider": "ollama"}
+        if stage.startswith("research_review"):
+            return schema.model_validate({
+                "accepted_ids": [1, 2], "claims": [], "covered_goals": ["G1"], "gaps": [], "question_for_user": "",
+            }), {"stage": stage, "provider": "ollama", "upper_micro_cny": 800}
+        raise AssertionError(f"Unexpected local stage: {stage}")
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+
+    async def scenario():
+        store = SqliteRuntimeStore.open(tmp_path / "runtime.sqlite")
+        try:
+            item = store.create_work_item("t", "u", "req-iso", "调研 Alpha 锁机制")
+            store.initialize_run("t", "s", "run-iso", "req-iso")
+            chat = WorkItemChat(store, "t", "u", "run-iso", "调研 Alpha 锁机制")
+            ctx = SimpleNamespace(session_id="s", cancellation_view=None)
+            await chat.research(
+                ctx, item.task_id, "Alpha 锁机制",
+                goal_items=["锁超时时间"], collaborative=True, max_collab_rounds=1,
+            )
+
+            # positive: costs land in the store-colocated ledger
+            colocated = tmp_path / "flash-planning.sqlite"
+            assert colocated.is_file(), "成本账本必须落在 runtime store 同目录"
+            summary = flash_budget.work_item_cost_summary(
+                item.task_id, allocation=flash_budget.allocation_for_store(store.path),
+            )
+            assert summary["model_micro_cny"] == 800
+            assert summary["search_credits"] >= 1
+
+            # negative: the default host ledger under (fake) home is never created
+            assert not (fake_home / ".tsagent" / "flash-planning.sqlite").exists()
+
+            # read path: get_work_item cross-check reads the same colocated ledger
+            from agent.service.runtime_launcher import RuntimeExecutionLauncher
+            service = AgentService(
+                runtime_store=store, launcher=RuntimeExecutionLauncher(),
+                context_factory=ServiceContextFactory(store, workspace_root=tmp_path),
+            )
+            detail = await service.get_work_item(WorkItemLookupRequest(
+                tenant_id="t", user_id="u", request_id="lookup-iso", task_id=item.task_id,
+            ))
+            assert detail.delivery is not None
+            assert detail.delivery.cost_micro_cny == 800
+            assert not (fake_home / ".tsagent" / "flash-planning.sqlite").exists()
         finally:
             store.close()
 

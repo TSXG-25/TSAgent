@@ -115,3 +115,47 @@ def test_j8_failure_lessons_record_recall_and_usage_tracking(tmp_path: Path, mon
     long_term.mark_lesson_applied(lid, run_id="run-next-1", applied=True)
     updated = long_term.recall_failure_lessons("t:u", "verify.py")[0]
     assert updated["times_applied"] == 1 and updated["last_outcome"] == "applied"
+
+
+def test_j7_blackhole_invisible_to_default_queries_at_source(tmp_path: Path, monkeypatch):
+    """Patch-2 live: a blackhole-scoped fact never surfaces through default (scope=None) reads —
+    get_facts / get_facts_text / list_fact_records / AgentService.list_facts all exclude it at the
+    query source; only an explicit scope='blackhole' read can see it."""
+    from tests.test_ha_r1_harness import service_at
+
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
+    long_term._init_facts_db()
+    long_term.record_provenanced_fact(
+        "t:u", "diary", "mood", "黑洞私密内容",
+        provenance="user_stated", source_ref="bh-test", scope=long_term.BLACKHOLE_SCOPE,
+    )
+    long_term.record_provenanced_fact(
+        "t:u", "style", "theme", "浅色简洁",
+        provenance="user_stated", source_ref="normal-test", scope="user",
+    )
+
+    facts = long_term.get_facts("t:u")
+    assert "diary" not in facts and facts["style"]["theme"] == "浅色简洁"
+    text = long_term.get_facts_text("t:u")
+    assert "黑洞私密内容" not in text and "浅色简洁" in text
+    rows = long_term.list_fact_records("t:u")
+    assert [r["key"] for r in rows] == ["theme"]
+    assert long_term.get_fact("t:u", "diary", "mood") is None
+
+    explicit = long_term.list_fact_records("t:u", scope=long_term.BLACKHOLE_SCOPE)
+    assert [r["key"] for r in explicit] == ["mood"]
+    assert long_term.get_fact("t:u", "diary", "mood", scope=long_term.BLACKHOLE_SCOPE) == "黑洞私密内容"
+
+    async def rpc_check():
+        service, store = service_at(tmp_path)
+        try:
+            rows_rpc = await service.list_facts(SimpleNamespace(tenant_id="t", user_id="u", scope="", limit=100))
+            assert all(r.key != "mood" for r in rows_rpc)
+            assert any(r.key == "theme" for r in rows_rpc)
+            explicit_rpc = await service.list_facts(
+                SimpleNamespace(tenant_id="t", user_id="u", scope=long_term.BLACKHOLE_SCOPE, limit=100))
+            assert [r.key for r in explicit_rpc] == ["mood"]
+        finally:
+            store.close()
+
+    asyncio.run(rpc_check())

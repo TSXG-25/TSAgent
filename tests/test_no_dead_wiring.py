@@ -28,8 +28,6 @@ WIRED_SYMBOLS = {
     "continue_work_item_instruction": "service/service.py",
     "get_morning_brief": "service/service.py",
     "save_research_dossier": "project_research.py",
-    "classify_failure_origin": "project_decision.py",
-    "build_openable_release_note": "project_decision.py",
     "triage_review_findings": "project_decision.py",
     "decide_verification_followup": "project_decision.py",
     "record_work_item_cost": "flash_budget.py",
@@ -44,6 +42,9 @@ WIRED_SYMBOLS = {
 SAME_FILE_WIRED = {
     "deduplicate_evidence_facts": "project_research.py",
     "reconcile_evidence_conflicts": "project_research.py",
+    "classify_failure_origin": "service/codex_work_item.py",
+    "build_openable_release_note": "service/codex_work_item.py",
+    "verify_baseline_check": "service/codex_work_item.py",
 }
 
 DELETED_MODULES = ("aesthetic.py", "duty.py")

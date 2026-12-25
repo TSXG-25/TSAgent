@@ -77,12 +77,13 @@ class WorkItemChat:
             # H5: per-work-item cost bookkeeping; each read URL represents one search/fetch credit
             search_count = len(draft.read_urls)
             if draft.cost_micro_cny or search_count:
-                from agent.flash_budget import record_work_item_cost
+                from agent.flash_budget import allocation_for_store, record_work_item_cost
                 record_work_item_cost(
                     item.task_id,
                     model_micro_cny=draft.cost_micro_cny,
                     search_credits=search_count,
                     note=f"公开调研「{draft.topic[:40]}」{draft.rounds_completed} 轮",
+                    allocation=allocation_for_store(self.store.path),
                 )
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",

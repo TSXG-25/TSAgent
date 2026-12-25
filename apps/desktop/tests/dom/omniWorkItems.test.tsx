@@ -346,3 +346,90 @@ test("Omni work item shows pulsing running badge while active and starts collabo
   // Wave-gradient running indicator appears immediately when launched
   expect(screen.getByRole("status").textContent).toContain(t("wi.running"));
 });
+
+test("morning brief collapsible bar renders summary and notifications", async () => {
+  const { service, mount } = await setup();
+  vi.spyOn(service, "getMorningBrief").mockResolvedValue({
+    generatedAt: "now", summary: "# 霄 · 每日简报\n\n## 进行中 / 等待中\n- 旅行清单", completedCount: 1,
+    failedCount: 0,
+    pendingDecisions: [{ taskId: "task-x", kind: "scope", title: "旅行清单", link: "#/w/sun?item=task-x" }],
+    notifications: [{ kind: "completed", taskId: "task-x", title: "旅行清单", link: "", retryCount: 1, detail: "已完成待你查看" }],
+  });
+  mount();
+  const summary = await screen.findByText(new RegExp(t("wi.brief")));
+  expect(summary.closest("details")).toBeTruthy();
+  fireEvent.click(summary);
+  await screen.findByText(/每日简报/);
+  expect(screen.getByText("旅行清单")).toBeTruthy();
+  expect(screen.getByText(/已完成待你查看/)).toBeTruthy();
+});
+
+test("search box queries searchWorkItems and merge triggers mergeWorkItems with immediate list refresh", async () => {
+  const { service, mount } = await setup();
+  await service.createWorkItem({ originalText: "旅行清单工具" });
+  await service.createWorkItem({ originalText: "出行勾选清单" });
+  const search = vi.spyOn(service, "searchWorkItems");
+  const merge = vi.spyOn(service, "mergeWorkItems");
+  const list = vi.spyOn(service, "listWorkItems");
+  mount();
+  await screen.findByRole("link", { name: /旅行清单工具/ });
+  fireEvent.change(screen.getByLabelText(t("wi.search")), { target: { value: "勾选" } });
+  await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "勾选" })), { timeout: 2000 });
+  await waitFor(() => {
+    expect(screen.queryByRole("link", { name: /旅行清单工具/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /出行勾选清单/ })).toBeTruthy();
+  });
+  fireEvent.change(screen.getByLabelText(t("wi.search")), { target: { value: "" } });
+  await screen.findByRole("link", { name: /旅行清单工具/ });
+
+  const listCallsBeforeMerge = list.mock.calls.length;
+  fireEvent.click(button(t("wi.merge")));
+  fireEvent.click(screen.getByRole("link", { name: /旅行清单工具/ }));
+  fireEvent.click(screen.getByRole("link", { name: /出行勾选清单/ }));
+  await waitFor(() => expect(merge).toHaveBeenCalledWith(expect.objectContaining({
+    primaryTaskId: expect.any(String), duplicateTaskId: expect.any(String),
+  })));
+  const [first, second] = merge.mock.calls[0]![0]!.primaryTaskId
+    ? [merge.mock.calls[0]![0].primaryTaskId, merge.mock.calls[0]![0].duplicateTaskId]
+    : [];
+  expect(first).not.toBe(second);
+  // immediate refresh: the list query reruns right after the merge, not 10s later
+  await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(listCallsBeforeMerge), { timeout: 2000 });
+  expect(listCallsBeforeMerge).toBeGreaterThan(0);
+});
+
+test("a running item's stop button calls stopWorkItem", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "long running fix" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: "Fix", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "gpt-6-luna/max" });
+  const detail = await service.getWorkItem(item);
+  detail.runs = detail.runs.map((r, i) => i === 0 ? { ...r, status: "active" as never } : r);
+  const stop = vi.spyOn(service, "stopWorkItem");
+  vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
+  mount(workItemLink(item.taskId));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.stop-item") }));
+  await waitFor(() => expect(stop).toHaveBeenCalledWith({ taskId: item.taskId }));
+});
+
+test("delivery card submit of a one-line follow-up calls continueWorkItem", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "research delivery" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: "Research", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
+  const detail = await service.getWorkItem(item);
+  detail.delivery = {
+    runId: "run-delivery", sessionId: item.sessionId, status: "completed",
+    summary: "公开调研「锁机制」：已核验 3 条原文事实", factsCount: 3, skillsCount: 0,
+    gaps: [], costMicroCny: 800, nextStep: "", reportText: "",
+  };
+  vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
+  const cont = vi.spyOn(service, "continueWorkItem");
+  mount(workItemLink(item.taskId));
+  fireEvent.click(await screen.findByText(/公开调研「锁机制」/));
+  const input = await screen.findByLabelText(t("wi.continue-placeholder"));
+  fireEvent.change(input, { target: { value: "再补一轮部署方式的调研" } });
+  fireEvent.click(button(t("wi.continue-send")));
+  await waitFor(() => expect(cont).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: item.taskId, instruction: "再补一轮部署方式的调研",
+  })));
+});

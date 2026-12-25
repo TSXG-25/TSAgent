@@ -102,3 +102,35 @@ def test_c7_reviewable_dossier_links_conclusions_to_exact_version(tmp_path: Path
     loaded = load_research_dossier(dossier_path)
     assert loaded["grouped_by_goal"]["G1: 派工机制"][0]["version"] == "1111aaaa"
     assert loaded["sources"][url]["accessed_at"] == "2026-12-24T00:00:00Z"
+
+
+def test_a8_merged_items_hidden_from_listing_but_redirect_with_primary_plan(tmp_path: Path):
+    """Patch-4: after merging dup into primary, list/search/morning surfaces hide dup;
+    the old dup link still redirects and now resolves the PRIMARY's plan (not the raw request id)."""
+    from agent.service.contracts import ListWorkItemsRequest
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            primary = store.create_work_item("t", "u", "p-1", "旅行清单工具")
+            dup = store.create_work_item("t", "u", "d-1", "出行勾选清单应用")
+            # primary has a registered plan run; dup has none
+            store.initialize_run("t", "s", "run-plan-p", "req-plan-p")
+            store.begin_work_item_plan("t", "u", primary.task_id, "run-plan-p")
+
+            from agent.service.contracts import MergeWorkItemsRequest, SearchWorkItemsRequest, WorkItemLookupRequest
+            await service.merge_work_items(MergeWorkItemsRequest("t", "u", "mg-1", primary.task_id, dup.task_id))
+
+            listed = await service.list_work_items(ListWorkItemsRequest("t", "u", "li-1", 100))
+            assert [i.task_id for i in listed] == [primary.task_id]
+
+            hits = await service.search_work_items(SearchWorkItemsRequest("t", "u", "se-1", "勾选清单"))
+            assert all(h.task_id != dup.task_id for h in hits)
+
+            via_old = await service.get_work_item(WorkItemLookupRequest("t", "u", "lk-1", dup.task_id))
+            assert via_old.item.task_id == primary.task_id
+            assert via_old.plan_run_id == "run-plan-p"
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())

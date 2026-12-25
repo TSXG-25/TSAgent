@@ -193,6 +193,11 @@ FACT_PROVENANCES = ("user_stated", "verified_run", "document", "model_inference"
 _PERSONAL_PREF_CATEGORIES = frozenset({"preference", "personal", "profile", "style", "identity"})
 
 
+class InferencePromotionError(ValueError):
+    """Raised when a model_inference write targets fixed personal preferences —
+    the caller decides how to surface the refusal; the gate itself never silently writes."""
+
+
 def record_provenanced_fact(
     user_id: str,
     category: str,
@@ -212,7 +217,7 @@ def record_provenanced_fact(
     if provenance == "model_inference" and (
         clean_category in _PERSONAL_PREF_CATEGORIES or scope == "user"
     ):
-        raise ValueError("模型推断不能自动写入你的固定个人偏好，须由本人明确确认")
+        raise InferencePromotionError("模型推断不能自动写入你的固定个人偏好，须由本人明确确认")
     _init_facts_db()
     return _persist_fact(
         user_id,
@@ -297,8 +302,8 @@ def get_facts(user_id: str, *, scope: str | None = None) -> dict[str, dict[str, 
     with sqlite3.connect(FACTS_DB_PATH) as conn:
         if scope is None:
             rows = conn.execute(
-                "SELECT category, key, value FROM facts WHERE user_id = ?",
-                (user_id,),
+                "SELECT category, key, value FROM facts WHERE user_id = ? AND scope != ?",
+                (user_id, BLACKHOLE_SCOPE),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -324,8 +329,8 @@ def get_fact(
     with sqlite3.connect(FACTS_DB_PATH) as conn:
         if scope is None:
             row = conn.execute(
-                "SELECT value FROM facts WHERE user_id = ? AND category = ? AND key = ?",
-                (user_id, category, key),
+                "SELECT value FROM facts WHERE user_id = ? AND category = ? AND key = ? AND scope != ?",
+                (user_id, category, key, BLACKHOLE_SCOPE),
             ).fetchone()
         else:
             row = conn.execute(
@@ -396,9 +401,9 @@ def list_fact_records(
             rows = conn.execute(
                 """SELECT category, key, value, scope, evidence_id,
                           source_kind, source_ref, revision, created_at
-                   FROM facts WHERE user_id = ?
+                   FROM facts WHERE user_id = ? AND scope != ?
                    ORDER BY created_at DESC LIMIT ?""",
-                (user_id, int(limit)),
+                (user_id, BLACKHOLE_SCOPE, int(limit)),
             ).fetchall()
         else:
             rows = conn.execute(

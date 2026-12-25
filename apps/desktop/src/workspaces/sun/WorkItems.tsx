@@ -20,8 +20,9 @@ export function WorkItemList({ ctx, onChange }: Props) {
   const { service } = ctx;
   const navigate = useNavigate();
   const [limit, setLimit] = useState(100);
+  const [listRev, setListRev] = useState(0);
   const list = useCallback(() => service.listWorkItems({ limit }), [service, limit]);
-  const { data: items, error } = useInboxQuery(list, 10_000, 0);
+  const { data: items, error } = useInboxQuery(list, 10_000, listRev);
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -44,7 +45,7 @@ export function WorkItemList({ ctx, onChange }: Props) {
       : Promise.resolve(null),
     [service, debouncedQuery],
   );
-  const { data: searchResults } = useInboxQuery(search, 30_000, 0);
+  const { data: searchResults } = useInboxQuery(search, 30_000, listRev);
   const shown = debouncedQuery ? searchResults ?? undefined : items;
 
   const [mergeMode, setMergeMode] = useState(false);
@@ -58,7 +59,7 @@ export function WorkItemList({ ctx, onChange }: Props) {
     setMerging(true); setMergeError("");
     try {
       await service.mergeWorkItems({ primaryTaskId: mergePrimary, duplicateTaskId: taskId });
-      if (mounted.current) { setMergeMode(false); setMergePrimary(null); onChange(); }
+      if (mounted.current) { setMergeMode(false); setMergePrimary(null); setListRev((v) => v + 1); onChange(); }
     } catch (e) {
       setMergeError(message(e));
     } finally { setMerging(false); }

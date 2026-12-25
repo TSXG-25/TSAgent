@@ -623,9 +623,26 @@ async def _execute_attempt(
         edit.parent.mkdir(parents=True, exist_ok=True)
         scratch = Path(stack.enter_context(TemporaryDirectory(prefix=f"{edit.name}-scratch-", dir=edit.parent)))
         edit_stack = await stack.enter_async_context(AsyncExitStack())
+        baseline_exit: int | None = None
+        baseline_error = ""
+        if not attempt.verify_only and not attempt.resume_run_id:
+            # E2: measure the approved base once up front — a verification failure on an
+            # already-red baseline must not masquerade as an agent-caused code defect.
+            # The baseline is a diagnostic observation, not a gate: when it cannot even
+            # execute (transient environment fault, timeout), the attempt still proceeds —
+            # the produced candidate stays re-verifiable and the real verification later
+            # classifies the environment fault through the F7 path.
+            try:
+                baseline = await verify_baseline_check(
+                    repository, attempt.base_commit, attempt.verification_command, cancellation=cancellation,
+                )
+                baseline_exit = baseline.exit_code
+            except (WorkItemExecutionError, OSError) as error:
+                baseline_error = f"{error}"[:200]
         _record(view, attempt, progress, "prepared", base=attempt.base_commit,
                 model=progress["model"], budget=progress["budget"], source=attempt.source_commit or attempt.base_commit, scope=attempt.allowed_paths,
-                command=attempt.verification_command)
+                command=attempt.verification_command, baseline_exit_code=baseline_exit,
+                **({"baseline_error": baseline_error} if baseline_error else {}))
         if attempt.saved_plan:
             original = view.store.work_item_progress(view.tenant_id, attempt.task_id)[attempt.resume_run_id]
             _record(view, attempt, progress, "planned", plan=attempt.saved_plan, proposal=original["proposal"])
@@ -771,6 +788,8 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             return
 
         passed = receipt.exit_code == 0
+        baseline_state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id) or {}
+        baseline_exit = baseline_state.get("baseline_exit_code")
         payload = {
             "model": "gpt-6-luna", "reasoning_effort": "max",
             "feedback_run_id": attempt.feedback_run_id,
@@ -789,6 +808,14 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         if not passed:
             # F7: separate environment/network/dependency faults from real code defects
             origin = classify_failure_origin(exit_code=receipt.exit_code, output=output)
+            if baseline_exit:
+                # an already-red baseline is decisive context for judging this failure —
+                # surface it instead of silently treating the defect as agent-caused
+                origin = dict(origin, baseline_exit_code=baseline_exit)
+                summary += (
+                    f"\n⚠️ 基线核验退出码 {baseline_exit}：approved base 本就未通过核验命令，"
+                    "本次失败可能为既有问题而非本次改动引入，返工前请先人工核对基线。"
+                )
             if not origin["send_to_programmer"]:
                 payload.update(
                     failure_code="WORK_ITEM_VERIFICATION_FAILED",

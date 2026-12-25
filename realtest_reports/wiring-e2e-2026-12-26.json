@@ -1,0 +1,255 @@
+[
+  {
+    "case": "case1",
+    "title": "Omni 自然语言捕获 + RPC 搜索 + 合并 + 旧链接重定向",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:08:55.905913+00:00",
+    "inputs": [
+      "帮我记一下：想做一个京都红叶季的三天两夜旅行清单",
+      "帮我记一下：想做一个统计家庭每月电费开支的清单工具",
+      "[RPC fallback seed] 帮我记一下：想做一个统计家庭每月电费开支的清单工具"
+    ],
+    "observations": [
+      "capture reply (c1-a): '已记入收集箱，尚未开工。[打开事项](#/w/sun?item=task-fec1045303844236b53dbe77e4247dcd)' status=COMPLETED",
+      "capture reply (c1-b): '还没确定对应的事项。请告诉我项目名或具体要改的部分，也可以[查看事项列表](#/w/sun)。' status=COMPLETED",
+      "fallback: 第二条经 RPC create_work_item 播种（模型未捕获，nl_captured=1）——NL 捕获率如实记录，RPC 合并链继续验证",
+      "search_work_items(清单) → 2 hits"
+    ],
+    "assertions": [
+      {
+        "label": "第一条自然语言录入真实捕获（NL→capture 链路）",
+        "ok": true,
+        "detail": "nl_captured=1"
+      },
+      {
+        "label": "两条事项就绪（NL 或如实标注的 RPC 兜底）",
+        "ok": true,
+        "detail": "count=2 nl=1"
+      },
+      {
+        "label": "RPC 搜索命中两条清单事项",
+        "ok": true,
+        "detail": "hits=2"
+      },
+      {
+        "label": "RPC 合并成功",
+        "ok": true,
+        "detail": "{\"id\": \"merge_work_items\", \"ok\": true, \"result\": {\"item\": {\"adopted_verification_run_id\": null, \"aelia_managed\": false, \"allowed_paths\": [], \"baseline_commit\": \"\", \"created_at\": \"2026-12-25T17:09:54.2"
+      },
+      {
+        "label": "旧 task_id 重定向到主事项",
+        "ok": true,
+        "detail": "{\"delivery\": null, \"item\": {\"adopted_verification_run_id\": null, \"aelia_managed\": false, \"allowed_paths\": [], \"baseline_commit\": \"\", \"created_at\": \"2026-12-25T17:09:54.259750Z\", \"goal\": \"\\u5e2e\\u6211\\"
+      },
+      {
+        "label": "两条原话均保留在合并档案",
+        "ok": true,
+        "detail": "quotes=['帮我记一下：想做一个统计家庭每月电费开支的清单工具', '帮我记一下：想做一个京都红叶季的三天两夜旅行清单']"
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 58.4
+  },
+  {
+    "case": "case2",
+    "title": "小事当场做（不建事项）",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:09:54.265679+00:00",
+    "inputs": [
+      "帮我把这段会议通知总结一下：各位同事，下周三下午三点在第二会议室进行季度复盘，请提前准备各自的项目进展和数据，会议预计一小时。"
+    ],
+    "observations": [
+      "reply: '会议通知总结：  \\n时间：下周三下午3点  \\n地点：第二会议室  \\n内容：季度复盘，需提前准备项目进展和数据，预计时长1小时。' status=COMPLETED"
+    ],
+    "assertions": [
+      {
+        "label": "事项表数量未增加",
+        "ok": true,
+        "detail": "before=2 after=2"
+      },
+      {
+        "label": "返回实质摘要内容",
+        "ok": true,
+        "detail": "len=63"
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 40.3
+  },
+  {
+    "case": "case3",
+    "title": "目标改口 + 下一步提示 + 一句话继续 + 停止锁",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:10:34.591599+00:00",
+    "inputs": [],
+    "observations": [
+      "next_action: {\"next_action\": \"等你决定是否开工：点「开始」进入范围确认，未启动不花钱\", \"options\": [\"start\"], \"status\": \"waiting_user\", \"task_id\": \"task-9f7707194db34c2e86d5ce4f09747591\", \"waiting_deci",
+      "continue on unconfirmed item: {\"error\": {\"code\": \"INVALID_REQUEST\", \"message\": \"request is invalid\", \"retryable\": false}, \"id\": \"continue_work_item\", \"ok\": false}",
+      "停止锁的自动派发拦截语义由离线 test_h8 覆盖（RPC 手动派工按设计会解除停止锁）"
+    ],
+    "assertions": [
+      {
+        "label": "RPC 下一步提示可用",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "label": "RPC 目标改口生效",
+        "ok": true,
+        "detail": "{\"id\": \"revise_work_item_goal\", \"ok\": true, \"result\": {\"adopted_verification_run_id\": null, \"aelia_managed\": false, \"allowed_paths\": [], \"baseline_commit\": \"\", \"created_at\": \"2026-12-25T17:09:54.25975"
+      },
+      {
+        "label": "改口后的目标落库",
+        "ok": true,
+        "detail": "京都三天两夜红叶旅行清单（只做关西地区，取消关东扩展）"
+      },
+      {
+        "label": "继续指令落库为下一步",
+        "ok": true,
+        "detail": "先列出住宿候选再做日程"
+      },
+      {
+        "label": "未确认范围的事项派工被门禁拒绝",
+        "ok": true,
+        "detail": "{\"error\": {\"code\": \"INVALID_REQUEST\", \"message\": \"request is invalid\", \"retryable\": false}, \"id\": \"continue_work_item\", \"ok\": false}"
+      },
+      {
+        "label": "RPC 停止锁挂接成功",
+        "ok": true,
+        "detail": "{\"id\": \"stop_work_item\", \"ok\": true, \"result\": {\"cancelled_run_ids\": [], \"stopped\": true, \"task_id\": \"task-9f7707194db34c2e86d5ce4f09747591\"}}"
+      },
+      {
+        "label": "停止锁结果真实（stopped=True 且 task_id 匹配）",
+        "ok": true,
+        "detail": ""
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 0.0
+  },
+  {
+    "case": "case4",
+    "title": "协作研究活路径（真实 Ollama + 本地源 + 去重 + 资料夹 + 分账）",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:10:34.603576+00:00",
+    "inputs": [
+      "project_research metadata entry, topic='Mercury 检索引擎的版本能力与部署方式'"
+    ],
+    "observations": [
+      "local fixture server on 127.0.0.1:62980",
+      "research run status=COMPLETED; output head: '# 协同调研报告：Mercury 检索引擎的版本能力与部署方式\\n\\n状态：**部分完成（存在缺口）**（`partial`） · 1 轮 · 云端花费 ¥0（纯本地）\\n公开文档调研标记为「文档写了」，与「我们试过了」严格区分；技能仅供参考，未安装。\\n\\n## 目标覆盖清单（D5）\\n\\n'",
+      "dossier status=partial grouped=['G1: 当前稳定版本与索引能力', 'G2: 部署方式']"
+    ],
+    "assertions": [
+      {
+        "label": "资料夹 research-dossiers/<task_id>.json 落盘",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "label": "资料夹 sources 保留本地权威来源（含版本与引文）",
+        "ok": true,
+        "detail": "urls=['http://127.0.0.1:62980/doc-a.html']"
+      },
+      {
+        "label": "研究草稿 read_urls 覆盖本地来源",
+        "ok": true,
+        "detail": "read_urls=['http://127.0.0.1:62980/doc-a.html', 'http://127.0.0.1:62980/doc-b.html']"
+      },
+      {
+        "label": "同引文转载去重生效（draft notes 留有去重记录）",
+        "ok": true,
+        "detail": "[\"在线材料只读，未安装或创建外部技能\", \"证据去重：剔除 1 条转载重复引文，同一原文只保留原始来源\"]"
+      },
+      {
+        "label": "项目分账账本可读本事项成本",
+        "ok": true,
+        "detail": "cost_rows=1"
+      },
+      {
+        "label": "成本汇总非零",
+        "ok": true,
+        "detail": "{\"task_id\": \"task-51c73221f4604c3db97e42abe710ebf0\", \"model_micro_cny\": 0, \"search_credits\": 2, \"codex_calls\": 0, \"elapsed_ms\": 0}"
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 54.8
+  },
+  {
+    "case": "case5",
+    "title": "真实 Git 核验分流 + 返工决策 + 失败教训 + 发布说明",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:11:29.443920+00:00",
+    "inputs": [],
+    "observations": [
+      "env-fault run status=FAILED_TERMINAL"
+    ],
+    "assertions": [
+      {
+        "label": "环境报错归类 environment 且不派返工",
+        "ok": true,
+        "detail": "{\"failure_class\": \"environment\"}"
+      },
+      {
+        "label": "程序缺陷生成结构化返工决策",
+        "ok": true,
+        "detail": "{\"action\": \"rework\", \"last_usable_commit\": \"\", \"last_usable_run_id\": \"\", \"reason\": \"\\u5019\\u9009\\u7248\\u672c 77502a980c61 \\u72ec\\u7acb\\u590d\\u9a8c\\u5931\\u8d25\\uff08\\u9000\\u51fa\\u7801 1\\uff09\\uff0c\\u90"
+      },
+      {
+        "label": "失败教训写入记忆库",
+        "ok": true,
+        "detail": "lessons=1"
+      },
+      {
+        "label": "通过核验输出 git checkout 回退说明",
+        "ok": true,
+        "detail": "status=COMPLETED note=True"
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 2.4
+  },
+  {
+    "case": "case6",
+    "title": "记忆防污染 + 彻底遗忘 + 晨报黑洞隔离",
+    "model": "qwen3:8b",
+    "started_at": "2026-12-25T17:11:31.796438+00:00",
+    "inputs": [],
+    "observations": [],
+    "assertions": [
+      {
+        "label": "model_inference 偏好写入被拒绝",
+        "ok": true,
+        "detail": "INFERENCE_NOT_PROMOTED"
+      },
+      {
+        "label": "user_statement 合法写入落库",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "label": "RPC forget_fact 删除成功",
+        "ok": true,
+        "detail": "{\"id\": \"forget_fact\", \"ok\": true, \"result\": {\"category\": \"style\", \"key\": \"theme\", \"removed\": true}}"
+      },
+      {
+        "label": "list_facts 已为空",
+        "ok": true,
+        "detail": "facts=[]"
+      },
+      {
+        "label": "晨报 RPC 正常返回且零黑洞泄露",
+        "ok": true,
+        "detail": "{\"completed_count\": 1, \"failed_count\": 2, \"generated_at\": \"2026-12-25T17:11:31.805402+00:00\", \"notifications\": [{\"detail\": \"已完成待你查看\", \"kind\": \"completed\", \"link\": \"#/w/sun?item=task-6bc13735ab7d4515af"
+      }
+    ],
+    "passed": true,
+    "error": "",
+    "elapsed_s": 0.0
+  }
+]

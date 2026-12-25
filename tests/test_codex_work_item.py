@@ -839,7 +839,12 @@ def test_code_defect_verification_produces_scoped_rework_followup(tmp_path, proj
             assert command in ticket["repro_command"]
             assert "AssertionError" in ticket["actual_output"]
             assert "返工决策" in final["output"]["text"]
+            # E2: the fixture command exits 1 even on the clean base, so the baseline signal
+            # must surface in the prepared progress, the failure origin, and the user summary
             progress = store.work_item_progress(TENANT, item["task_id"])[handle["run_id"]]
+            assert progress["baseline_exit_code"] == 1
+            assert payload["failure_origin"]["baseline_exit_code"] == 1
+            assert "基线核验退出码 1" in final["output"]["text"]
             assert progress["followup"]["action"] == "rework"
         finally:
             await dispatcher.close()

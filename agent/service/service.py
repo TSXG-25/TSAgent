@@ -937,11 +937,13 @@ class AgentService:
 
     async def list_work_items(self, request: ListWorkItemsRequest) -> list[WorkItemSummary]:
         self._ensure_open()
+        merged = self._merged_redirect_sources()
         return [
             WorkItemSummary(**asdict(item))
             for item in self._store.list_work_items(
                 request.tenant_id, request.user_id, limit=request.limit,
             )
+            if item.task_id not in merged
         ]
 
     async def get_work_item(self, request: WorkItemLookupRequest) -> WorkItemDetail:
@@ -962,7 +964,7 @@ class AgentService:
                 candidate = (await _git(Path(item.repository_root), "for-each-ref", "--format=%(objectname)", branch)).decode().strip()
                 if candidate:
                     state["detail"] += f" · {branch} · {candidate}"
-        plan_id = self._store.work_item_plan(request.tenant_id, request.user_id, request.task_id)
+        plan_id = self._store.work_item_plan(request.tenant_id, request.user_id, item.task_id)
         plan = self._store.read_run_snapshot(request.tenant_id, plan_id) if plan_id else None
         delivery: WorkItemDeliverySummary | None = None
         research_row = self._store.latest_work_item_research(request.tenant_id, item.task_id)
@@ -978,8 +980,8 @@ class AgentService:
             status = str(payload.get("status") or ("partial" if gaps else "completed"))
             cost = int(payload.get("cost_micro_cny") or 0)
             # H5: cross-check against the per-work-item ledger, which accumulates across research sessions
-            from agent.flash_budget import work_item_cost_summary
-            ledger = work_item_cost_summary(item.task_id)
+            from agent.flash_budget import allocation_for_store, work_item_cost_summary
+            ledger = work_item_cost_summary(item.task_id, allocation=allocation_for_store(self._store.path))
             cost = max(cost, int(ledger.get("model_micro_cny") or 0))
             # C7: cross-check evidence count against the persisted review dossier
             dossier_path = Path(self._store.path).resolve().parent / "research-dossiers" / f"{item.task_id}.json"
@@ -1088,6 +1090,15 @@ class AgentService:
     def _work_item_meta_dir(self) -> Path:
         return Path(self._store.path).resolve().parent / "work-item-meta"
 
+    def _merged_redirect_sources(self) -> set[str]:
+        """A8: task_ids merged away into a primary — hidden from listing surfaces,
+        while their old links keep redirecting to the merged item."""
+        redirect_file = self._work_item_meta_dir() / "redirects.json"
+        if not redirect_file.is_file():
+            return set()
+        redirects: dict[str, str] = json.loads(redirect_file.read_text(encoding="utf-8"))
+        return set(redirects)
+
     def _resolve_work_item_redirect(self, task_id: str) -> str:
         """A8: Follow merged work-item redirect links so old links still find the merged item."""
         redirect_file = self._work_item_meta_dir() / "redirects.json"
@@ -1152,7 +1163,10 @@ class AgentService:
         if not needle:
             return []
         matches: list[WorkItemSummary] = []
+        merged = self._merged_redirect_sources()
         for item in self._store.list_work_items(request.tenant_id, request.user_id, limit=200):
+            if item.task_id in merged:
+                continue
             haystack_parts = [
                 item.original_text,
                 item.goal,
@@ -1301,8 +1315,15 @@ class AgentService:
             now = now.replace(tzinfo=timezone.utc)
         cutoff = now - timedelta(hours=max(1, window_hours))
 
-        items = self._store.list_work_items(tenant_id, user_id, limit=100)
-        pending_rows = self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+        merged = self._merged_redirect_sources()
+        items = [
+            item for item in self._store.list_work_items(tenant_id, user_id, limit=100)
+            if item.task_id not in merged
+        ]
+        pending_rows = [
+            row for row in self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+            if str(row.get("task_id") or "") not in merged
+        ]
 
         completed_recent: list[dict[str, str]] = []
         waiting_items: list[dict[str, str]] = []
@@ -1384,8 +1405,15 @@ class AgentService:
         repeated retries of the same failure into a single notification."""
         self._ensure_open()
         notifications: list[dict[str, Any]] = []
-        items = self._store.list_work_items(tenant_id, user_id, limit=100)
-        pending_rows = self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+        merged = self._merged_redirect_sources()
+        items = [
+            item for item in self._store.list_work_items(tenant_id, user_id, limit=100)
+            if item.task_id not in merged
+        ]
+        pending_rows = [
+            row for row in self._store.list_pending_work_item_actions(tenant_id, user_id, limit=100)
+            if str(row.get("task_id") or "") not in merged
+        ]
         pending_by_task = {str(r.get("task_id") or ""): r for r in pending_rows}
 
         for item in items:

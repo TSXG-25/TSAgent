@@ -126,7 +126,7 @@ class MemoryPersistenceBoundary:
             if decision.memory_type in {"fact", "preference"}:
                 # J1: all fact/preference writes pass the provenance gate — unconfirmed
                 # model inferences never become fixed personal preferences silently.
-                from agent.memory.long_term import _PERSONAL_PREF_CATEGORIES, record_provenanced_fact
+                from agent.memory.long_term import InferencePromotionError, record_provenanced_fact
 
                 category, key = decision.canonical_key.split(".", 1)
                 # The learning layer speaks `user_statement` / `user_confirmed_resolution`;
@@ -135,9 +135,19 @@ class MemoryPersistenceBoundary:
                 provenance = _PROVENANCE_MAP.get(
                     decision.provenance["source_kind"], decision.provenance["source_kind"],
                 )
-                if provenance == "model_inference" and (
-                    category.strip().lower() in _PERSONAL_PREF_CATEGORIES or decision.scope == "user"
-                ):
+                try:
+                    receipt = record_provenanced_fact(
+                        policy.namespace,
+                        category,
+                        key,
+                        decision.value,
+                        provenance=provenance,
+                        source_ref=decision.provenance["source_ref"],
+                        evidence_id=evidence_id,
+                        scope=decision.scope,
+                        action=decision.action,
+                    )
+                except InferencePromotionError as refusal:
                     return MemoryCommitEvidence(
                         committed=False,
                         action=decision.action,
@@ -146,19 +156,8 @@ class MemoryPersistenceBoundary:
                         canonical_key=decision.canonical_key,
                         evidence_id=evidence_id,
                         reason_code="INFERENCE_NOT_PROMOTED",
-                        error="模型推断不能自动写入你的固定个人偏好，须由本人明确确认",
+                        error=str(refusal),
                     )
-                receipt = record_provenanced_fact(
-                    policy.namespace,
-                    category,
-                    key,
-                    decision.value,
-                    provenance=provenance,
-                    source_ref=decision.provenance["source_ref"],
-                    evidence_id=evidence_id,
-                    scope=decision.scope,
-                    action=decision.action,
-                )
             elif decision.memory_type == "summary":
                 from agent.memory.long_term import _persist_summary
 

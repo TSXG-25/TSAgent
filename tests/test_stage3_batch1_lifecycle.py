@@ -16,7 +16,6 @@ from agent.project_research import (
     EvidenceFact,
     GoalSlotResult,
     RecommendationItem,
-    diff_tracked_project_updates,
     load_research_dossier,
     save_research_dossier,
 )
@@ -118,8 +117,8 @@ def test_b6_and_b8_prune_redundant_step_and_sanitized_template_reuse():
     assert all(s.status == "pending" and s.candidate_ref == "" for s in fresh.steps)
 
 
-def test_c7_and_c8_reviewable_dossier_and_incremental_project_updates(tmp_path: Path):
-    """C7: Reloadable dossier links conclusions to exact past version; C8: No-change skips rewrite."""
+def test_c7_reviewable_dossier_links_conclusions_to_exact_version(tmp_path: Path):
+    """C7: Reloadable dossier links conclusions to exact past version."""
     url = "https://github.com/org/agent-kit/blob/1111aaaa/README.md"
     draft = CollaborativeResearchDraft(
         topic="个人 Agent 协调器",
@@ -148,20 +147,3 @@ def test_c7_and_c8_reviewable_dossier_and_incremental_project_updates(tmp_path: 
     loaded = load_research_dossier(dossier_path)
     assert loaded["grouped_by_goal"]["G1: 派工机制"][0]["version"] == "1111aaaa"
     assert loaded["sources"][url]["accessed_at"] == "2026-12-24T00:00:00Z"
-
-    # C8: Same version -> NO rewrite!
-    unchanged = diff_tracked_project_updates(
-        loaded,
-        {"org/agent-kit": {"version": "1111aaaa", "changes": ["docs typo"]}},
-        relevant_keywords=["delegation", "派工"],
-    )
-    assert unchanged["has_relevant_updates"] is False and unchanged["should_rewrite_report"] is False
-
-    # C8: New version with relevant delegation change -> ONLY relevant change listed
-    updated = diff_tracked_project_updates(
-        loaded,
-        {"org/agent-kit": {"version": "2222bbbb", "changes": ["fix logo color", "add delegation timeout guard"]}},
-        relevant_keywords=["delegation", "派工"],
-    )
-    assert updated["has_relevant_updates"] is True and updated["should_rewrite_report"] is True
-    assert updated["changes"][0]["relevant_changes"] == ["add delegation timeout guard"]

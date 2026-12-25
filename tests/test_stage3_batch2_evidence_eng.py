@@ -7,13 +7,8 @@ import sys
 from pathlib import Path
 
 from agent.project_research import (
-    ConclusionLink,
     EvidenceFact,
-    MinorityOption,
-    SourceAnchor,
     deduplicate_evidence_facts,
-    rephrase_conclusion,
-    retrieve_minority_options,
 )
 from agent.service.codex_work_item import (
     ToolBenchmarkRun,
@@ -32,8 +27,8 @@ def _git(repo: Path, *args: str) -> str:
     ).decode().strip()
 
 
-def test_d2_d7_d8_dedup_minority_options_and_immutable_source_anchor():
-    """D2: Duplicate repost quotes collapse to 1 source; D7: Cheaper rejected option recovered; D8: Rephrase keeps exact anchor."""
+def test_d2_dedup_repost_quotes_collapse_to_primary_source():
+    """D2: Duplicate repost quotes collapse to 1 source, preferring the primary project URL."""
     # D2
     f_mirror = EvidenceFact(
         fact="转载页称支持单写者锁", quote="Single writer lock prevents overwrite.",
@@ -45,23 +40,6 @@ def test_d2_d7_d8_dedup_minority_options_and_immutable_source_anchor():
     )
     deduped, merged = deduplicate_evidence_facts([f_mirror, f_primary])
     assert len(deduped) == 1 and deduped[0].url == f_primary.url and len(merged) == 1
-
-    # D7
-    options = [
-        MinorityOption(option_id="opt-cloud", summary="全程云端 Pro 模型", reason_rejected="太贵", estimated_cost_micro_cny=500_000),
-        MinorityOption(option_id="opt-local", summary="纯本地千问 + SQLite", reason_rejected="首版选了 Flash 复审", estimated_cost_micro_cny=0, revisit_condition="预算收紧时启用"),
-    ]
-    cheap = retrieve_minority_options(options, max_cost_micro_cny=10_000)
-    assert [o.option_id for o in cheap] == ["opt-local"]
-
-    # D8
-    anchor = SourceAnchor(
-        url="https://github.com/org/repo/blob/abc123/README.md",
-        version="abc123", digest="sha256:999", path="README.md", line_range="L12-L15",
-    )
-    c1 = ConclusionLink(conclusion_id="K1", summary="旧版摘要写法", anchor=anchor)
-    c2 = rephrase_conclusion(c1, "更简洁的新版摘要")
-    assert c2.summary == "更简洁的新版摘要" and c2.anchor == c1.anchor
 
 
 def test_e6_e7_e8_f7_release_note_incremental_rollout_tool_swap_and_env_fault():

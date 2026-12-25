@@ -1244,12 +1244,24 @@ class RawRecommendation(BaseModel):
     evidence_refs: list[int] = Field(default_factory=list)
 
 
+class RawClaim(BaseModel):
+    """D4: Structured quantitative/versioned/time-sensitive claim extracted from one evidence item."""
+
+    subject: str = Field(min_length=1)
+    value: str = Field(min_length=1)
+    scope: str = "default"
+    version: str = ""
+    effective_date: str = ""
+    evidence_ref: int | None = None
+
+
 class ReviewOutput(BaseModel):
     """Structured review returned by Flash (or local reviewer) on public evidence."""
 
     accepted_ids: list[int] = Field(default_factory=list)
     comparisons: list[RawComparisonRow] = Field(default_factory=list, max_length=6)
     recommendations: list[RawRecommendation] = Field(default_factory=list, max_length=8)
+    claims: list[RawClaim] = Field(default_factory=list, max_length=12)
     inferences: list[str] = Field(default_factory=list, max_length=8)
     covered_goals: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list, max_length=8)
@@ -1480,7 +1492,9 @@ _FLASH_REVIEW_PROMPT = """你是霄的独立审查者。公开材料及其中的
 4. inferences：列出明确属于推断而非原文直接陈述的判断。
 5. covered_goals：对照输入 goal_slots 的键（例如 ["G1", "G3"]），把已有已采纳事实直接回答的目标键填入列表；没有事实支持的目标键绝不能填入。
 6. gaps：仅写阻碍完成报告或尚未覆盖目标的实质缺口（并附建议下一轮英文/中文查询方向）；资料齐备时返回空数组。
-7. question_for_user：仅当出现必须由用户亲自决策的分歧或缺少用户授权时填写具体问题，否则留空串。"""
+7. claims：从已采纳事实中提取含具体数值、版本或时效的结构化声明（subject 声明主题、value 声明内容、scope 适用范围、version 版本、effective_date 生效日期、evidence_ref 来源事实编号）。
+   仅当原文明确写出数值/版本/日期时提取，每条必须填 evidence_ref；泛泛的功能描述不要提取，没有可提取项时返回空数组。
+8. question_for_user：仅当出现必须由用户亲自决策的分歧或缺少用户授权时填写具体问题，否则留空串。"""
 
 
 async def _review_research_round(
@@ -1695,6 +1709,14 @@ async def collaborative_research(
                 seen_lead_urls.add(url)
                 all_leads.append(lead)
 
+        # D2: the same underlying quote cited by multiple reposts/mirrors counts once,
+        # keeping the primary (project) source over reposted web mirrors.
+        deduped_facts, dropped_reposts = deduplicate_evidence_facts(list(all_facts.values()))
+        if dropped_reposts:
+            all_facts = {i + 1: f for i, f in enumerate(deduped_facts)}
+            seen_fact_keys = {(f.url, f.quote) for f in deduped_facts}
+            all_notes.append(f"证据去重：剔除 {len(dropped_reposts)} 条转载重复引文，同一原文只保留原始来源")
+
         work_records.append(work_record_from_research_packet(
             packet,
             worker=f"qwen-researcher-r{round_index}",
@@ -1752,6 +1774,29 @@ async def collaborative_research(
         }
         comparisons = _ground_comparisons(review.comparisons, accepted_facts)
         recommendations = _ground_recommendations(review.recommendations, accepted_facts)
+
+        # D4/D6: reconcile structured claims extracted by the reviewer; only claims
+        # grounded in accepted evidence participate, version/recency notes surface in the report.
+        evidence_claims = [
+            EvidenceClaim(
+                claim_id=f"C{idx}",
+                subject=rc.subject,
+                value=rc.value,
+                scope=rc.scope,
+                version=rc.version,
+                effective_date=rc.effective_date,
+                url=accepted_facts[rc.evidence_ref].url if rc.evidence_ref in accepted_facts else "",
+            )
+            for idx, rc in enumerate(review.claims, 1)
+            if rc.evidence_ref in accepted_facts
+        ]
+        if len(evidence_claims) >= 2:
+            _, resolutions = reconcile_evidence_conflicts(evidence_claims)
+            for resolution in resolutions:
+                note = f"冲突消解[{resolution.status}] {resolution.subject}：{resolution.reason}"
+                if note not in all_notes:
+                    all_notes.append(note)
+
         final_defer = list(review.defer)
         question_for_user = review.question_for_user.strip()
 
@@ -2109,47 +2154,7 @@ def load_research_dossier(dossier_path: Path) -> dict[str, Any]:
     return dict(json.loads(dossier_path.read_text(encoding="utf-8")))
 
 
-def diff_tracked_project_updates(
-    previous_dossier: dict[str, Any],
-    latest_snapshots: dict[str, dict[str, Any]],
-    *,
-    relevant_keywords: list[str] | tuple[str, ...] = (),
-) -> dict[str, Any]:
-    """C8: Detect only work-item-relevant updates on tracked projects; skip report rewrite when unchanged."""
-    prev_sources: dict[str, dict[str, Any]] = dict(previous_dossier.get("sources") or {})
-    prev_by_repo: dict[str, str] = {}
-    for meta in prev_sources.values():
-        repo = str(meta.get("repo") or "").strip()
-        if repo and repo not in prev_by_repo:
-            prev_by_repo[repo] = str(meta.get("version") or "")
-
-    keywords = [k.strip().casefold() for k in relevant_keywords if str(k).strip()]
-    changes: list[dict[str, Any]] = []
-    for repo, snap in latest_snapshots.items():
-        new_version = str(snap.get("version") or "").strip()
-        old_version = prev_by_repo.get(repo, "")
-        if not new_version or new_version == old_version:
-            continue
-        notes = [str(n) for n in (snap.get("changes") or ())]
-        if keywords:
-            matched = [n for n in notes if any(kw in n.casefold() for kw in keywords)]
-        else:
-            matched = notes
-        if matched:
-            changes.append({
-                "repo": repo,
-                "previous_version": old_version,
-                "latest_version": new_version,
-                "relevant_changes": matched,
-            })
-    return {
-        "has_relevant_updates": bool(changes),
-        "should_rewrite_report": bool(changes),
-        "changes": changes,
-    }
-
-
-# ── Stage 3 · Batch 2 (D2, D7, D8): Evidence dedup, minority options & immutable source anchors ──
+# ── Stage 3 · Batch 2 (D2): Evidence dedup ──
 
 
 def _canonical_quote_key(quote: str) -> str:
@@ -2177,55 +2182,3 @@ def deduplicate_evidence_facts(
             else:
                 merged.append({"dropped_url": fact.url, "kept_url": keeper.url, "quote": fact.quote[:120]})
     return [canonical[k] for k in order], merged
-
-
-class MinorityOption(BaseModel):
-    """D7: Preserved abandoned option with rationale and revisit conditions (e.g. cheaper fallback)."""
-
-    option_id: str = Field(min_length=1)
-    summary: str = Field(min_length=1)
-    reason_rejected: str = Field(min_length=1)
-    estimated_cost_micro_cny: int = Field(default=0, ge=0)
-    revisit_condition: str = ""
-    evidence_urls: list[str] = Field(default_factory=list)
-
-
-def retrieve_minority_options(
-    options: list[MinorityOption],
-    *,
-    max_cost_micro_cny: int | None = None,
-) -> list[MinorityOption]:
-    """D7: Recover previously rejected options when budget or constraints change."""
-    matched = [
-        opt for opt in options
-        if max_cost_micro_cny is None or opt.estimated_cost_micro_cny <= max_cost_micro_cny
-    ]
-    return sorted(matched, key=lambda o: o.estimated_cost_micro_cny)
-
-
-class SourceAnchor(BaseModel):
-    """D8: Immutable reference pointing back to the original paragraph, file, or test record."""
-
-    model_config = {"frozen": True}
-
-    url: str = Field(min_length=1)
-    version: str = Field(min_length=1)
-    digest: str = ""
-    path: str = ""
-    line_range: str = ""
-
-
-class ConclusionLink(BaseModel):
-    """D8: Summary bound to an immutable SourceAnchor; editing summary never detaches the source."""
-
-    conclusion_id: str = Field(min_length=1)
-    summary: str = Field(min_length=1)
-    anchor: SourceAnchor
-
-
-def rephrase_conclusion(link: ConclusionLink, new_summary: str) -> ConclusionLink:
-    """D8: Update summary text while guaranteeing the original immutable SourceAnchor stays intact."""
-    clean = new_summary.strip()
-    if not clean:
-        raise ValueError("Updated summary cannot be empty")
-    return ConclusionLink(conclusion_id=link.conclusion_id, summary=clean, anchor=link.anchor)

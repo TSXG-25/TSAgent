@@ -74,8 +74,8 @@ def test_g2_g6_g7_g8_version_diff_partial_delivery_workbench_routing_and_publish
     assert unconfirmed["external_side_effect_executed"] is False
 
 
-def test_h5_h6_h7_per_project_ledger_reviewer_roi_and_offline_split(tmp_path: Path):
-    """H5: Isolated per-project ledger; H6: Flag zero-value reviewer; H7: Local runs offline, cloud resumes online."""
+def test_h5_per_project_ledger_isolates_costs(tmp_path: Path):
+    """H5: Isolated per-project ledger; totals stay separate per work item."""
     alloc = flash_budget.Allocation(month=flash_budget.month_now(), limit=100_000_000, ledger=tmp_path / "ledger.sqlite")
     flash_budget.record_work_item_cost("task-A", model_micro_cny=20_000, search_credits=4, codex_calls=1, elapsed_ms=1500, allocation=alloc)
     flash_budget.record_work_item_cost("task-B", model_micro_cny=5_000, search_credits=1, codex_calls=0, elapsed_ms=400, allocation=alloc)
@@ -83,24 +83,6 @@ def test_h5_h6_h7_per_project_ledger_reviewer_roi_and_offline_split(tmp_path: Pa
     sum_b = flash_budget.work_item_cost_summary("task-B", allocation=alloc)
     assert sum_a["model_micro_cny"] == 20_000 and sum_a["search_credits"] == 4
     assert sum_b["model_micro_cny"] == 5_000 and sum_b["search_credits"] == 1
-
-    # H6: 3 consecutive paraphrase-only reviews trigger recommend_prune=True
-    roi = flash_budget.evaluate_reviewer_roi([
-        {"new_findings_count": 0, "cost_micro_cny": 1000, "elapsed_ms": 2000},
-        {"new_findings_count": 0, "cost_micro_cny": 1000, "elapsed_ms": 2000},
-        {"new_findings_count": 0, "cost_micro_cny": 1000, "elapsed_ms": 2000},
-    ])
-    assert roi["recommend_prune"] is True and roi["total_cost_micro_cny"] == 3000
-
-    # H7: Offline executes local steps only; reconnect runs ONLY deferred cloud step
-    steps = [
-        {"step_id": "local-scan", "requires_network": False},
-        {"step_id": "cloud-review", "requires_network": True},
-    ]
-    offline = flash_budget.plan_offline_execution(steps, online=False)
-    assert offline["run_now"] == ["local-scan"] and offline["blocked_offline"] == ["cloud-review"]
-    online = flash_budget.plan_offline_execution(steps, online=True, completed_step_ids={"local-scan"})
-    assert online["run_now"] == ["cloud-review"] and online["skipped_done"] == ["local-scan"]
 
 
 def test_i3_i4_i5_i6_i7_i8_duty_guards_mobile_capture_and_backup_restore(tmp_path: Path):

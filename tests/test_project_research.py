@@ -702,8 +702,11 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
 
 def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
     """Omni project_research with allow_flash / goal_items runs collaborative_research and persists event."""
+    from agent import flash_budget
     from agent.service.contracts import EventStreamRequest, StartRunRequest
     from tests.test_ha_r1_harness import service_at
+
+    monkeypatch.setattr(flash_budget, "_ledger_path", lambda allocation=None: tmp_path / "ledger.sqlite")
 
     fake_draft = research.CollaborativeResearchDraft(
         topic="个人知识库架构对比",
@@ -1131,3 +1134,130 @@ def test_llama_cpp_research_disables_thinking_and_isolates_single_skill_truncati
     assert [s.name for s in packet.skills] == ["good-skill"]
     assert len(packet.facts) == 1
     assert any("broken-skill" in n for n in packet.notes)
+
+
+def test_live_research_path_dedup_conflict_dossier_and_cost(monkeypatch, tmp_path):
+    """Step 2 live-path: WorkItemChat.research end-to-end with reposted quotes and conflicting claims.
+
+    Drives the REAL collaborative_research through a direct WorkItemChat.research call, with only
+    LLM/network stubbed, and asserts:
+    1. accepted_facts are deduplicated, keeping the primary (first/original) URL;
+    2. research-dossiers/<task_id>.json exists on disk and loads via load_research_dossier();
+    3. flash_budget.work_item_cost_summary(task_id) returns non-zero cost records.
+    """
+    from agent import flash_budget
+    from agent.runtime_store import SqliteRuntimeStore
+    from agent.work_item_chat import WorkItemChat
+
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(research.DuckDuckGoSearchProvider, "available", lambda self: False)
+    monkeypatch.setattr(research, "public_proxy", lambda: None)
+    monkeypatch.setattr(flash_budget, "_ledger_path", lambda allocation=None: tmp_path / "ledger.sqlite")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path == "/search/repositories":
+            return httpx.Response(200, json={"items": [
+                {
+                    "full_name": "org/repo-alpha",
+                    "default_branch": "main",
+                    "license": {"spdx_id": "MIT"},
+                    "description": "Alpha lock library",
+                    "pushed_at": "2026-12-01T00:00:00Z",
+                    "html_url": "https://github.com/org/repo-alpha",
+                },
+                {
+                    "full_name": "mirror/repo-beta",
+                    "default_branch": "main",
+                    "license": {"spdx_id": "MIT"},
+                    "description": "Beta mirror of alpha docs",
+                    "pushed_at": "2026-12-05T00:00:00Z",
+                    "html_url": "https://github.com/mirror/repo-beta",
+                },
+            ]})
+        if request.url.host == "api.github.com" and request.url.path.endswith("/git/trees/main"):
+            sha = "aaaa1111" if "repo-alpha" in request.url.path else "bbbb2222"
+            return httpx.Response(200, json={"sha": sha, "tree": [{"path": "README.md", "type": "blob"}]})
+        if request.url.host == "raw.githubusercontent.com":
+            if "repo-alpha" in request.url.path:
+                return httpx.Response(200, text="Alpha uses a single writer lock.\nAlpha lock timeout is 30 seconds.\n")
+            if "repo-beta" in request.url.path:
+                return httpx.Response(200, text="Alpha uses a single writer lock.\nAlpha lock timeout is 60 seconds.\n")
+        pytest.fail(f"Unexpected HTTP request: {request.url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw))
+
+    async def fake_local(system, data, schema, *, stage, max_tokens=2048):
+        if stage.startswith("research_plan_"):
+            return schema.model_validate({
+                "queries": [{"kind": "project", "terms": "alpha writer lock", "strategy": "首轮找锁实现"}]
+            }), {"stage": stage, "provider": "ollama"}
+        if stage == "extract_facts":
+            facts_out = []
+            for sid, mat in data["materials"].items():
+                for ln, text in sorted(mat["lines"].items(), key=lambda kv: int(kv[0])):
+                    if "writer lock" in text or "timeout" in text:
+                        facts_out.append({
+                            "source_id": int(sid),
+                            "line": int(ln),
+                            "fact": f"{mat['url'].split('/')[4]} 记载：{text.strip()}",
+                            "relevance": "锁机制直接相关",
+                        })
+            return schema.model_validate({"facts": facts_out, "gaps": []}), {"stage": stage, "provider": "ollama"}
+        if stage.startswith("research_review"):
+            return schema.model_validate({
+                "accepted_ids": [1, 2, 3],
+                "claims": [
+                    {"subject": "alpha-lock-timeout", "value": "30 seconds", "scope": "default",
+                     "version": "v1.0", "effective_date": "2025-01-01", "evidence_ref": 2},
+                    {"subject": "alpha-lock-timeout", "value": "60 seconds", "scope": "default",
+                     "version": "v2.0", "effective_date": "2026-06-01", "evidence_ref": 3},
+                ],
+                "covered_goals": ["G1"],
+                "gaps": [],
+                "question_for_user": "",
+            }), {"stage": stage, "provider": "ollama", "upper_micro_cny": 800}
+        raise AssertionError(f"Unexpected local stage: {stage}")
+
+    monkeypatch.setattr(research, "_ask_local_research", fake_local)
+
+    async def scenario():
+        store = SqliteRuntimeStore.open(tmp_path / "runtime.sqlite")
+        try:
+            item = store.create_work_item("t", "u", "req-live", "调研 Alpha 锁机制")
+            store.initialize_run("t", "s", "run-live", "req-live")
+            chat = WorkItemChat(store, "t", "u", "run-live", "调研 Alpha 锁机制")
+            ctx = SimpleNamespace(session_id="s", cancellation_view=None)
+            report = await chat.research(
+                ctx, item.task_id, "Alpha 锁机制",
+                goal_items=["锁超时时间"], collaborative=True, max_collab_rounds=1,
+            )
+            assert report
+
+            events = store.read_events("t", "run-live", session_id="s", after_sequence=0, limit=50)
+            payload = json.loads([e for e in events if e.event_type == "project.research"][0].payload_json)
+
+            # 1. dedupe: 4 raw facts collapse to 3; the reposted lock quote survives only under the alpha URL
+            accepted = payload["accepted_facts"]
+            assert len(accepted) == 3
+            lock_facts = [f for f in accepted.values() if "single writer lock" in f["quote"]]
+            assert len(lock_facts) == 1 and "repo-alpha" in lock_facts[0]["url"]
+            assert any("证据去重" in n for n in payload["notes"])
+            # conflict reconciliation: newer v2.0 timeout supersedes v1.0
+            assert any("冲突消解[resolved_by_recency]" in n for n in payload["notes"])
+            assert payload["dossier_path"].endswith(f"{item.task_id}.json")
+
+            # 2. dossier exists on disk and loads back
+            dossier_path = tmp_path / "research-dossiers" / f"{item.task_id}.json"
+            assert dossier_path.is_file()
+            dossier = research.load_research_dossier(dossier_path)
+            assert len(dossier["sources"]) == 2  # two distinct source documents (alpha + beta READMEs)
+
+            # 3. cost ledger records non-zero totals for the work item
+            summary = flash_budget.work_item_cost_summary(item.task_id)
+            assert summary["model_micro_cny"] == 800
+            assert summary["search_credits"] >= 2
+        finally:
+            store.close()
+
+    asyncio.run(scenario())

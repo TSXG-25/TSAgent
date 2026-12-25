@@ -46,6 +46,7 @@ class WorkItemChat:
             collect_topic_evidence,
             render_collaborative_report,
             render_research_report,
+            save_research_dossier,
         )
 
         item = self.store.get_work_item(self.tenant, self.user, task_id)
@@ -66,10 +67,32 @@ class WorkItemChat:
                 ),
                 view=ctx.cancellation_view,
             )
+            # C7: persist a reviewable dossier grouped by goal with exact URL/version/quote
+            dossier_path = (
+                Path(self.store.path).resolve().parent
+                / "research-dossiers"
+                / f"{item.task_id}.json"
+            )
+            save_research_dossier(draft, dossier_path)
+            # H5: per-work-item cost bookkeeping; each read URL represents one search/fetch credit
+            search_count = len(draft.read_urls)
+            if draft.cost_micro_cny or search_count:
+                from agent.flash_budget import record_work_item_cost
+                record_work_item_cost(
+                    item.task_id,
+                    model_micro_cny=draft.cost_micro_cny,
+                    search_credits=search_count,
+                    note=f"公开调研「{draft.topic[:40]}」{draft.rounds_completed} 轮",
+                )
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
                 event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
-                payload=dict(draft.model_dump(mode="json"), task_id=item.task_id, checkpoint_path=str(checkpoint_path)),
+                payload=dict(
+                    draft.model_dump(mode="json"),
+                    task_id=item.task_id,
+                    checkpoint_path=str(checkpoint_path),
+                    dossier_path=str(dossier_path),
+                ),
             )
             return render_collaborative_report(draft)
 

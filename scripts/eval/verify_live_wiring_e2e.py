@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Awaitable, Callable
 
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO))
@@ -117,7 +118,7 @@ def check_ollama() -> None:
 
 class Evidence:
     def __init__(self, case_id: str, title: str):
-        self.data = {
+        self.data: dict[str, Any] = {
             "case": case_id, "title": title, "model": MODEL,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "inputs": [], "observations": [], "assertions": [],
@@ -529,7 +530,7 @@ async def case6_memory_gates(dispatcher, ev: Evidence):
              blob[:200])
 
 
-CASES = [
+CASES: list[tuple[str, str, Callable[..., Awaitable[None]]]] = [
     ("case1", "Omni 自然语言捕获 + RPC 搜索 + 合并 + 旧链接重定向", case1_capture_search_merge),
     ("case2", "小事当场做（不建事项）", case2_small_talk_no_capture),
     ("case3", "目标改口 + 下一步提示 + 一句话继续 + 停止锁", case3_goal_revision_stop_lock),

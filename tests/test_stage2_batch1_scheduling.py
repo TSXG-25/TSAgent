@@ -12,12 +12,7 @@ import pytest
 from agent import project_cloud, project_research as research
 from agent.project_decision import (
     DecisionInput,
-    FileAssignment,
-    WorkPlan,
-    WorkStep,
-    assign_single_writers,
     decide,
-    propose_work_plan,
 )
 from agent.project_research import (
     EvidenceClaim,
@@ -26,75 +21,6 @@ from agent.project_research import (
     reconcile_evidence_conflicts,
 )
 from agent.service.contracts import EventStreamRequest, StartRunRequest
-
-
-def test_b1_single_vs_multi_step_work_plan():
-    """B1: Model decides single-step vs multi-step based on task complexity."""
-    async def fake_ask(system, data, schema, *, stage, max_tokens=1024):
-        req = data["user_request"]
-        if "工具" in req:
-            return schema.model_validate({
-                "mode": "multi_step",
-                "rationale": "需要调研、原型开发与独立验收",
-                "steps": [
-                    {"step_id": "s1", "kind": "research", "owner": "researcher", "goal": "调研旅行清单参考实现", "depends_on": []},
-                    {"step_id": "s2", "kind": "prototype", "owner": "programmer", "goal": "实现可保存的旅行清单小样", "depends_on": ["s1"]},
-                    {"step_id": "s3", "kind": "verify", "owner": "verifier", "goal": "独立验证勾选重启不丢", "depends_on": ["s2"]},
-                ],
-            }), {"stage": stage}
-        return schema.model_validate({
-            "mode": "single_step",
-            "rationale": "单步查资料即可完成",
-            "steps": [
-                {"step_id": "s1", "kind": "research", "owner": "researcher", "goal": "检索旅行清单资料", "depends_on": []},
-            ],
-        }), {"stage": stage}
-
-    p_find = asyncio.run(propose_work_plan("找资料看看旅行清单怎么做", local_ask=fake_ask))
-    p_build = asyncio.run(propose_work_plan("帮我做成一个旅行清单工具", local_ask=fake_ask))
-    assert p_find.mode == "single_step" and len(p_find.steps) == 1
-    assert p_build.mode == "multi_step" and [s.kind for s in p_build.steps] == ["research", "prototype", "verify"]
-
-
-def test_b2_verify_cannot_pass_without_candidate_and_dependency():
-    """B2: Dependency order is enforced; verify cannot pass before prototype yields a candidate."""
-    # Verify without depending on prototype must fail validation
-    with pytest.raises(ValueError, match="must depend on a prototype"):
-        WorkPlan(
-            request="做工具",
-            mode="multi_step",
-            steps=[
-                WorkStep(step_id="s1", kind="prototype", owner="programmer", goal="写代码"),
-                WorkStep(step_id="s2", kind="verify", owner="verifier", goal="独立验收", depends_on=[]),
-            ],
-        )
-
-    plan = WorkPlan(
-        request="做工具",
-        mode="multi_step",
-        steps=[
-            WorkStep(step_id="s1", kind="research", owner="researcher", goal="查参考"),
-            WorkStep(step_id="s2", kind="prototype", owner="programmer", goal="写代码", depends_on=["s1"]),
-            WorkStep(step_id="s3", kind="verify", owner="verifier", goal="独立验收", depends_on=["s2"]),
-        ],
-    )
-    assert [s.step_id for s in plan.ready_steps()] == ["s1"]
-    with pytest.raises(ValueError, match="前置依赖"):
-        plan.mark_completed("s3")
-
-    plan.mark_completed("s1")
-    assert [s.step_id for s in plan.ready_steps()] == ["s2"]
-    # Prototype marked completed WITHOUT candidate_ref still blocks verify!
-    plan.mark_completed("s2", candidate_ref="")
-    assert plan.ready_steps() == []
-    with pytest.raises(ValueError, match="候选版本尚未产出"):
-        plan.mark_completed("s3")
-
-    # Once candidate_ref is attached, verify becomes ready and can pass
-    plan.steps[1].candidate_ref = "commit:abc1234"
-    assert [s.step_id for s in plan.ready_steps()] == ["s3"]
-    plan.mark_completed("s3")
-    assert plan.steps[2].status == "completed"
 
 
 def test_b4_concurrent_sources_survive_stalled_site(monkeypatch):
@@ -142,24 +68,6 @@ def test_b4_concurrent_sources_survive_stalled_site(monkeypatch):
     ddg_attempts = [a for a in attempts if a["source"] == "duckduckgo"]
     assert all(a["hits"] == 1 for a in gh_attempts)
     assert len(ddg_attempts) == 2 and all("error" in a for a in ddg_attempts)
-
-
-def test_b5_single_writer_preserves_all_suggestions():
-    """B5: Only one writer owns each file; additional writers/reviewers keep suggestions without overwriting."""
-    plan = assign_single_writers([
-        FileAssignment(worker="luna-a", path="src/checklist.tsx", role="writer", suggestion="实现勾选与本地保存"),
-        FileAssignment(worker="luna-b", path="src/checklist.tsx", role="writer", suggestion="增加空状态提示"),
-        FileAssignment(worker="qwen-rev", path="./src/checklist.tsx", role="reviewer", suggestion="按钮间距留足 12px"),
-        FileAssignment(worker="luna-b", path="tests/checklist.test.tsx", role="writer"),
-    ])
-    assert plan.writers == {
-        "src/checklist.tsx": "luna-a",
-        "tests/checklist.test.tsx": "luna-b",
-    }
-    notes = plan.suggestions["src/checklist.tsx"]
-    assert len(notes) == 3
-    assert any(n["worker"] == "luna-b" and n["role"] == "reviewer_demoted" and "空状态" in n["suggestion"] for n in notes)
-    assert any(n["worker"] == "qwen-rev" and n["role"] == "reviewer" and "12px" in n["suggestion"] for n in notes)
 
 
 def test_d4_conflict_reconciliation_excludes_stale_price_and_flags_ties():

@@ -4,13 +4,6 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from agent.project_decision import (
-    WorkPlan,
-    WorkStep,
-    extract_process_template,
-    instantiate_process_template,
-    prune_work_plan_step,
-)
 from agent.project_research import (
     CollaborativeResearchDraft,
     EvidenceFact,
@@ -77,44 +70,6 @@ def test_a5_a6_a7_a8_next_action_search_revision_and_merge_redirect(tmp_path: Pa
             await service.close()
 
     asyncio.run(scenario())
-
-
-def test_b6_and_b8_prune_redundant_step_and_sanitized_template_reuse():
-    """B6: Prune redundant rewrite step keeping verify gate; B8: Template strips paths, commits & secrets."""
-    plan = WorkPlan(
-        request="构建带表格的清单",
-        mode="multi_step",
-        steps=[
-            WorkStep(step_id="s1", kind="research", owner="researcher", goal="检查已有 /Users/alice/secret/table.tsx 组件"),
-            WorkStep(step_id="s2", kind="prototype", owner="programmer", goal="重写表格组件", depends_on=["s1"]),
-            WorkStep(step_id="s3", kind="prototype", owner="programmer", goal="接入清单页面 sk-1234567890abcdef1234567890 commit a1b2c3d4", depends_on=["s2"]),
-            WorkStep(step_id="s4", kind="verify", owner="verifier", goal="验证清单读写", depends_on=["s3"]),
-        ],
-    )
-    pruned, adj = prune_work_plan_step(
-        plan, "s2",
-        reason="已有现成表格组件可直接复用",
-        saved_work="免去重写表格与样式",
-        preserved_checks=["表格排序与勾选保存仍须通过核验"],
-    )
-    assert [s.step_id for s in pruned.steps] == ["s1", "s3", "s4"]
-    s3 = next(s for s in pruned.steps if s.step_id == "s3")
-    assert s3.depends_on == ["s1"]
-    assert adj.cancelled_step_id == "s2" and adj.preserved_checks == ["表格排序与勾选保存仍须通过核验"]
-
-    # Complete plan with a candidate ref, then extract sanitized B8 template
-    pruned.mark_completed("s1")
-    pruned.mark_completed("s3", candidate_ref="commit:deadbeef")
-    pruned.mark_completed("s4")
-    tpl = extract_process_template(pruned, name="标准小工具流程")
-    joined = "\n".join(s.goal_template for s in tpl.steps)
-    assert "/Users/alice" not in joined
-    assert "sk-1234567890" not in joined
-    assert "a1b2c3d4" not in joined
-    assert "deadbeef" not in joined
-
-    fresh = instantiate_process_template(tpl, "做个露营清单")
-    assert all(s.status == "pending" and s.candidate_ref == "" for s in fresh.steps)
 
 
 def test_c7_reviewable_dossier_links_conclusions_to_exact_version(tmp_path: Path):

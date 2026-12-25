@@ -1397,33 +1397,12 @@ class AgentService:
     ) -> dict[str, Any]:
         """J6: Load durable persona, verified user preferences, and adopted work-item state
         from TSAgent storage so switching coordinator models preserves continuity."""
-        import asyncio
-        from agent.persona import DEFAULT_CORE, DEFAULT_EXPRESSION, normalize_core, normalize_expression
-        from ..memory.long_term import list_fact_records
+        from agent.identity_context import load_cross_model_identity_context
 
         self._ensure_open()
-        published = self._store.get_current_persona(tenant_id, user_id)
-        core = normalize_core(published[0]) if published else dict(DEFAULT_CORE)
-        expression = normalize_expression(published[1]) if published else dict(DEFAULT_EXPRESSION)
-        raw_facts = await asyncio.to_thread(list_fact_records, f"{tenant_id}:{user_id}", scope="user", limit=200)
-        # J1 + J6: Never feed unconfirmed model_inference into cross-model personal facts
-        trusted_facts = [f for f in raw_facts if f.get("source_kind") != "model_inference"]
-        work_item_ctx: dict[str, Any] | None = None
-        if task_id:
-            item = self._store.get_work_item(tenant_id, user_id, task_id)
-            work_item_ctx = {
-                "task_id": item.task_id,
-                "goal": item.goal or item.original_text,
-                "adopted_verification_run_id": item.adopted_verification_run_id,
-                "base_commit": self._store.work_item_base_commit(tenant_id, item),
-            }
-        return {
-            "coordinator_model": coordinator_model,
-            "persona_core": core,
-            "persona_expression": expression,
-            "trusted_facts": trusted_facts,
-            "work_item": work_item_ctx,
-        }
+        return await load_cross_model_identity_context(
+            self._store, tenant_id, user_id, task_id=task_id, coordinator_model=coordinator_model,
+        )
 
     async def get_morning_brief(self, request: MorningBriefRequest) -> MorningBriefResult:
         """I1+I2: One read-only digest merging the morning brief and key notifications."""
@@ -1819,6 +1798,12 @@ class AgentService:
                     run_id = f"run-{uuid.uuid4().hex}"
                     execution_task_id = f"task-{run_id.removeprefix('run-')}"
                     worktree = Path(self._store.path).resolve().parent / "work-item-attempts" / run_id
+                    # J6: every coding attempt carries the same cross-model identity/style boundary
+                    from agent.identity_context import render_identity_constraint
+                    identity_ctx = await self.build_cross_model_identity_context(
+                        tenant_id=request.tenant_id, user_id=request.user_id, task_id=item.task_id,
+                        coordinator_model="gpt-6-luna",
+                    )
                     attempt = CodexWorkItemAttempt(
                         task_id=item.task_id, goal=item.goal,
                         repository_root=item.repository_root, base_commit=base_commit,
@@ -1828,6 +1813,7 @@ class AgentService:
                         resume_run_id=request.resume_run_id, saved_plan=saved_plan, verify_only=verify_only,
                         trial_run_id=trial_run_id, review_run_id=review_run_id, vision_model=vision_model,
                         dispatch_reason=dispatch_reason,
+                        identity_context=render_identity_constraint(identity_ctx),
                     )
                     recorded = StartRunRequest(
                         tenant_id=request.tenant_id, user_id=request.user_id, session_id=item.session_id,

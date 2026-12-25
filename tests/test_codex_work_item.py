@@ -115,10 +115,11 @@ emit(type='turn.completed')
     return repo
 
 
-async def confirm(dispatcher, item, goal, *, allowed_paths=("app.txt", "tests")):
+async def confirm(dispatcher, item, goal, *, allowed_paths=("app.txt", "tests"),
+                  verification_command="python tests/verify.py"):
     response = await rpc(
         dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
-        goal=goal, allowed_paths=allowed_paths, verification_command="python tests/verify.py",
+        goal=goal, allowed_paths=allowed_paths, verification_command=verification_command,
     )
     assert response["ok"], response
     return response["result"]
@@ -773,4 +774,95 @@ def test_resume_saved_plan_does_not_plan_twice(tmp_path, project, monkeypatch):
             await dispatcher.close()
             store.close()
 
+    asyncio.run(scenario())
+
+
+async def _terminal_payload(dispatcher, handle):
+    response = await rpc(
+        dispatcher, "read_events", session_id=handle["session_id"], run_id=handle["run_id"],
+        after_sequence=0, limit=100,
+    )
+    assert response["ok"], response
+    return response["result"][-1]["payload"]
+
+
+def test_env_fault_verification_is_not_sent_back_for_rework(tmp_path, project):
+    """F7 live path: ConnectError in verification output classifies as environment fault, no rework ticket."""
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(
+                dispatcher, item, "produce v2",
+                verification_command="python -c \"import sys; print('ConnectError: offline'); sys.exit(1)\"",
+            )
+            handle = await start(dispatcher, item, "env-fault")
+            final = await stopped_run(dispatcher, handle)
+            assert final["status"] == "FAILED_TERMINAL"
+            payload = await _terminal_payload(dispatcher, handle)
+            assert payload["failure_class"] == "environment"
+            assert payload["failure_origin"]["origin"] == "environment_fault"
+            assert payload["failure_origin"]["send_to_programmer"] is False
+            assert "followup" not in payload
+            assert "不向开发者派发返工" in final["output"]["text"]
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_code_defect_verification_produces_scoped_rework_followup(tmp_path, project):
+    """F3/F7 live path: assertion failure classifies as code defect and yields a scoped rework ticket."""
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            command = "python -c \"import sys; print('AssertionError: expected checkout total 42'); sys.exit(1)\""
+            await confirm(dispatcher, item, "produce v2", verification_command=command)
+            handle = await start(dispatcher, item, "code-defect")
+            final = await stopped_run(dispatcher, handle)
+            assert final["status"] == "FAILED_TERMINAL"
+            payload = await _terminal_payload(dispatcher, handle)
+            assert payload["failure_class"] == "verification"
+            assert payload["failure_origin"]["origin"] == "code_defect"
+            followup = payload["followup"]
+            assert followup["action"] == "rework"
+            ticket = followup["rework_ticket"]
+            assert ticket["candidate_commit"] == payload["candidate_commit"]
+            assert ticket["rework_round"] == 1
+            assert command in ticket["repro_command"]
+            assert "AssertionError" in ticket["actual_output"]
+            assert "返工决策" in final["output"]["text"]
+            progress = store.work_item_progress(TENANT, item["task_id"])[handle["run_id"]]
+            assert progress["followup"]["action"] == "rework"
+        finally:
+            await dispatcher.close()
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path, project):
+    """E6 live path: passing verification appends open/rollback instructions incl. git checkout."""
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            handle = await start(dispatcher, item, "release-note")
+            final = await stopped_run(dispatcher, handle)
+            assert final["status"] == "COMPLETED"
+            text = final["output"]["text"]
+            assert "可直接打开的交付说明" in text
+            assert "git checkout" in text
+            baseline = git(project, "rev-parse", "HEAD")
+            assert f"git checkout {baseline}" in text
+        finally:
+            await dispatcher.close()
+            store.close()
     asyncio.run(scenario())

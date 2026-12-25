@@ -151,11 +151,14 @@ async def design(material: dict, *, allow_flash: bool, planner: str = DEEPSEEK_M
 async def make_plan(
     item: WorkItemRecord, *, public_topic: str, allow_flash: bool, instruction: str = "", on_plan=None, on_research=None,
     planner: str = DEEPSEEK_MODEL, coordinator: str = DEEPSEEK_MODEL, on_decision=None, on_review=None,
+    identity_context: str = "",
 ) -> tuple[str, list[dict]]:
     if allow_flash and not public_topic.strip():
         raise ValueError("Flash requires an explicit public topic")
     catalog = merged_skills(item.repository_root or None)
     brief = {"本次要求": instruction, "目标": item.goal or item.original_text, "备忘": item.next_step, "公开主题": public_topic}
+    if identity_context.strip():
+        brief["身份约束"] = identity_context.strip()
     brief["项目节选"] = project_context(item.repository_root, brief["目标"] + "\n" + instruction)
     selection = Selection.model_json_schema()
     selection["properties"]["public_skill"]["enum"] = ["", *PUBLIC_SKILLS] if public_topic else [""]

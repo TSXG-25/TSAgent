@@ -126,9 +126,12 @@ class WorkItemChat:
             roles = {k: self.plan_request[k] for k in ("planner", "coordinator") if k in self.plan_request}
             roles["on_review"] = lambda record: persist("review", record)
             roles["on_decision"] = lambda record: persist("decision", record)
+        from agent.identity_context import load_cross_model_identity_context, render_identity_constraint
+        identity_ctx = await load_cross_model_identity_context(self.store, self.tenant, self.user, task_id=task_id)
         plan, calls = await await_interruptibly(
             make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
-                      instruction=self.text if self.plan_request is None else "", **roles),
+                      instruction=self.text if self.plan_request is None else "",
+                      identity_context=render_identity_constraint(identity_ctx), **roles),
             view=ctx.cancellation_view,
         )
         self.store.append_event(
@@ -224,7 +227,7 @@ class WorkItemChat:
             detail = f"取消了 {count} 个进行中的尝试；" if count else "当前没有进行中的尝试；"
             lines.append(f"已停止。{detail}后续自动派发已撤销，已产出的版本保留。想重新开工随时说。")
         elif action == "pause":
-            lines.append("当前没有进行中的尝试，无需暂停。")
+            lines.append("当前没有进行中的尝试，本次没有取消任务。")
         elif action in {"start", "continue"} and item.verification_command:
             lines.append("本次没有派发。若要执行备忘中的新要求，先修改范围并确认目标，再从事项页派发。")
         return "\n\n".join(lines)

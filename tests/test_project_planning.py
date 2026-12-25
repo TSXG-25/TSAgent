@@ -143,12 +143,15 @@ def test_chat_plan_for_existing_item(monkeypatch, tmp_path):
     monkeypatch.setenv("TSAGENT_QWEN_PORT", "18088")
     instructions = []
 
-    async def local(item, *, public_topic, allow_flash, instruction):
+    async def local(item, *, public_topic, allow_flash, instruction, identity_context=""):
         instructions.append(instruction)
         assert not public_topic and not allow_flash
+        assert "跨模型身份约束" in identity_context
         return "规划完成 " + item.original_text, []
 
     monkeypatch.setattr("agent.project_planning.make_plan", local)
+    from agent.memory import long_term
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
 
     async def scenario():
         service, store = service_at(tmp_path)

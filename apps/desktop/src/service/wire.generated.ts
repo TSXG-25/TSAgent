@@ -25,6 +25,13 @@ export const LOCAL_TRANSPORT_METHODS = [
   "confirm_work_item",
   "start_work_item",
   "review_work_item_result",
+  "search_work_items",
+  "merge_work_items",
+  "revise_work_item_goal",
+  "work_item_next_action",
+  "continue_work_item",
+  "stop_work_item",
+  "get_morning_brief",
   "list_approvals",
   "decide_approval",
   "create_session",
@@ -128,6 +135,13 @@ export interface WireMethods {
   confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
   start_work_item: { params: WireStartWorkItemRequest; result: WireRunHandle };
   review_work_item_result: { params: WireReviewWorkItemResultRequest; result: WireWorkItemSummary };
+  search_work_items: { params: WireSearchWorkItemsRequest; result: WireWorkItemSummary[] };
+  merge_work_items: { params: WireMergeWorkItemsRequest; result: WireMergeWorkItemsResult };
+  revise_work_item_goal: { params: WireReviseWorkItemGoalRequest; result: WireWorkItemSummary };
+  work_item_next_action: { params: WireWorkItemLookupRequest; result: WireWorkItemNextActionResult };
+  continue_work_item: { params: WireContinueWorkItemRequest; result: WireRunHandle };
+  stop_work_item: { params: WireWorkItemLookupRequest; result: WireStopWorkItemResult };
+  get_morning_brief: { params: WireMorningBriefRequest; result: WireMorningBriefResult };
   list_approvals: { params: WireListApprovalsRequest; result: WireApprovalSummary[] };
   decide_approval: { params: WireDecideApprovalRequest; result: WireApprovalSummary };
   create_session: { params: WireCreateSessionRequest; result: WireSessionSummary };
@@ -370,6 +384,15 @@ export interface WireConfirmWorkItemRequest {
   allowed_paths: string[];
   verification_command: string;
   aelia_managed?: boolean;
+}
+
+export interface WireContinueWorkItemRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  instruction: string;
+  approved_model?: string;
 }
 
 export interface WireCreateMotifRequest {
@@ -827,6 +850,20 @@ export interface WireListWorkspacesRequest {
   limit?: number;
 }
 
+export interface WireMergeWorkItemsRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  primary_task_id: string;
+  duplicate_task_id: string;
+}
+
+export interface WireMergeWorkItemsResult {
+  primary_task_id: string;
+  merged_task_id: string;
+  item: WireWorkItemSummary;
+}
+
 export interface WireModelEntrySummary {
   entry_id: string;
   display_name: string;
@@ -834,6 +871,22 @@ export interface WireModelEntrySummary {
   model_id: string;
   is_default: boolean;
   created_at: string;
+}
+
+export interface WireMorningBriefRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  since_hours?: number;
+}
+
+export interface WireMorningBriefResult {
+  generated_at: string;
+  summary: string;
+  completed_count: number;
+  failed_count: number;
+  pending_decisions: Record<string, unknown>[];
+  notifications: Record<string, unknown>[];
 }
 
 export interface WireMotifSummary {
@@ -1087,6 +1140,16 @@ export interface WireReviewWorkItemResultRequest {
   run_id: string;
 }
 
+export interface WireReviseWorkItemGoalRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  task_id: string;
+  new_goal: string;
+  revision_note?: string;
+  cancelled_steps?: string[];
+}
+
 export interface WireRollbackPersonaRequest {
   tenant_id: string;
   user_id: string;
@@ -1237,6 +1300,14 @@ export interface WireSearchArtifactsRequest {
   limit?: number;
 }
 
+export interface WireSearchWorkItemsRequest {
+  tenant_id: string;
+  user_id: string;
+  request_id: string;
+  query: string;
+  limit?: number;
+}
+
 export interface WireSessionSummary {
   tenant_id: string;
   session_id: string;
@@ -1310,6 +1381,12 @@ export interface WireStartWorkItemRequest {
   resume_run_id?: string;
   trial_run_id?: string;
   vision_model?: string;
+}
+
+export interface WireStopWorkItemResult {
+  task_id: string;
+  stopped: boolean;
+  cancelled_run_ids: string[];
 }
 
 export interface WireTaskHandle {
@@ -1507,6 +1584,14 @@ export interface WireWorkItemLookupRequest {
   user_id: string;
   request_id: string;
   task_id: string;
+}
+
+export interface WireWorkItemNextActionResult {
+  task_id: string;
+  status: string;
+  next_action: string;
+  waiting_decision: boolean;
+  options: string[];
 }
 
 export interface WireWorkItemRunSummary {

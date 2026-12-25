@@ -1346,6 +1346,52 @@ export interface WorkItemScope extends WorkItemLookup {
   verificationCommand: string;
 }
 
+export interface WorkItemNextAction {
+  taskId: string;
+  status: string;
+  nextAction: string;
+  waitingDecision: boolean;
+  options: string[];
+}
+
+export interface MergeWorkItemsResult {
+  primaryTaskId: string;
+  mergedTaskId: string;
+  item: WorkItemSummary;
+}
+
+export interface StopWorkItemResult {
+  taskId: string;
+  stopped: boolean;
+  cancelledRunIds: string[];
+}
+
+export interface MorningBriefDecision {
+  taskId: string;
+  kind: string;
+  title: string;
+  link: string;
+}
+
+export interface MorningBriefNotification {
+  kind: string;
+  taskId: string;
+  title: string;
+  link: string;
+  retryCount: number;
+  detail: string;
+  runId: string;
+}
+
+export interface MorningBrief {
+  generatedAt: string;
+  summary: string;
+  completedCount: number;
+  failedCount: number;
+  pendingDecisions: MorningBriefDecision[];
+  notifications: MorningBriefNotification[];
+}
+
 export interface WorkItemClient {
   createWorkItem(request: { originalText: string; requestId?: string }): Promise<WorkItemSummary>;
   listWorkItems(request?: { limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
@@ -1356,6 +1402,13 @@ export interface WorkItemClient {
   startWorkItem(request: WorkItemDispatch): Promise<RunHandle>;
   adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }): Promise<WorkItemSummary>;
   reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
+  searchWorkItems(request: { query: string; limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
+  mergeWorkItems(request: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }): Promise<MergeWorkItemsResult>;
+  reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }): Promise<WorkItemSummary>;
+  workItemNextAction(request: WorkItemLookup): Promise<WorkItemNextAction>;
+  continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: string }): Promise<RunHandle>;
+  stopWorkItem(request: WorkItemLookup): Promise<StopWorkItemResult>;
+  getMorningBrief(request?: { sinceHours?: number; requestId?: string }): Promise<MorningBrief>;
 }
 
 /** Task tree catalog — delegation units that Runs attach to. */

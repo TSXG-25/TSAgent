@@ -17,6 +17,7 @@ from agent.project_decision import (
 from agent.service import codex_work_item as cwi
 from agent.service.contracts import (
     AdoptWorkItemVersionRequest,
+    ContinueWorkItemRequest,
     ConfirmWorkItemRequest,
     EventStreamRequest,
     ReviewWorkItemResultRequest,
@@ -272,8 +273,7 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
         service, store = service_at(svc_dir)
         try:
             h4 = await service.continue_work_item_instruction(
-                tenant_id="t", user_id="u", request_id="g5-v4",
-                task_id=task_a, instruction="把按钮再大一点",
+                ContinueWorkItemRequest("t", "u", "g5-v4", task_a, "把按钮再大一点"),
             )
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=sess_a, run_id=h4.run_id, request_id="ev-4",

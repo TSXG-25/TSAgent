@@ -22,6 +22,8 @@ class WorkItemChat:
     plan_request: Mapping[str, Any] | None = None
     research_request: Mapping[str, Any] | None = None
     dispatch: Callable[[Any], Awaitable[Any]] | None = None
+    stop: Callable[[Any], Awaitable[Any]] | None = None
+    search: Callable[[Any], Awaitable[Any]] | None = None
 
     async def research(
         self,
@@ -132,7 +134,22 @@ class WorkItemChat:
         if action == "list":
             lines = [f"- {row['goal'] or row['idea']} {_link(row['id'])}" for row in candidates]
             return "最近的事项\n\n" + "\n".join(lines) if lines else "收集箱里还没有事项。"
-        if action not in {"note", "status", "start", "continue", "pause", "plan"} or not any(
+        if action == "search":
+            needle = target.strip()
+            if not needle:
+                return "想搜什么？告诉我关键词，比如项目名或里面的一句话。"
+            assert self.search is not None
+            from agent.service.contracts import SearchWorkItemsRequest
+
+            results = await self.search(SearchWorkItemsRequest(self.tenant, self.user, f"chat:{self.run_id}", needle))
+            if not results:
+                return f"没有找到包含「{needle}」的事项。可以[查看事项列表](#/w/sun)。"
+            lines = [
+                f"- {redact_sensitive_text(row.goal or row.original_text)[:120]} {_link(row.task_id)}"
+                for row in results[:8]
+            ]
+            return "找到这些事项\n\n" + "\n".join(lines)
+        if action not in {"note", "status", "start", "continue", "pause", "stop", "plan"} or not any(
             row["id"] == target for row in candidates
         ):
             return "还没确定对应的事项。请告诉我项目名或具体要改的部分，也可以[查看事项列表](#/w/sun)。"
@@ -173,8 +190,18 @@ class WorkItemChat:
                 ))
                 lines.append(f"霄正在按已确认范围评估是否派给 Luna Max。跟踪编号 {handle.run_id}。")
             return "\n\n".join(lines)
-        if action == "pause":
-            lines.append("当前 Codex 尝试不支持暂停，本次没有取消任务。")
+        if action == "stop" or (action == "pause" and any(
+            r.run_status in ("CREATED", "RUNNING", "SUSPENDED", "WAITING_USER") for r in runs
+        )):
+            assert self.stop is not None
+            from agent.service.contracts import WorkItemLookupRequest
+
+            result = await self.stop(WorkItemLookupRequest(self.tenant, self.user, f"chat:{self.run_id}", target))
+            count = len(result.cancelled_run_ids)
+            detail = f"取消了 {count} 个进行中的尝试；" if count else "当前没有进行中的尝试；"
+            lines.append(f"已停止。{detail}后续自动派发已撤销，已产出的版本保留。想重新开工随时说。")
+        elif action == "pause":
+            lines.append("当前没有进行中的尝试，无需暂停。")
         elif action in {"start", "continue"} and item.verification_command:
             lines.append("本次没有派发。若要执行备忘中的新要求，先修改范围并确认目标，再从事项页派发。")
         return "\n\n".join(lines)

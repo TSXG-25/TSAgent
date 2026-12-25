@@ -241,3 +241,17 @@
 @media (hover: none) {
   .folder-acts, .md-copy { opacity: 1; }
 }
+
+.wi-brief { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 8px 12px; background: var(--wash); }
+.wi-brief summary { cursor: pointer; font-size: 0.92em; }
+.wi-brief-summary { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0 0; }
+.wi-brief ul { margin: 6px 0 0; padding-left: 18px; }
+.wi-list-tools { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+.wi-list-tools input[type="search"] { flex: 1 1 160px; padding: 6px 10px; }
+.wi-merge-hint { margin: 6px 0 0; font-size: 0.92em; color: var(--focus); }
+.wi-cards[data-merge] a { cursor: pointer; }
+.wi-cards li[data-merge-primary] a { border-color: var(--focus); }
+.wi-next-action { margin: 4px 0; font-size: 0.95em; color: var(--ink-soft, inherit); }
+.wi-next-action[data-waiting] { color: var(--focus); }
+.wi-continue { display: flex; gap: 8px; margin-top: 10px; }
+.wi-continue input { flex: 1 1 160px; padding: 6px 10px; }

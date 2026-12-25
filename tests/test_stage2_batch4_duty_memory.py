@@ -14,6 +14,7 @@ from agent.service.contracts import (
     AdoptWorkItemVersionRequest,
     ConfirmWorkItemRequest,
     EventStreamRequest,
+    MorningBriefRequest,
     PublishPersonaRequest,
     SavePersonaDraftRequest,
     StartWorkItemRequest,
@@ -89,8 +90,8 @@ def test_i1_morning_brief_silent_on_idle_day_and_links_back_when_active(tmp_path
         service, store = service_at(tmp_path / "svc")
         try:
             # 1) Completely idle day -> do NOT disturb
-            idle = await service.build_morning_brief(tenant_id="t", user_id="u")
-            assert idle["should_notify"] is False and idle["markdown"] == ""
+            idle = await service.get_morning_brief(MorningBriefRequest("t", "u", "mb-idle"))
+            assert idle.summary == "" and idle.completed_count == 0 and not idle.pending_decisions
 
             # 2) One completed item + one item waiting for scope confirmation
             done_item = store.create_work_item("t", "u", "i1-done", "完成旅行清单")
@@ -111,11 +112,10 @@ def test_i1_morning_brief_silent_on_idle_day_and_links_back_when_active(tmp_path
             pending_item = store.create_work_item("t", "u", "i1-pend", "待确认范围的露营清单")
             await service.request_work_item_scope(WorkItemLookupRequest("t", "u", "rq-i1", pending_item.task_id))
 
-            brief = await service.build_morning_brief(tenant_id="t", user_id="u")
-            assert brief["should_notify"] is True
-            assert any(r["task_id"] == done_item.task_id and r["link"] == f"#/w/sun?item={done_item.task_id}" for r in brief["completed_recent"])
-            assert any(r["task_id"] == pending_item.task_id and r["link"] == f"#/w/sun?item={pending_item.task_id}" for r in brief["needs_approval"])
-            assert f"#/w/sun?item={pending_item.task_id}" in brief["markdown"]
+            brief = await service.get_morning_brief(MorningBriefRequest("t", "u", "mb-1"))
+            assert brief.completed_count == 1
+            assert any(r["task_id"] == pending_item.task_id and r["link"] == f"#/w/sun?item={pending_item.task_id}" for r in brief.pending_decisions)
+            assert f"#/w/sun?item={pending_item.task_id}" in brief.summary
         finally:
             await service.close()
 
@@ -161,7 +161,7 @@ def test_i2_three_retries_of_same_failure_collapse_into_single_notification(tmp_
                 )):
                     pass
 
-            alerts = await service.collect_key_notifications(tenant_id="t", user_id="u")
+            alerts = list((await service.get_morning_brief(MorningBriefRequest("t", "u", "mb-i2"))).notifications)
             assert len(alerts) == 1
             assert alerts[0]["kind"] == "failed"
             assert alerts[0]["task_id"] == item.task_id

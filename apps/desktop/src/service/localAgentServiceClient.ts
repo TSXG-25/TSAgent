@@ -955,6 +955,74 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     }));
   }
 
+  async searchWorkItems(request: { query: string; limit?: number; requestId?: string }) {
+    return (await this.call("search_work_items", {
+      ...this.userIds(request, "search_work_items"), query: request.query, limit: request.limit ?? 50,
+    })).map(mapWorkItem);
+  }
+
+  async mergeWorkItems(request: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }) {
+    const raw = await this.call("merge_work_items", {
+      ...this.userIds(request, "merge_work_items"),
+      primary_task_id: request.primaryTaskId, duplicate_task_id: request.duplicateTaskId,
+    });
+    return { primaryTaskId: raw.primary_task_id, mergedTaskId: raw.merged_task_id, item: mapWorkItem(raw.item) };
+  }
+
+  async reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }) {
+    return mapWorkItem(await this.call("revise_work_item_goal", {
+      ...this.userIds(request, "revise_work_item_goal"), task_id: request.taskId,
+      new_goal: request.newGoal, revision_note: request.revisionNote ?? "",
+      cancelled_steps: request.cancelledSteps ?? [],
+    }));
+  }
+
+  async workItemNextAction(request: WorkItemLookup) {
+    const raw = await this.call("work_item_next_action", {
+      ...this.userIds(request, "work_item_next_action"), task_id: request.taskId,
+    });
+    return {
+      taskId: raw.task_id, status: raw.status, nextAction: raw.next_action,
+      waitingDecision: raw.waiting_decision, options: [...raw.options],
+    };
+  }
+
+  async continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: string }) {
+    return mapRunHandle(await this.call("continue_work_item", {
+      ...this.userIds(request, "continue_work_item"), task_id: request.taskId,
+      instruction: request.instruction, approved_model: request.approvedModel ?? "",
+    }));
+  }
+
+  async stopWorkItem(request: WorkItemLookup) {
+    const raw = await this.call("stop_work_item", {
+      ...this.userIds(request, "stop_work_item"), task_id: request.taskId,
+    });
+    return { taskId: raw.task_id, stopped: raw.stopped, cancelledRunIds: [...raw.cancelled_run_ids] };
+  }
+
+  async getMorningBrief(request: { sinceHours?: number; requestId?: string } = {}) {
+    const raw = await this.call("get_morning_brief", {
+      ...this.userIds(request, "get_morning_brief"), since_hours: request.sinceHours ?? 24,
+    });
+    return {
+      generatedAt: raw.generated_at,
+      summary: raw.summary,
+      completedCount: raw.completed_count,
+      failedCount: raw.failed_count,
+      pendingDecisions: raw.pending_decisions.map((row) => ({
+        taskId: String(row.task_id ?? ""), kind: String(row.kind ?? ""),
+        title: String(row.title ?? ""), link: String(row.link ?? ""),
+      })),
+      notifications: raw.notifications.map((row) => ({
+        kind: String(row.kind ?? ""), taskId: String(row.task_id ?? ""),
+        title: String(row.title ?? ""), link: String(row.link ?? ""),
+        retryCount: Number(row.retry_count ?? 1), detail: String(row.detail ?? ""),
+        runId: String(row.run_id ?? ""),
+      })),
+    };
+  }
+
   async getTask(request: TaskLookupRequest): Promise<TaskRecord> {
     return mapTaskRecord(await this.call("get_task", { ...this.ids(request, "get_task"), task_id: request.taskId }));
   }

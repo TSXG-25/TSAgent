@@ -32,9 +32,18 @@ from .contracts import (
     TaskLookupRequest,
     TaskSnapshot,
     UpdateWorkItemRequest,
+    ContinueWorkItemRequest,
+    MergeWorkItemsRequest,
+    MergeWorkItemsResult,
+    MorningBriefRequest,
+    MorningBriefResult,
+    ReviseWorkItemGoalRequest,
+    SearchWorkItemsRequest,
+    StopWorkItemResult,
     WorkItemDeliverySummary,
     WorkItemDetail,
     WorkItemLookupRequest, StartWorkItemRequest,
+    WorkItemNextActionResult,
     WorkItemRunSummary,
     WorkItemSummary,
     WorkItemVerificationSummary,
@@ -228,6 +237,8 @@ class AgentService:
 
         if context.work_item_chat is not None:
             context.work_item_chat.dispatch = self.start_work_item
+            context.work_item_chat.stop = self.stop_work_item
+            context.work_item_chat.search = self.search_work_items
         view = context.durable_store_view
         configuration = context.model_configuration or self._model_configuration(
             context.tenant_id, context.user_id
@@ -1078,103 +1089,97 @@ class AgentService:
         return current
 
     async def work_item_next_action(
-        self, *, tenant_id: str, user_id: str, task_id: str,
-    ) -> dict[str, str]:
-        """A5: Return one crisp current action, owner, and explicit user decision when waiting."""
+        self, request: WorkItemLookupRequest,
+    ) -> WorkItemNextActionResult:
+        """A5: Return one crisp current action and explicit user decision when waiting."""
         self._ensure_open()
-        resolved = self._resolve_work_item_redirect(task_id)
-        item = self._store.get_work_item(tenant_id, user_id, resolved)
-        runs = self._store.list_work_item_runs(tenant_id, item.task_id)
-        verifications = self._store.list_work_item_verifications(tenant_id, item.task_id)
+        resolved = self._resolve_work_item_redirect(request.task_id)
+        item = self._store.get_work_item(request.tenant_id, request.user_id, resolved)
+        runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
+        verifications = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
         if runs and runs[0].run_status in {"CREATED", "RUNNING"}:
-            return {
-                "task_id": item.task_id, "owner": "aelia",
-                "action": "正在执行当前步骤", "waiting_decision": "",
-            }
+            return WorkItemNextActionResult(
+                task_id=item.task_id, status="running",
+                next_action="霄正在执行当前步骤", waiting_decision=False,
+            )
         if not item.scope_requested:
-            return {
-                "task_id": item.task_id, "owner": "user",
-                "action": "等你决定是否开工",
-                "waiting_decision": "点「开始」进入范围确认，未启动不花钱",
-            }
+            return WorkItemNextActionResult(
+                task_id=item.task_id, status="waiting_user",
+                next_action="等你决定是否开工：点「开始」进入范围确认，未启动不花钱",
+                waiting_decision=True, options=("start",),
+            )
         if not item.verification_command:
-            return {
-                "task_id": item.task_id, "owner": "user",
-                "action": "等你确认执行范围",
-                "waiting_decision": "请确认项目仓库、允许修改路径与独立核验命令",
-            }
+            return WorkItemNextActionResult(
+                task_id=item.task_id, status="waiting_user",
+                next_action="等你确认执行范围：请确认项目仓库、允许修改路径与独立核验命令",
+                waiting_decision=True, options=("confirm_scope",),
+            )
         if verifications and verifications[0].exit_code == 0 and item.adopted_verification_run_id != verifications[0].run_id:
-            return {
-                "task_id": item.task_id, "owner": "user",
-                "action": "等你决定是否采用新版本",
-                "waiting_decision": f"候选提交 {verifications[0].candidate_commit[:12]} 已通过核验，请决定采用或继续调整",
-            }
+            return WorkItemNextActionResult(
+                task_id=item.task_id, status="waiting_user",
+                next_action=f"等你决定是否采用新版本：候选提交 {verifications[0].candidate_commit[:12]} 已通过核验",
+                waiting_decision=True, options=("adopt", "continue_adjust"),
+            )
         if verifications and verifications[0].exit_code != 0:
-            return {
-                "task_id": item.task_id, "owner": "aelia",
-                "action": "按失败证据定向返工或决定是否停止", "waiting_decision": "",
-            }
-        return {
-            "task_id": item.task_id, "owner": "aelia",
-            "action": item.next_step or "等待派发下一步", "waiting_decision": "",
-        }
+            return WorkItemNextActionResult(
+                task_id=item.task_id, status="working",
+                next_action="霄按失败证据定向返工，或你可以决定停止", waiting_decision=False,
+            )
+        return WorkItemNextActionResult(
+            task_id=item.task_id, status="working",
+            next_action=item.next_step or "等待派发下一步", waiting_decision=False,
+        )
 
     async def search_work_items(
-        self, *, tenant_id: str, user_id: str, query: str, aliases: Mapping[str, list[str]] | None = None,
+        self, request: SearchWorkItemsRequest,
     ) -> list[WorkItemSummary]:
-        """A6: Find past work items by nickname/alias, original quote, goal, note, or artifact name."""
+        """A6: Find past work items by original quote, goal, note, or artifact name."""
         self._ensure_open()
-        needle = query.strip().casefold()
+        needle = request.query.strip().casefold()
         if not needle:
             return []
-        alias_map = aliases or {}
         matches: list[WorkItemSummary] = []
-        for item in self._store.list_work_items(tenant_id, user_id, limit=200):
+        for item in self._store.list_work_items(request.tenant_id, request.user_id, limit=200):
             haystack_parts = [
                 item.original_text,
                 item.goal,
                 item.next_step,
                 item.repository_root,
-                *alias_map.get(item.task_id, ()),
             ]
-            for receipt in self._store.list_work_item_verifications(tenant_id, item.task_id):
+            for receipt in self._store.list_work_item_verifications(request.tenant_id, item.task_id):
                 haystack_parts.append(receipt.command)
                 haystack_parts.append(receipt.candidate_commit)
-            for art in self._store.search_artifacts(tenant_id, query="", session_id=item.session_id, limit=50):
+            for art in self._store.search_artifacts(request.tenant_id, query="", session_id=item.session_id, limit=50):
                 haystack_parts.append(str(art.get("reference") or ""))
                 haystack_parts.append(str(art.get("artifact_id") or ""))
             haystack = "\n".join(str(p) for p in haystack_parts if p).casefold()
             if needle in haystack:
                 matches.append(WorkItemSummary(**asdict(item)))
+            if len(matches) >= request.limit:
+                break
         return matches
 
     async def revise_work_item_goal(
-        self,
-        *,
-        tenant_id: str,
-        user_id: str,
-        task_id: str,
-        new_goal: str,
-        revision_note: str,
-        cancelled_steps: list[str] | tuple[str, ...] = (),
-    ) -> dict[str, Any]:
+        self, request: ReviseWorkItemGoalRequest,
+    ) -> WorkItemSummary:
         """A7: Save a goal change without losing the old goal, recording cancelled steps & reusable outputs."""
         self._ensure_open()
-        resolved = self._resolve_work_item_redirect(task_id)
-        item = self._store.get_work_item(tenant_id, user_id, resolved)
+        resolved = self._resolve_work_item_redirect(request.task_id)
+        item = self._store.get_work_item(request.tenant_id, request.user_id, resolved)
         old_goal = item.goal or item.original_text
         updated = self._store.update_work_item(
-            tenant_id, user_id, item.task_id, goal=new_goal.strip(), next_step=revision_note.strip(),
+            request.tenant_id, request.user_id, item.task_id,
+            goal=request.new_goal.strip(), next_step=request.revision_note.strip(),
         )
-        verifications = self._store.list_work_item_verifications(tenant_id, item.task_id)
+        verifications = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
         usable = [v.run_id for v in verifications if v.exit_code == 0]
         record = {
             "task_id": item.task_id,
             "revised_at": self._timestamp(),
             "old_goal": old_goal,
             "new_goal": updated.goal,
-            "revision_note": revision_note.strip(),
-            "cancelled_steps": list(cancelled_steps),
+            "revision_note": request.revision_note.strip(),
+            "cancelled_steps": list(request.cancelled_steps),
             "usable_verification_runs": usable,
             "adopted_verification_run_id": updated.adopted_verification_run_id,
         }
@@ -1184,25 +1189,25 @@ class AgentService:
         history: list[dict[str, Any]] = json.loads(rev_file.read_text(encoding="utf-8")) if rev_file.is_file() else []
         history.append(record)
         rev_file.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {**record, "revision_count": len(history)}
+        return WorkItemSummary(**asdict(updated))
 
     async def merge_work_items(
-        self, *, tenant_id: str, user_id: str, primary_task_id: str, duplicate_task_id: str,
-    ) -> dict[str, Any]:
+        self, request: MergeWorkItemsRequest,
+    ) -> MergeWorkItemsResult:
         """A8: Merge two duplicate ideas keeping both original quotes and redirecting the old link."""
         self._ensure_open()
-        p_id = self._resolve_work_item_redirect(primary_task_id)
-        d_id = self._resolve_work_item_redirect(duplicate_task_id)
+        p_id = self._resolve_work_item_redirect(request.primary_task_id)
+        d_id = self._resolve_work_item_redirect(request.duplicate_task_id)
         if p_id == d_id:
             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Cannot merge a work item into itself")
-        primary = self._store.get_work_item(tenant_id, user_id, p_id)
-        dup = self._store.get_work_item(tenant_id, user_id, d_id)
+        primary = self._store.get_work_item(request.tenant_id, request.user_id, p_id)
+        dup = self._store.get_work_item(request.tenant_id, request.user_id, d_id)
         merged_quotes = [primary.original_text, dup.original_text]
         combined_goal = (primary.goal or primary.original_text).rstrip()
         if dup.original_text not in combined_goal:
             combined_goal = f"{combined_goal}\n（合并原话：{dup.original_text}）"
-        self._store.update_work_item(
-            tenant_id, user_id, primary.task_id,
+        updated = self._store.update_work_item(
+            request.tenant_id, request.user_id, primary.task_id,
             goal=combined_goal,
             next_step=f"已合并重复想法 {dup.task_id}",
         )
@@ -1218,11 +1223,11 @@ class AgentService:
             if q not in existing:
                 existing.append(q)
         quotes_file.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {
-            "primary_task_id": primary.task_id,
-            "redirected_task_id": dup.task_id,
-            "merged_original_texts": existing,
-        }
+        return MergeWorkItemsResult(
+            primary_task_id=primary.task_id,
+            merged_task_id=dup.task_id,
+            item=WorkItemSummary(**asdict(updated)),
+        )
 
     # ── Stage 3 · Batch 3 (G2, G6, G7, G8, I7, I8): Delivery comparison, routing, publish gate, mobile intake & migration ──
 
@@ -1407,7 +1412,25 @@ class AgentService:
             "work_item": work_item_ctx,
         }
 
-    async def build_morning_brief(
+    async def get_morning_brief(self, request: MorningBriefRequest) -> MorningBriefResult:
+        """I1+I2: One read-only digest merging the morning brief and key notifications."""
+        self._ensure_open()
+        brief = await self._build_morning_brief(
+            tenant_id=request.tenant_id, user_id=request.user_id, window_hours=request.since_hours,
+        )
+        notifications = await self._collect_key_notifications(
+            tenant_id=request.tenant_id, user_id=request.user_id,
+        )
+        return MorningBriefResult(
+            generated_at=self._timestamp(),
+            summary=str(brief.get("markdown") or ""),
+            completed_count=len(brief.get("completed_recent") or ()),
+            failed_count=sum(1 for note in notifications if note.get("kind") == "failed"),
+            pending_decisions=tuple(brief.get("needs_approval") or ()),
+            notifications=tuple(notifications),
+        )
+
+    async def _build_morning_brief(
         self,
         *,
         tenant_id: str,
@@ -1498,7 +1521,7 @@ class AgentService:
             "markdown": "\n".join(lines),
         }
 
-    async def collect_key_notifications(
+    async def _collect_key_notifications(
         self,
         *,
         tenant_id: str,
@@ -1582,37 +1605,30 @@ class AgentService:
         return notifications
 
     async def continue_work_item_instruction(
-        self,
-        *,
-        tenant_id: str,
-        user_id: str,
-        request_id: str,
-        task_id: str,
-        instruction: str,
-        approved_model: str = "gpt-6-luna/max",
+        self, request: ContinueWorkItemRequest,
     ) -> RunHandle:
         """G5: Continue a specific work item from its adopted base with one follow-up sentence."""
-        clean = instruction.strip()
+        clean = request.instruction.strip()
         if not clean:
             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Follow-up instruction cannot be empty")
-        item = self._store.get_work_item(tenant_id, user_id, task_id)
+        item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
         self._store.update_work_item(
-            tenant_id, user_id, task_id,
+            request.tenant_id, request.user_id, request.task_id,
             goal=item.goal,
             next_step=clean,
         )
         return await self.start_work_item(
             StartWorkItemRequest(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                request_id=request_id,
-                task_id=task_id,
-                approved_model=approved_model,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                request_id=request.request_id,
+                task_id=request.task_id,
+                approved_model=request.approved_model or "gpt-6-luna/max",
             ),
             continuation_instruction=clean,
         )
 
-    async def stop_work_item(self, request: WorkItemLookupRequest) -> dict[str, Any]:
+    async def stop_work_item(self, request: WorkItemLookupRequest) -> StopWorkItemResult:
         """H8: Stop a work item, cancel active runs, block late follow-ups, preserve outputs."""
         self._ensure_open()
         item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
@@ -1636,13 +1652,11 @@ class AgentService:
                     cancelled_run_ids.append(run.run_id)
                 except AgentServiceError:
                     continue
-        verifications = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
-        return {
-            "task_id": item.task_id,
-            "stopped_at": stopped_at,
-            "cancelled_run_ids": cancelled_run_ids,
-            "preserved_verifications": len(verifications),
-        }
+        return StopWorkItemResult(
+            task_id=item.task_id,
+            stopped=True,
+            cancelled_run_ids=tuple(cancelled_run_ids),
+        )
 
     def _is_work_item_stopped(self, tenant_id: str, task_id: str) -> bool:
         return (tenant_id, task_id) in self._stopped_work_items

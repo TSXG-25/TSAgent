@@ -29,6 +29,41 @@ export function WorkItemList({ ctx, onChange }: Props) {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
+  const readBrief = useCallback(() => service.getMorningBrief({ sinceHours: 24 }), [service]);
+  const { data: brief } = useInboxQuery(readBrief, 60_000, 0);
+
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const search = useCallback(
+    () => debouncedQuery
+      ? service.searchWorkItems({ query: debouncedQuery })
+      : Promise.resolve(null),
+    [service, debouncedQuery],
+  );
+  const { data: searchResults } = useInboxQuery(search, 30_000, 0);
+  const shown = debouncedQuery ? searchResults ?? undefined : items;
+
+  const [mergeMode, setMergeMode] = useState(false);
+  const [mergePrimary, setMergePrimary] = useState<string | null>(null);
+  const [mergeError, setMergeError] = useState("");
+  const [merging, setMerging] = useState(false);
+
+  async function pickMerge(taskId: string) {
+    if (!mergePrimary) { setMergePrimary(taskId); return; }
+    if (mergePrimary === taskId) { setMergePrimary(null); return; }
+    setMerging(true); setMergeError("");
+    try {
+      await service.mergeWorkItems({ primaryTaskId: mergePrimary, duplicateTaskId: taskId });
+      if (mounted.current) { setMergeMode(false); setMergePrimary(null); onChange(); }
+    } catch (e) {
+      setMergeError(message(e));
+    } finally { setMerging(false); }
+  }
+
   async function capture() {
     setSaving(true); setSaveError("");
     request.current ||= crypto.randomUUID();
@@ -40,19 +75,48 @@ export function WorkItemList({ ctx, onChange }: Props) {
     } finally { setSaving(false); }
   }
 
+  const briefActive = brief && (brief.summary || brief.pendingDecisions.length > 0 || brief.notifications.length > 0);
+
   return <section className="wi-page" aria-label={t("wi.items")}>
+    {briefActive && <details className="wi-brief">
+      <summary>{t("wi.brief")} · {t("wi.brief-counts", {
+        done: brief.completedCount, pending: brief.pendingDecisions.length, failed: brief.failedCount,
+      })}</summary>
+      {brief.summary && <pre className="wi-brief-summary">{brief.summary}</pre>}
+      {brief.notifications.length > 0 && <ul>
+        {brief.notifications.map((note, i) => <li key={i}>
+          <Link to={workItemLink(note.taskId)}>{note.title || note.taskId}</Link>
+          {note.detail && <small> · {note.detail}</small>}
+        </li>)}
+      </ul>}
+    </details>}
     <form className="wi-capture" onSubmit={(e) => { e.preventDefault(); void capture(); }}>
       <textarea aria-label={t("wi.idea")} rows={2} value={text} disabled={saving} placeholder={t("wi.idea")}
         onChange={(e) => { setText(e.target.value); request.current = ""; }} />
       <button className="btn primary" disabled={saving || !text.trim()}><Icon name="plus" size={14} />{t("wi.capture")}</button>
     </form>
+    <div className="wi-list-tools">
+      <input type="search" aria-label={t("wi.search")} placeholder={t("wi.search")} value={query}
+        onChange={(e) => setQuery(e.target.value)} />
+      <button type="button" className="btn compact" aria-pressed={mergeMode} onClick={() => {
+        setMergeMode((v) => !v); setMergePrimary(null); setMergeError("");
+      }}>{t("wi.merge")}</button>
+    </div>
+    {mergeMode && <p className="wi-merge-hint" role="status">
+      {t(mergePrimary ? "wi.merge-pick-dup" : "wi.merge-pick-primary")}
+      {merging && " …"}
+    </p>}
+    {mergeError && <p role="alert">{mergeError}</p>}
     {saveError && <p role="alert">{saveError}</p>}
     {error && <p role="alert">{error}</p>}
     {!items && !error && <p role="status">{t("settings.loading")}</p>}
     {items?.length === 0 && <p className="omni-empty">{t("wi.empty")}</p>}
-    <ul className="wi-cards">
-      {items?.map((item) => <li key={item.taskId}>
-        <Link to={workItemLink(item.taskId)}>
+    {debouncedQuery && searchResults?.length === 0 && <p className="omni-empty">{t("wi.empty")}</p>}
+    <ul className="wi-cards" data-merge={mergeMode || undefined}>
+      {shown?.map((item) => <li key={item.taskId} data-merge-primary={mergePrimary === item.taskId || undefined}>
+        <Link to={workItemLink(item.taskId)} onClick={(e) => {
+          if (mergeMode) { e.preventDefault(); void pickMerge(item.taskId); }
+        }}>
           <div><strong>{item.goal || item.originalText}</strong>
             {item.repositoryRoot && <small>{item.repositoryRoot}</small>}
             {item.nextStep && <span>{t("wi.next")} · {item.nextStep}</span>}
@@ -62,7 +126,7 @@ export function WorkItemList({ ctx, onChange }: Props) {
         </Link>
       </li>)}
     </ul>
-    {items?.length === limit && <button className="btn compact" type="button" onClick={() => setLimit(limit + 100)}>{t("wi.more")}</button>}
+    {!debouncedQuery && items?.length === limit && <button className="btn compact" type="button" onClick={() => setLimit(limit + 100)}>{t("wi.more")}</button>}
   </section>;
 }
 
@@ -200,8 +264,12 @@ function extractKeyOutput(delivery: WorkItemDelivery) {
   };
 }
 
-function DeliveryCard({ delivery, ctx }: { delivery: WorkItemDelivery; ctx: RunCtx }) {
+function DeliveryCard({ delivery, ctx, taskId, perform, canContinue }: {
+  delivery: WorkItemDelivery; ctx: RunCtx; taskId: string;
+  perform?: Action; canContinue?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [followup, setFollowup] = useState("");
   const { goals, keyPoints, gaps } = extractKeyOutput(delivery);
   const completed = delivery.status === "completed";
   const cost = `¥${(delivery.costMicroCny / 1e6).toFixed(4)}`;
@@ -239,6 +307,16 @@ function DeliveryCard({ delivery, ctx }: { delivery: WorkItemDelivery; ctx: RunC
           {t("wi.deliveryOpen")}
         </button>
       </div>
+      {canContinue && perform && <form className="wi-continue" onSubmit={async (e) => {
+        e.preventDefault();
+        const instruction = followup.trim();
+        if (!instruction) return;
+        if (await perform(() => ctx.service.continueWorkItem({ taskId, instruction }))) setFollowup("");
+      }}>
+        <input aria-label={t("wi.continue-placeholder")} placeholder={t("wi.continue-placeholder")}
+          maxLength={300} value={followup} onChange={(e) => setFollowup(e.target.value)} />
+        <button className="btn compact" disabled={!followup.trim()}>{t("wi.continue-send")}</button>
+      </form>}
     </div>}
   </section>;
 }
@@ -251,6 +329,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const read = useCallback(() => service.getWorkItem({ taskId }), [service, taskId]);
   const [revision, setRevision] = useState(0);
   const { data, error, loadedRevision } = useInboxQuery(read, 3000, revision);
+  const readNextAction = useCallback(() => service.workItemNextAction({ taskId }), [service, taskId]);
+  const { data: nextAction } = useInboxQuery(readNextAction, 10_000, revision);
   const [topic, setTopic] = useState("");
   const [flash, setFlash] = useState(false);
   const [researchTopic, setResearchTopic] = useState("");
@@ -326,6 +406,9 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
     {item && data && <>
       <header className="wi-minimal-head">
         <h2>{item.goal.split("\n")[0] || item.originalText}</h2>
+        {nextAction && nextAction.nextAction !== item.nextStep && <p className="wi-next-action" data-waiting={nextAction.waitingDecision || undefined}>
+          {nextAction.nextAction}
+        </p>}
         <blockquote aria-label={t("wi.original")}>{item.originalText}</blockquote>
       </header>
 
@@ -362,9 +445,12 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
       {isRunning && <div className="wi-running-wave" role="status" aria-live="polite">
         <span className="wi-running-dot" aria-hidden="true" />
         <span>{t("wi.running")}</span>
+        {data.runs.some((r) => ["active", "pending"].includes(r.status)) && <button type="button" className="btn compact"
+          disabled={busy} onClick={() => void perform(() => service.stopWorkItem({ taskId }))}>{t("wi.stop-item")}</button>}
       </div>}
 
-      {!isRunning && data.delivery && <DeliveryCard delivery={data.delivery} ctx={ctx} />}
+      {!isRunning && data.delivery && <DeliveryCard delivery={data.delivery} ctx={ctx} taskId={taskId}
+        perform={perform} canContinue={Boolean(item.verificationCommand)} />}
 
       <details className="wi-advanced-fold" open={showAdvanced || undefined}>
         <summary>{t("wi.moreControls")}</summary>

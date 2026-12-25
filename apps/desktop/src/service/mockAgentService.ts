@@ -607,6 +607,92 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return clone(item);
   }
 
+  async searchWorkItems({ query, limit = 50 }: { query: string; limit?: number; requestId?: string }) {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    return clone([...this.workItems.values()].map((d) => d.item)
+      .filter((item) => [item.originalText, item.goal, item.nextStep, item.repositoryRoot]
+        .join("\n").toLowerCase().includes(needle))
+      .slice(0, limit));
+  }
+
+  async mergeWorkItems({ primaryTaskId, duplicateTaskId }: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }) {
+    if (primaryTaskId === duplicateTaskId) throw clientError("INVALID_REQUEST", "Cannot merge a work item into itself");
+    const primary = this.workItem(primaryTaskId).item;
+    const dup = this.workItem(duplicateTaskId).item;
+    if (!primary.goal.includes(dup.originalText)) {
+      primary.goal = `${(primary.goal || primary.originalText).trimEnd()}\n（合并原话：${dup.originalText}）`;
+    }
+    primary.nextStep = `已合并重复想法 ${dup.taskId}`;
+    primary.updatedAt = new Date().toISOString();
+    return { primaryTaskId: primary.taskId, mergedTaskId: dup.taskId, item: clone(primary) };
+  }
+
+  async reviseWorkItemGoal({ taskId, newGoal, revisionNote = "" }: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }) {
+    const { item } = this.workItem(taskId);
+    Object.assign(item, { goal: newGoal.trim(), nextStep: revisionNote.trim(), updatedAt: new Date().toISOString() });
+    return clone(item);
+  }
+
+  async workItemNextAction({ taskId }: WorkItemLookup) {
+    const { item, runs, verifications } = this.workItem(taskId);
+    const active = runs[0] && ["created", "running"].includes(runs[0].status);
+    if (active) return { taskId, status: "running", nextAction: "霄正在执行当前步骤", waitingDecision: false, options: [] };
+    if (!item.scopeRequested) return { taskId, status: "waiting_user", nextAction: "等你决定是否开工：点「开始」进入范围确认，未启动不花钱", waitingDecision: true, options: ["start"] };
+    if (!item.verificationCommand) return { taskId, status: "waiting_user", nextAction: "等你确认执行范围：请确认项目仓库、允许修改路径与独立核验命令", waitingDecision: true, options: ["confirm_scope"] };
+    const latest = verifications[0];
+    if (latest && latest.exitCode === 0 && item.adoptedVerificationRunId !== latest.runId) {
+      return { taskId, status: "waiting_user", nextAction: `等你决定是否采用新版本：候选提交 ${latest.candidateCommit.slice(0, 12)} 已通过核验`, waitingDecision: true, options: ["adopt", "continue_adjust"] };
+    }
+    return { taskId, status: "working", nextAction: item.nextStep || "等待派发下一步", waitingDecision: false, options: [] };
+  }
+
+  async continueWorkItem({ taskId, requestId, instruction }: WorkItemLookup & { instruction: string; approvedModel?: string }) {
+    const { item } = this.workItem(taskId);
+    item.nextStep = instruction.trim();
+    item.updatedAt = new Date().toISOString();
+    return this.startWorkItem({ taskId, requestId, approvedModel: "gpt-6-luna/max" });
+  }
+
+  async stopWorkItem({ taskId }: WorkItemLookup) {
+    const { item, runs } = this.workItem(taskId);
+    const cancelledRunIds: string[] = [];
+    for (const run of runs) {
+      if (["created", "running", "suspended", "waiting_user"].includes(run.status)) {
+        const snapshot = this.snapshots.get(run.runId);
+        if (snapshot) { snapshot.status = "cancelled"; cancelledRunIds.push(run.runId); }
+      }
+    }
+    return { taskId: item.taskId, stopped: true, cancelledRunIds };
+  }
+
+  async getMorningBrief({ sinceHours = 24 }: { sinceHours?: number; requestId?: string } = {}) {
+    const cutoff = Date.now() - Math.max(1, sinceHours) * 3600_000;
+    const completed: string[] = [];
+    const waiting: string[] = [];
+    const decisions: { taskId: string; kind: string; title: string; link: string }[] = [];
+    for (const { item, runs } of this.workItems.values()) {
+      const title = (item.goal.split("\n")[0] || item.originalText).trim().slice(0, 80);
+      const link = `#/w/sun?item=${item.taskId}`;
+      const latest = runs[0];
+      if (latest?.status === "completed" && Date.parse(latest.updatedAt) >= cutoff) completed.push(title);
+      else if (latest && ["created", "running", "suspended", "waiting_user"].includes(latest.status)) waiting.push(title);
+      else if (!latest && item.scopeRequested) decisions.push({ taskId: item.taskId, kind: "scope", title, link });
+    }
+    const lines = ["# 霄 · 每日简报"];
+    if (completed.length) lines.push("", "## 近期已完成", ...completed.map((t) => `- ${t}`));
+    if (waiting.length) lines.push("", "## 进行中 / 等待中", ...waiting.map((t) => `- ${t}`));
+    const empty = !completed.length && !waiting.length && !decisions.length;
+    return {
+      generatedAt: new Date().toISOString(),
+      summary: empty ? "" : lines.join("\n"),
+      completedCount: completed.length,
+      failedCount: 0,
+      pendingDecisions: decisions,
+      notifications: [],
+    };
+  }
+
   private settings = {
     providerMode: "deepseek",
     deepseekModel: "deepseek-chat",

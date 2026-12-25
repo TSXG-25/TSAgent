@@ -996,6 +996,134 @@ class WorkItemSummary:
 
 
 @dataclass(frozen=True)
+class SearchWorkItemsRequest(_WorkItemRequest):
+    query: str
+    limit: int = 50
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.query, str):
+            raise TypeError("query must be a string")
+        _positive_integer(self.limit, "limit")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "SearchWorkItemsRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"],
+            value.get("query", ""), value.get("limit", 50),
+        )
+
+
+@dataclass(frozen=True)
+class MergeWorkItemsRequest(_WorkItemRequest):
+    primary_task_id: str
+    duplicate_task_id: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, "primary_task_id", _required_identifier(self.primary_task_id, "primary_task_id"))
+        object.__setattr__(self, "duplicate_task_id", _required_identifier(self.duplicate_task_id, "duplicate_task_id"))
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "MergeWorkItemsRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"],
+            value["primary_task_id"], value["duplicate_task_id"],
+        )
+
+
+@dataclass(frozen=True)
+class MergeWorkItemsResult(_ToDictMixin):
+    primary_task_id: str
+    merged_task_id: str
+    item: WorkItemSummary
+
+
+@dataclass(frozen=True)
+class ReviseWorkItemGoalRequest(WorkItemLookupRequest):
+    new_goal: str
+    revision_note: str = ""
+    cancelled_steps: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _required_identifier(self.new_goal, "new_goal")
+        if not isinstance(self.revision_note, str):
+            raise TypeError("revision_note must be a string")
+        if not isinstance(self.cancelled_steps, (tuple, list)):
+            raise TypeError("cancelled_steps must be a sequence of strings")
+        object.__setattr__(self, "cancelled_steps", tuple(str(step) for step in self.cancelled_steps))
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ReviseWorkItemGoalRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+            value["new_goal"], value.get("revision_note", ""), tuple(value.get("cancelled_steps", ())),
+        )
+
+
+@dataclass(frozen=True)
+class ContinueWorkItemRequest(WorkItemLookupRequest):
+    instruction: str
+    approved_model: str = ""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _required_identifier(self.instruction, "instruction")
+        if self.approved_model and self.approved_model not in ("gpt-6-luna/max", "aelia"):
+            raise ValueError("Select Aelia management or approve GPT-6 Luna Max")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "ContinueWorkItemRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
+            value["instruction"], value.get("approved_model", ""),
+        )
+
+
+@dataclass(frozen=True)
+class StopWorkItemResult(_ToDictMixin):
+    task_id: str
+    stopped: bool
+    cancelled_run_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class WorkItemNextActionResult(_ToDictMixin):
+    task_id: str
+    status: str
+    next_action: str
+    waiting_decision: bool
+    options: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MorningBriefRequest(_WorkItemRequest):
+    since_hours: int = 24
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _positive_integer(self.since_hours, "since_hours")
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "MorningBriefRequest":
+        return cls(
+            value["tenant_id"], value["user_id"], value["request_id"],
+            value.get("since_hours", 24),
+        )
+
+
+@dataclass(frozen=True)
+class MorningBriefResult(_ToDictMixin):
+    generated_at: str
+    summary: str
+    completed_count: int
+    failed_count: int
+    pending_decisions: tuple[dict[str, Any], ...] = ()
+    notifications: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
 class WorkItemVerificationSummary(_ToDictMixin):
     run_id: str
     base_commit: str

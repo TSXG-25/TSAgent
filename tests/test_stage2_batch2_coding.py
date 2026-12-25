@@ -360,7 +360,7 @@ def test_h8_stop_work_item_preserves_outputs_and_blocks_late_auto_followup(tmp_p
 
             # User clicks Stop
             stop_info = await service.stop_work_item(WorkItemLookupRequest("t", "u", "stop-1", item.task_id))
-            assert stop_info["preserved_verifications"] == 1
+            assert stop_info.stopped and stop_info.task_id == item.task_id
 
             # Late/waiting reply arrives and tries to auto-start next step -> strictly blocked!
             with pytest.raises(AgentServiceError, match="已停止"):

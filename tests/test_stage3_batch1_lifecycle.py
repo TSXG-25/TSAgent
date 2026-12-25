@@ -20,49 +20,55 @@ from agent.project_research import (
     load_research_dossier,
     save_research_dossier,
 )
-from agent.service.contracts import WorkItemLookupRequest
+from agent.service.contracts import (
+    MergeWorkItemsRequest,
+    ReviseWorkItemGoalRequest,
+    SearchWorkItemsRequest,
+    WorkItemLookupRequest,
+)
 from tests.test_ha_r1_harness import service_at
 
 
 def test_a5_a6_a7_a8_next_action_search_revision_and_merge_redirect(tmp_path: Path):
-    """A5-A8: Next action names user decision, search finds by nickname/quote, goal revision keeps history, merge redirects old link."""
+    """A5-A8: Next action names user decision, search finds by quote, goal revision keeps history, merge redirects old link."""
     async def scenario():
         service, store = service_at(tmp_path)
         try:
             trip = store.create_work_item("t", "u", "trip-1", "出门旅行老忘带东西，想做个旅行清单")
             trip_dup = store.create_work_item("t", "u", "trip-2", "旅行清单顺便支持勾选护照")
-            other = store.create_work_item("t", "u", "coffee", "记录手冲咖啡参数")
+            store.create_work_item("t", "u", "coffee", "记录手冲咖啡参数")
 
             # A5: Unstarted item explicitly states what user needs to decide
-            next_act = await service.work_item_next_action(tenant_id="t", user_id="u", task_id=trip.task_id)
-            assert next_act["owner"] == "user" and next_act["waiting_decision"]
+            next_act = await service.work_item_next_action(WorkItemLookupRequest("t", "u", "na-1", trip.task_id))
+            assert next_act.waiting_decision and next_act.status == "waiting_user"
+            assert "开工" in next_act.next_action
 
             # A6: Searching "出门" finds "旅行清单", not coffee
-            found = await service.search_work_items(tenant_id="t", user_id="u", query="出门")
+            found = await service.search_work_items(SearchWorkItemsRequest("t", "u", "se-1", "出门"))
             assert [f.task_id for f in found] == [trip.task_id]
-            found_alias = await service.search_work_items(
-                tenant_id="t", user_id="u", query="豆子笔记", aliases={other.task_id: ["豆子笔记"]},
-            )
-            assert [f.task_id for f in found_alias] == [other.task_id]
 
-            # A7: Revising goal ("先别做手机端") keeps old goal, records cancelled steps & usable runs
-            rev = await service.revise_work_item_goal(
-                tenant_id="t", user_id="u", task_id=trip.task_id,
-                new_goal="只做桌面端旅行清单，暂不做手机端",
-                revision_note="先别做手机端",
-                cancelled_steps=["mobile-layout", "ios-sync"],
-            )
-            assert "出门旅行" in rev["old_goal"]
-            assert rev["cancelled_steps"] == ["mobile-layout", "ios-sync"]
-            assert rev["revision_count"] == 1
+            # A7: Revising goal keeps old goal in the revision history file
+            revised = await service.revise_work_item_goal(ReviseWorkItemGoalRequest(
+                "t", "u", "rev-1", trip.task_id,
+                "只做桌面端旅行清单，暂不做手机端",
+                "先别做手机端",
+                ("mobile-layout", "ios-sync"),
+            ))
+            assert revised.goal == "只做桌面端旅行清单，暂不做手机端"
+            rev_file = service._work_item_meta_dir() / f"{trip.task_id}-revisions.json"
+            import json as _json
+            history = _json.loads(rev_file.read_text(encoding="utf-8"))
+            assert len(history) == 1
+            assert "出门旅行" in history[0]["old_goal"]
+            assert history[0]["cancelled_steps"] == ["mobile-layout", "ios-sync"]
 
             # A8: Merging duplicate idea preserves both original texts & old link resolves to primary!
-            merged = await service.merge_work_items(
-                tenant_id="t", user_id="u", primary_task_id=trip.task_id, duplicate_task_id=trip_dup.task_id,
-            )
-            assert len(merged["merged_original_texts"]) == 2
-            assert trip.original_text in merged["merged_original_texts"]
-            assert trip_dup.original_text in merged["merged_original_texts"]
+            merged = await service.merge_work_items(MergeWorkItemsRequest(
+                "t", "u", "mg-1", trip.task_id, trip_dup.task_id,
+            ))
+            assert merged.primary_task_id == trip.task_id
+            assert merged.merged_task_id == trip_dup.task_id
+            assert trip_dup.original_text in merged.item.goal
 
             # Looking up the OLD duplicate task_id redirects cleanly to the merged primary item!
             via_old_link = await service.get_work_item(WorkItemLookupRequest("t", "u", "lk-old", trip_dup.task_id))

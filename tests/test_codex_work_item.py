@@ -15,6 +15,8 @@ from agent.runtime_store import SqliteRuntimeStore
 from agent.service.local_sidecar.dispatcher import SidecarDispatcher
 from tests.test_work_items import TENANT, USER, rpc, service_at
 
+pytestmark = pytest.mark.usefixtures("codex_quota")
+
 
 def git(root, *args):
     return subprocess.run(
@@ -95,6 +97,9 @@ else:
     elif 'produce v2' in prompt:
         assert old == 'v1', old
         value = 'v2'
+    elif '核验失败的提交' in prompt:
+        assert old == 'v3', old
+        value = 'v4'
     elif 'produce v3' in prompt:
         assert old == 'v2', old
         value = 'v3'
@@ -104,7 +109,7 @@ else:
     Path('app.txt').write_text(value + '\n')
     Path('tests/test_extra.py').write_text('# candidate change\n')
     Path('.agent-scratch').write_text('edit-only file')
-emit(type='item.completed', item={'id': 'one', 'type': 'agent_message', 'text': 'done'})
+emit(type='item.completed', item={'id': 'one', 'type': 'agent_message', 'text': '在候选副本运行 cat app.txt，样例输出 v2'})
 emit(type='turn.completed')
 """)
     codex.chmod(0o755)
@@ -216,14 +221,21 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
         service, store = service_at(tmp_path)
         dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
         try:
-            await confirm(dispatcher, item, "produce v4")
+            await confirm(dispatcher, item, "produce v3")
             for model in ("", "gpt-6-astra/high"):
                 denied = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model=model)
                 assert denied["error"]["code"] == "INVALID_REQUEST"
             third = await start(dispatcher, item, "execute-v4", v3.run_id)
             assert (await stopped_run(dispatcher, third))["status"] == "COMPLETED"
             v4 = store.get_work_item_verification(TENANT, item["task_id"], third["run_id"])
+            duplicate = await rpc(dispatcher, "start_work_item", task_id=item["task_id"],
+                                  approved_model="gpt-6-luna/max", feedback_run_id=v3.run_id)
+            assert duplicate["error"]["code"] == "INVALID_REQUEST"
             assert v4.base_commit == v2.candidate_commit
+            assert git(project, "show", f"{v4.candidate_commit}:app.txt") == "v4"
+            from agent.memory import long_term
+            lessons = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "python tests/verify.py", task_id=item["task_id"])
+            assert any(v4.candidate_commit in lesson["evidence_ref"] for lesson in lessons)
             assert store.get_work_item(TENANT, USER, item["task_id"]).adopted_verification_run_id == v2.run_id
             assert git(project, "worktree", "list", "--porcelain").count("worktree ") == 1
             assert (project / "app.txt").read_text() == "uncommitted user work\n"
@@ -808,6 +820,9 @@ def test_env_fault_verification_is_not_sent_back_for_rework(tmp_path, project):
             assert payload["failure_origin"]["origin"] == "environment_fault"
             assert payload["failure_origin"]["send_to_programmer"] is False
             assert "followup" not in payload
+            refused = await rpc(dispatcher, "start_work_item", request_id="bad-retry",
+                task_id=item["task_id"], approved_model="gpt-6-luna/max", feedback_run_id=handle["run_id"])
+            assert refused["error"]["code"] == "INVALID_REQUEST"
             assert "不向开发者派发返工" in final["output"]["text"]
         finally:
             await dispatcher.close()
@@ -869,45 +884,44 @@ def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path,
             assert "git checkout" in text
             baseline = git(project, "rev-parse", "HEAD")
             assert f"git checkout {baseline}" in text
+            assert "在候选副本运行 cat app.txt，样例输出 v2" in text
+            command = next(line.split("`")[1] for line in text.splitlines() if "git worktree add" in line)
+            argv = shlex.split(command)
+            assert argv[:4] == ["git", "worktree", "add", "--detach"]
+            git(project, *argv[1:])
+            preview = project / argv[4]
+            try:
+                assert subprocess.check_output(["cat", "app.txt"], cwd=preview, text=True).strip() == "v2"
+                git(preview, "checkout", baseline)
+                assert (preview / "app.txt").read_text().strip() == "v1"
+                assert git(project, "rev-parse", "HEAD") == baseline
+            finally:
+                git(project, "worktree", "remove", str(preview))
         finally:
             await dispatcher.close()
             store.close()
     asyncio.run(scenario())
 
 
-def test_failure_lessons_recalled_at_dispatch_and_marked_on_pass(tmp_path, project):
-    """J8 live loop: seed a lesson for the verification command, dispatch recalls it into the
-    attempt, and a passing verification marks it applied."""
+def test_failure_lessons_do_not_cross_items(tmp_path, project, monkeypatch):
+    from agent.memory import long_term
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "isolated-facts.sqlite")
+
     async def scenario():
         service, store = service_at(tmp_path)
         dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
         try:
-            from agent.memory import long_term
-            lid = long_term.record_failure_lesson(
-                f"{TENANT}:{USER}",
-                error_signature="python tests/verify.py :: exit 1 :: AssertionError: bad candidate v3",
-                fix_summary="保持已通过交互，只修正候选取值口径",
-                evidence_ref="run-seed:abc",
-            )
-            other = long_term.record_failure_lesson(
-                f"{TENANT}:{USER}",
-                error_signature="pytest tests/other.py :: exit 1 :: unrelated failure",
-                fix_summary="无关教训不应被召回",
-                evidence_ref="run-seed:def",
-            )
             store.upsert_workspace(TENANT, "project", path=str(project))
             item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
             await confirm(dispatcher, item, "produce v2")
+            for task_id, marker in [(item["task_id"], "own-lesson"), ("other", "private-canary")]:
+                long_term.record_failure_lesson(f"{TENANT}:{USER}", task_id=task_id,
+                    error_signature="python tests/verify.py :: failed", fix_summary=marker, evidence_ref="v1:v2")
             handle = await start(dispatcher, item, "lessons-loop")
-            final = await stopped_run(dispatcher, handle)
-            assert final["status"] == "COMPLETED"
-            recalled = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "python tests/verify.py")
-            mine = [row for row in recalled if row["lesson_id"] == lid][0]
-            assert mine["times_applied"] == 1
-            assert mine["last_applied_run_id"] == handle["run_id"]
-            assert mine["last_outcome"] == "applied"
-            unrelated = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "other.py")[0]
-            assert unrelated["times_applied"] == 0
+            assert (await stopped_run(dispatcher, handle))["status"] == "COMPLETED"
+            from agent.service.run_projector import _request_record
+            attempt = _request_record(store.read_run_snapshot(TENANT, handle["run_id"]))["metadata"]["work_item_attempt"]
+            assert "own-lesson" in attempt["feedback"] and "private-canary" not in attempt["feedback"]
         finally:
             await dispatcher.close()
             store.close()

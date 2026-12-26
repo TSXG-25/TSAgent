@@ -8,15 +8,17 @@ import pytest
 
 from agent.desktop_trial import digest, save
 from agent.project_planning import Assignment
-from evals.aelia.lantern import handoff, quota
+from agent.service import codex_quota as quota
+from evals.aelia.lantern import handoff
 
 
 def test_limits_handle_multiple_windows_and_unknown_bucket():
     p = {"primary": {"usedPercent": 30}, "secondary": {"usedPercent": 48}}
-    assert quota.summarize({"rateLimits": p}, 1)["observed_headroom_pct"] == 2
+    assert quota.check_codex_quota_gate(quota.account_snapshot({"rateLimits": p}, 1)).allowed
     p["secondary"]["usedPercent"] = 88
-    assert quota.summarize({"rateLimits": p}, 1)["observed_headroom_pct"] == 0
-    assert quota.summarize({"rateLimitsByLimitId": {"other": p}}, 1)["observed_headroom_pct"] is None
+    assert not quota.check_codex_quota_gate(quota.account_snapshot({"rateLimits": p}, 1)).allowed
+    with pytest.raises(ValueError, match="账户窗口"):
+        quota.account_snapshot({"rateLimitsByLimitId": {"other": p}}, 1)
 
 
 @pytest.fixture

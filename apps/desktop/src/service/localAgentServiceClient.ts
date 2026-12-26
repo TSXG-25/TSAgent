@@ -900,6 +900,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
         const p = r.progress;
         return { runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,
           progress: p ? {
+            canRework: !!p.followup && typeof p.followup === "object" && "action" in p.followup && p.followup.action === "rework",
             trial: String(p.trial_run_id ?? ""), report: p.evidence ? JSON.stringify({decision:p.decision,experience:p.experience,evidence:p.evidence,previous:p.prior_reviews,reviews:p.reviews,mentor:p.mentor},null,2) : "",
             stage: String(p.stage), calls: Number(p.calls), plan: String(p.plan ?? ""), parent: String(p.resume_run_id ?? ""),
             commit: String(p.commit ?? ""), files: Object.keys(p.files ?? {}), error: String(p.error ?? ""),

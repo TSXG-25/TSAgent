@@ -22,7 +22,7 @@ async def turn(service, store, text, key, *, planet="sun", human=True):
 
 
 def decision(text, action, task_id=""):
-    return text, dict(intent(text), work_item_action=action, work_item_id=task_id)
+    return text, dict(intent(text), action=f"item.{action}", work_item_id=task_id)
 
 
 def test_omni_association_and_scope(monkeypatch, tmp_path):
@@ -46,7 +46,7 @@ def test_omni_association_and_scope(monkeypatch, tmp_path):
             assert "其他人的秘密" not in provider.calls[0]
             assert item.task_id in provider.calls[0] and other.task_id in provider.calls[0]
             template = provider.calls[0].split("输出 JSON:")[1].split("Domain 说明")[0]
-            assert '"work_item_action"' in template and '"work_item_id"' in template
+            assert '"work_item_action"' not in template and '"work_item_id"' in template
             current = store.get_work_item("t", "u", item.task_id)
             assert current.next_step == "先画小样\n" + note
             assert current.goal == "设计徽章" and not current.scope_requested

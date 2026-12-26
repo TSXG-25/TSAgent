@@ -189,7 +189,7 @@ def _init_facts_db() -> None:
 
 _init_facts_db()
 
-FACT_PROVENANCES = ("user_stated", "verified_run", "document", "model_inference")
+FACT_PROVENANCES = ("motif", "user_stated", "verified_run", "document", "model_inference")
 _PERSONAL_PREF_CATEGORIES = frozenset({"preference", "personal", "profile", "style", "identity"})
 
 
@@ -376,10 +376,8 @@ def forget_fact(
 ) -> bool:
     """Governance: delete one fact by (category, key). Returns True if a row
     was removed — the user owns what the agent remembers."""
-    scope_clause = "" if scope is None else " AND scope = ?"
-    params = (user_id, category, key) if scope is None else (
-        user_id, category, key, scope
-    )
+    scope_clause = " AND scope != ?" if scope is None else " AND scope = ?"
+    params = (user_id, category, key, BLACKHOLE_SCOPE if scope is None else scope)
     _init_facts_db()
     with sqlite3.connect(FACTS_DB_PATH) as conn:
         cur = conn.execute(
@@ -460,6 +458,7 @@ def _ensure_stage3_memory_tables(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS failure_lessons (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
             error_signature TEXT NOT NULL,
             fix_summary TEXT NOT NULL,
             evidence_ref TEXT NOT NULL,
@@ -469,6 +468,9 @@ def _ensure_stage3_memory_tables(conn: sqlite3.Connection) -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    if "task_id" not in {row[1] for row in conn.execute("PRAGMA table_info(failure_lessons)")}:
+        # Old rows have no verifiable project ownership. Never infer it from a command.
+        conn.execute("ALTER TABLE failure_lessons ADD COLUMN task_id TEXT")
 
 
 def forget_fact_completely(
@@ -481,8 +483,8 @@ def forget_fact_completely(
         _ensure_stage3_memory_tables(conn)
         if scope is None:
             conn.execute(
-                "DELETE FROM fact_history WHERE user_id = ? AND category = ? AND key = ?",
-                (user_id, category, key),
+                "DELETE FROM fact_history WHERE user_id = ? AND category = ? AND key = ? AND scope != ?",
+                (user_id, category, key, BLACKHOLE_SCOPE),
             )
         else:
             conn.execute(
@@ -503,7 +505,7 @@ def enforce_blackhole_isolation(
 
 
 def record_failure_lesson(
-    user_id: str, *, error_signature: str, fix_summary: str, evidence_ref: str,
+    user_id: str, *, task_id: str, error_signature: str, fix_summary: str, evidence_ref: str,
 ) -> int:
     """J8: Link a verified failure signature to the fix that resolved it."""
     if not error_signature.strip() or not fix_summary.strip() or not evidence_ref.strip():
@@ -512,48 +514,23 @@ def record_failure_lesson(
     with sqlite3.connect(FACTS_DB_PATH) as conn:
         _ensure_stage3_memory_tables(conn)
         cur = conn.execute(
-            """INSERT INTO failure_lessons (user_id, error_signature, fix_summary, evidence_ref)
-               VALUES (?, ?, ?, ?)""",
-            (user_id, error_signature.strip(), fix_summary.strip(), evidence_ref.strip()),
+            """INSERT INTO failure_lessons (user_id, task_id, error_signature, fix_summary, evidence_ref)
+               VALUES (?, ?, ?, ?, ?)""",
+            (user_id, task_id, error_signature.strip(), fix_summary.strip(), evidence_ref.strip()),
         )
         assert cur.lastrowid is not None
         return int(cur.lastrowid)
 
 
-def recall_failure_lessons(user_id: str, query: str) -> list[dict[str, Any]]:
-    """J8: Retrieve matching past failure lessons with original evidence."""
-    _init_facts_db()
-    needle = query.strip().casefold()
-    with sqlite3.connect(FACTS_DB_PATH) as conn:
-        _ensure_stage3_memory_tables(conn)
-        rows = conn.execute(
-            """SELECT id, error_signature, fix_summary, evidence_ref, times_applied, last_applied_run_id, last_outcome
-               FROM failure_lessons WHERE user_id = ? ORDER BY id DESC""",
-            (user_id,),
-        ).fetchall()
-    return [
-        {
-            "lesson_id": int(r[0]),
-            "error_signature": str(r[1]),
-            "fix_summary": str(r[2]),
-            "evidence_ref": str(r[3]),
-            "times_applied": int(r[4]),
-            "last_applied_run_id": str(r[5]),
-            "last_outcome": str(r[6]),
-        }
-        for r in rows
-        if not needle or needle in str(r[1]).casefold() or needle in str(r[2]).casefold()
-    ]
-
-
-def mark_lesson_applied(lesson_id: int, *, run_id: str, applied: bool) -> None:
-    """J8: Record whether a recalled failure lesson was actually used on a later task."""
+def recall_failure_lessons(user_id: str, command: str, *, task_id: str) -> list[dict[str, Any]]:
+    """Only verified repairs for this item and this exact check can inform new attempts."""
     _init_facts_db()
     with sqlite3.connect(FACTS_DB_PATH) as conn:
         _ensure_stage3_memory_tables(conn)
-        conn.execute(
-            """UPDATE failure_lessons
-               SET times_applied = times_applied + ?, last_applied_run_id = ?, last_outcome = ?
-               WHERE id = ?""",
-            (1 if applied else 0, run_id, "applied" if applied else "skipped", int(lesson_id)),
-        )
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            """SELECT id AS lesson_id, error_signature, fix_summary, evidence_ref
+               FROM failure_lessons WHERE user_id = ? AND task_id = ?
+               AND instr(error_signature, ?) = 1 ORDER BY id DESC LIMIT 3""",
+            (user_id, task_id, command.strip() + " :: "),
+        )]

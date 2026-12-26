@@ -10,7 +10,8 @@ from zipfile import ZipFile
 import pytest
 
 from agent import flash_budget as budget, project_cloud
-from evals.aelia.lantern import quota, game_design as design, open_play, phase4f_v2 as driver
+from agent.service import codex_quota as quota
+from evals.aelia.lantern import game_design as design, open_play, phase4f_v2 as driver
 from evals.aelia.lantern.mini_cloud import Cloud, KEYS
 
 
@@ -99,7 +100,7 @@ def test_open_project(tmp_path,monkeypatch,scenario,expected):
         return dict(sha256=sha,frames={label+"-1":"甲",label+"-2":"乙"})
     monkeypatch.setattr(open_play,"inspect_frames",extra)
     monkeypatch.setattr(open_play,"play",play)
-    monkeypatch.setattr(quota,"read_limits",AsyncMock(return_value=dict(observed_headroom_pct=38)))
+    monkeypatch.setattr(quota,"read_limits",AsyncMock(return_value=quota.CodexQuotaSnapshot("test", (quota.CodexQuotaWindow("5h", 88),))))
     codex = tmp_path/"codex"
     codex.write_text(f"#!{sys.executable}\n"+r"""
 from pathlib import Path

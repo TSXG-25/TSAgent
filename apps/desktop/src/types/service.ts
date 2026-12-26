@@ -1300,7 +1300,7 @@ export interface WorkItemVerification {
 
 export interface WorkItemAttempt {
   progress?: {
-    trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
+    canRework?: boolean; trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
     commit: string; files: string[]; error: string; detail: string; retryAt: string;
   };
   runId: string;

@@ -204,7 +204,7 @@ def test_structured_output_disable_is_scoped_to_provider_endpoint(monkeypatch) -
         model="model-b",
         base_url="https://provider-b.example/v1",
     )
-    active = [first, "provider-a"]
+    active = [first, "deepseek"]
 
     monkeypatch.setattr(router, "_get_active_provider", lambda: tuple(active))
 
@@ -212,8 +212,12 @@ def test_structured_output_disable_is_scoped_to_provider_endpoint(monkeypatch) -
     router.disable_structured_output()
     assert router.supports_structured_output is False
 
-    active[:] = [second, "provider-b"]
+    active[:] = [second, "deepseek"]
     assert router.supports_structured_output is True
+    active[:] = [first, "deepseek"]
+    assert router.supports_structured_output is False
+    active[:] = [second, "ollama"]
+    assert router.supports_structured_output is False
 
 
 def test_ollama_http_provider_builds_openai_compatible_messages() -> None:

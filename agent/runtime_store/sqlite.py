@@ -329,6 +329,7 @@ class SqliteRuntimeStore:
         wal_autocheckpoint: int,
     ) -> None:
         self._connection = connection
+        connection.create_function("casefold", 1, str.casefold, deterministic=True)
         self._lock = threading.RLock()
         self.path = path
         self.schema_version = schema_version
@@ -2038,16 +2039,36 @@ class SqliteRuntimeStore:
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
     def list_work_items(
-        self, tenant_id: str, user_id: str, *, limit: int = 100
+        self, tenant_id: str, user_id: str, *, limit: int = 100,
+        exclude: set[str] | None = None, query: str = "",
     ) -> list[WorkItemRecord]:
+        sql = _WORK_ITEM_ROWS + " WHERE item.tenant_id = :tenant AND item.user_id = :user"
+        params: dict[str, Any] = {"tenant": tenant_id, "user": user_id, "limit": limit}
+        if exclude:
+            sql += " AND item.task_id NOT IN (SELECT value FROM json_each(:hidden))"
+            params["hidden"] = json.dumps(list(exclude))
+        if query:
+            params["needle"] = query.casefold()
+            sql += """
+                AND (instr(casefold(item.original_text), :needle)
+                  OR instr(casefold(item.goal), :needle)
+                  OR instr(casefold(item.next_step), :needle)
+                  OR instr(casefold(item.repository_root), :needle)
+                  OR EXISTS (
+                      SELECT 1 FROM work_item_verifications v
+                      WHERE v.tenant_id = item.tenant_id AND v.task_id = item.task_id
+                        AND (instr(casefold(v.command), :needle)
+                          OR instr(casefold(v.candidate_commit), :needle)))
+                  OR EXISTS (
+                      SELECT 1 FROM artifact_metadata a
+                      WHERE a.tenant_id = item.tenant_id AND a.session_id = task.session_id
+                        AND (instr(casefold(a.reference), :needle)
+                          OR instr(casefold(a.artifact_id), :needle))))
+            """
+        sql += " ORDER BY item.updated_at DESC, item.task_id LIMIT :limit"
         with self._lock:
             self._ensure_open()
-            rows = self._connection.execute(
-                _WORK_ITEM_ROWS + " WHERE item.tenant_id = ? AND item.user_id = ?"
-                " ORDER BY item.updated_at DESC, item.task_id LIMIT ?",
-                (tenant_id, user_id, limit),
-            ).fetchall()
-            return [self._work_item_contract(row) for row in rows]
+            return [self._work_item_contract(row) for row in self._connection.execute(sql, params)]
 
     def get_work_item(self, tenant_id: str, user_id: str, task_id: str) -> WorkItemRecord:
         with self._lock:
@@ -2197,6 +2218,28 @@ class SqliteRuntimeStore:
                     conn, tenant_id=tenant_id, session_id=head["session_id"], run_id=run_id,
                     revision=head["current_revision"], request_id=head["request_id"], artifacts=[artifact],
                 )
+
+    def verified_rework_sources(self, tenant_id: str, task_id: str) -> set[str]:
+        with self._lock:
+            rows = self._connection.execute("""
+                SELECT json_extract(e.payload_json, '$.feedback_run_id') AS source
+                FROM work_item_verifications v JOIN run_events e
+                  ON e.tenant_id = v.tenant_id AND e.run_id = v.run_id
+                WHERE v.tenant_id = ? AND v.task_id = ?
+                  AND (e.event_type = 'run_completed' OR
+                       (e.event_type = 'run_failed' AND json_extract(e.payload_json, '$.failure_class') = 'verification'))
+            """, (tenant_id, task_id))
+            return {row["source"] for row in rows if row["source"]}
+
+    def count_active_coding_runs(self) -> int:
+        # The Codex account is shared by all work items on this backend.
+        with self._lock:
+            return int(self._connection.execute("""
+                SELECT count(*) FROM run_heads r
+                JOIN task_heads t ON t.tenant_id=r.tenant_id AND t.task_id=r.task_id
+                JOIN work_items w ON w.tenant_id=t.tenant_id AND w.task_id=t.parent_task_id
+                WHERE r.store_generation=? AND r.run_status IN ('CREATED','RUNNING')
+            """, (self.store_generation,)).fetchone()[0])
 
     def list_work_item_runs(self, tenant_id: str, task_id: str) -> list[RunHead]:
         with self._lock:

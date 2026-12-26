@@ -10,7 +10,8 @@ from zipfile import ZipFile
 
 import pytest
 
-from evals.aelia.lantern import quota, phase4f as driver, shop_trial
+from agent.service import codex_quota as quota
+from evals.aelia.lantern import phase4f as driver, shop_trial
 from evals.aelia.lantern.shop_verify import verify
 
 
@@ -83,7 +84,7 @@ print(json.dumps({"type":"turn.completed"}))
     calls = tmp_path / "calls"
     monkeypatch.setenv("ATTEMPTS", str(calls))
     monkeypatch.setattr(driver, "check_vision", AsyncMock(return_value={}))
-    limits = AsyncMock(return_value=dict(observed_headroom_pct=0 if mode=="quota" else 40))
+    limits = AsyncMock(return_value=quota.CodexQuotaSnapshot("test", (quota.CodexQuotaWindow("5h", 30 if mode=="quota" else 90),)))
     monkeypatch.setattr(quota, "read_limits", limits)
     def play(root, folder, html, tx):
         folder.mkdir(exist_ok=True)

@@ -6,7 +6,7 @@ import subprocess
 from agent.desktop_trial import save
 from agent.runtime_store.sqlite import SqliteRuntimeStore
 from agent.service.contracts import EventStreamRequest, StartWorkItemRequest, WorkItemLookupRequest
-from evals.aelia.lantern import quota
+from agent.service.errors import AgentServiceError, ServiceErrorCode
 
 SCOPE = ("4f", "owner")
 
@@ -57,14 +57,14 @@ def prepare_item(root, html, goal, identity, *, tenant, verifier):
 
 async def dispatch(service, item, out, number, reason, previous, feedback, *, prefix):
     key = f"{prefix}-{number}"
-    # Replaying an existing request consumes no new quota.
-    if not service._store.find_idempotency(SCOPE[0], key):
-        limits = await quota.read_limits()
-        save(out / f"{key}-quota.json", limits)
-        if not limits["observed_headroom_pct"]:
-            return None, "quota_hold"
-    handle = await service.start_work_item(StartWorkItemRequest(
-        *SCOPE, key, item.task_id, "aelia", previous, feedback), dispatch_reason=reason)
+    try:
+        handle = await service.start_work_item(StartWorkItemRequest(
+            *SCOPE, key, item.task_id, "aelia", previous, feedback), dispatch_reason=reason)
+    except AgentServiceError as exc:
+        if exc.code != ServiceErrorCode.PROVIDER_UNAVAILABLE:
+            raise
+        save(out / f"{key}-quota.json", {"reason": str(exc)})
+        return None, "quota_hold"
     failure = ""
     async for event in service.stream_events(EventStreamRequest(
             *SCOPE, item.session_id, handle.run_id, f"events-{number}")):

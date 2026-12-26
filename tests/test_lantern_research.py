@@ -128,7 +128,12 @@ def test_stop_and_defective_brief_prevent_dispatch(batch):
     with pytest.raises(InterruptedError):
         asyncio.run(mini.main(plan.parent, plan))
     data = json.loads(plan.read_text())
-    for query in ["game shop 1","many\nlines","https://example.com"]:
+    # A one-line URL is a valid search term. It cannot replace an existing checkpoint's input.
+    data["plan"]["tasks"][0]["query"] = "https://example.com"
+    plan.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Brief changed"):
+        asyncio.run(mini.main(plan.parent, plan))
+    for query in ["game shop 1", "many\nlines", ""]:
         data["plan"]["tasks"][0]["query"] = query
         plan.write_text(json.dumps(data))
         with pytest.raises(ValidationError):

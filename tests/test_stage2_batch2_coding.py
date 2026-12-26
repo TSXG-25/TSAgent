@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 
 from agent.service import codex_work_item as cwi
-from agent.service.codex_work_item import (
+from agent.service.codex_work_item import verify_baseline_check
+from agent.service.codex_quota import (
     CodexQuotaSnapshot,
     CodexQuotaWindow,
     check_codex_quota_gate,
     load_codex_quota_snapshot,
-    verify_baseline_check,
 )
 from agent.service.contracts import (
     ConfirmWorkItemRequest,
@@ -26,6 +26,8 @@ from agent.service.contracts import (
 )
 from agent.service.errors import AgentServiceError, ServiceErrorCode
 from tests.test_ha_r1_harness import service_at
+
+pytestmark = pytest.mark.usefixtures("codex_quota")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -376,3 +378,58 @@ def test_h8_stop_work_item_preserves_outputs_and_blocks_late_auto_followup(tmp_p
             await service.close()
 
     asyncio.run(scenario())
+
+
+async def test_stop_during_dispatch_and_missing_quota(tmp_path, monkeypatch, codex_quota):
+    repo = tmp_path / "project"
+    _init_checklist_repo(repo)
+    service, store = service_at(tmp_path / "service")
+    try:
+        item = store.create_work_item("t", "u", "idea", "做一个清单")
+        await service.upsert_workspace(UpsertWorkspaceRequest(
+            "t", "u", item.session_id, "ws", workspace_id="ws", display_name="Test", path=str(repo)))
+        await service.confirm_work_item(ConfirmWorkItemRequest(
+            "t", "u", "cf", item.task_id, "ws", goal="清单", allowed_paths=("checklist.py",),
+            verification_command="python test_checklist.py", aelia_managed=True))
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def load_identity(**kwargs):
+            entered.set()
+            await release.wait()
+            return {}
+        async def fake_worker(*args):
+            pass
+        monkeypatch.setattr(service, "_run_work_item", fake_worker)
+        monkeypatch.setattr(service, "build_cross_model_identity_context", load_identity)
+        pending = asyncio.create_task(service.start_work_item(
+            StartWorkItemRequest("t", "u", "auto", item.task_id, "aelia"), auto_followup=True))
+        await asyncio.wait_for(entered.wait(), 3)
+        await service.stop_work_item(WorkItemLookupRequest("t", "u", "stop", item.task_id))
+        release.set()
+        with pytest.raises(AgentServiceError, match="已停止"):
+            await pending
+        monkeypatch.delenv("TSAGENT_CODEX_QUOTA_FILE")
+        from agent.service import codex_quota as account
+        async def unavailable():
+            raise OSError("offline")
+        monkeypatch.setattr(account, "read_limits", unavailable)
+        with pytest.raises(AgentServiceError, match="额度"):
+            await service.start_work_item(StartWorkItemRequest("t", "u", "manual", item.task_id, "aelia"))
+        assert service._is_work_item_stopped("t", item.task_id)
+        assert not store.list_work_item_runs("t", item.task_id)
+
+        async def almost_exhausted():
+            return CodexQuotaSnapshot("now", (CodexQuotaWindow("weekly", 52),))
+
+        monkeypatch.setattr(account, "read_limits", almost_exhausted)
+        await service.start_work_item(StartWorkItemRequest("t", "u", "resume", item.task_id, "aelia"))
+        assert not service._is_work_item_stopped("t", item.task_id)
+        assert store.count_active_coding_runs() == 1
+        second = store.create_work_item("t", "u", "idea2", "另一份清单")
+        await service.confirm_work_item(ConfirmWorkItemRequest(
+            "t", "u", "cf2", second.task_id, "ws", goal="清单二", allowed_paths=("checklist.py",),
+            verification_command="python test_checklist.py", aelia_managed=True))
+        with pytest.raises(AgentServiceError, match="在途 1 项"):
+            await service.start_work_item(StartWorkItemRequest("t", "u", "second", second.task_id, "aelia"))
+        assert not store.list_work_item_runs("t", second.task_id)
+    finally:
+        await service.close()

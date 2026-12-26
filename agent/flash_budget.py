@@ -145,55 +145,6 @@ def lookup_receipt(
     return str(row[0]), dict(json.loads(str(row[1])))
 
 
-def has_unsettled_request(
-    request_digest: str,
-    *,
-    allocation: Allocation | None = None,
-) -> bool:
-    """H4: Detect an in-flight/crashed reservation whose provider usage is still unknown."""
-    if not request_digest:
-        return False
-    path = _ledger_path(allocation)
-    if not path.exists():
-        return False
-    with closing(sqlite3.connect(path)) as db:
-        _ensure_schema(db)
-        row = db.execute(
-            "SELECT 1 FROM charges WHERE request_digest=? AND settled=0 LIMIT 1",
-            (request_digest,),
-        ).fetchone()
-    return row is not None
-
-
-def record_receipt(
-    ticket: Ticket,
-    request_digest: str,
-    response_text: str,
-    receipt: dict[str, Any],
-) -> None:
-    """H4: Persist a settled receipt so duplicate deliveries never pay twice."""
-    if not request_digest:
-        return
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    with closing(sqlite3.connect(ticket.path)) as db, db:
-        _ensure_schema(db)
-        db.execute(
-            """INSERT OR REPLACE INTO receipts
-               (request_digest, month, stage, model, response_text, receipt_json, charge_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                request_digest,
-                month_now(),
-                str(receipt.get("stage") or ""),
-                ticket.model,
-                response_text,
-                json.dumps(receipt, ensure_ascii=False),
-                ticket.ident,
-                now,
-            ),
-        )
-
-
 def reserve(stage: str, output_limit: int, *, model: str = "deepseek-flash",
             input_limit: int = MAX_INPUT, allocation: Allocation | None = None,
             request_digest: str = "") -> Ticket:
@@ -216,6 +167,11 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_schema(db)
+        if request_digest and db.execute(
+            "SELECT 1 FROM charges WHERE request_digest=? AND (settled=0 OR amount>0) LIMIT 1",
+            (request_digest,),
+        ).fetchone():
+            raise ValueError("同请求已付费或有未结算的预留，请先查账确认用量")
         if model == "mini-allocation":
             existing = db.execute("SELECT id,amount FROM charges WHERE month=? AND stage=? AND model=?",
                                   (month, stage, model)).fetchone()
@@ -234,7 +190,8 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
         return Ticket(path, row.lastrowid, ceiling, model)
 
 
-def settle(ticket: Ticket, usage: dict) -> int:
+def settle(ticket: Ticket, usage: dict, *, request_digest: str = "",
+           response_text: str = "", receipt: dict[str, Any] | None = None) -> int:
     reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) if ticket.model in USD_CAPS else 0
     counts = (usage["prompt_tokens"], usage["completion_tokens"], reasoning)
     if any(type(n) is not int or n < 0 for n in counts):
@@ -244,6 +201,16 @@ def settle(ticket: Ticket, usage: dict) -> int:
         if not db.execute("UPDATE charges SET amount=?,settled=1 WHERE id=? AND settled=0",
                           (cost, ticket.ident)).rowcount:
             raise ValueError("Reservation already settled")
+        if request_digest:
+            assert receipt is not None
+            db.execute(
+                """INSERT INTO receipts
+                   (request_digest, month, stage, model, response_text, receipt_json, charge_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (request_digest, month_now(), receipt["stage"], ticket.model, response_text,
+                 json.dumps(dict(receipt, upper_micro_cny=cost), ensure_ascii=False),
+                 ticket.ident, datetime.now(timezone.utc).isoformat()),
+            )
     if cost > ticket.ceiling:
         raise ValueError("Reported cost exceeded reservation")
     return cost

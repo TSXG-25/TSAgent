@@ -85,7 +85,6 @@ class IntentResult:
     # downgraded to DOMAIN_UNKNOWN and sent through a second Planner call.
     artifact_required: bool = False
     resolved_request: str = ""
-    work_item_action: str = ""
     work_item_id: str = ""
     conversation_relation: str = "new_request"
     delivery_requirements: tuple[DeliveryRequirement, ...] = ()

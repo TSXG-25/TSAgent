@@ -42,5 +42,5 @@ def test_e6_and_f7_release_note_and_failure_origin_classification():
     assert env_res["origin"] == "environment_fault" and env_res["send_to_programmer"] is False
     code_res = classify_failure_origin(exit_code=1, output="AssertionError: expected checked, got unchecked")
     assert code_res["origin"] == "code_defect" and code_res["send_to_programmer"] is True
-
-
+    timeout = classify_failure_origin(exit_code=1, output="AssertionError: payment timed out")
+    assert timeout["origin"] == "code_defect"

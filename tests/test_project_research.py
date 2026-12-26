@@ -880,6 +880,12 @@ def test_h4_duplicate_review_reuses_paid_receipt_and_blocks_unsettled(monkeypatc
     ))
     assert http_calls["n"] == 1 and rec1["reused"] is False and rec1["upper_micro_cny"] > 0
 
+    # A competing request that already missed the cache cannot reserve a second time.
+    import hashlib
+    paid = hashlib.sha256(b"deepseek-flash\0same-review-packet-1").hexdigest()
+    with pytest.raises(ValueError):
+        flash_budget.reserve("review-r1", 512, allocation=alloc, request_digest=paid)
+
     # Duplicate delivery hits receipt cache: ZERO HTTP calls, ZERO extra charge
     raw2, rec2 = asyncio.run(project_cloud.ask(
         "review", {"packet": "p1"}, stage="review-r1", model="deepseek-flash",
@@ -887,6 +893,21 @@ def test_h4_duplicate_review_reuses_paid_receipt_and_blocks_unsettled(monkeypatc
         allocation=alloc, idempotency_key="same-review-packet-1",
     ))
     assert raw2 == raw1 and http_calls["n"] == 1 and rec2["reused"] is True and rec2["upper_micro_cny"] == 0
+
+    # A failed receipt insert must also roll back settlement. A retry must not send another POST.
+    import sqlite3
+    with sqlite3.connect(ledger) as db:
+        db.execute("CREATE TRIGGER fail_write BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    async def interrupted():
+        return await project_cloud.ask("review", {}, stage="review", model="deepseek-flash",
+            schema={}, limit=512, api_key="fake", allocation=alloc, idempotency_key="interrupted")
+    with pytest.raises(sqlite3.IntegrityError, match="disk"):
+        asyncio.run(interrupted())
+    with pytest.raises(ValueError, match="未结算"):
+        asyncio.run(interrupted())
+    assert http_calls["n"] == 2
+    with sqlite3.connect(ledger) as db:
+        assert db.execute("SELECT settled FROM charges ORDER BY id").fetchall() == [(1,), (0,)]
 
     # Unsettled reservation (unknown usage) blocks retry before HTTP
     import hashlib
@@ -899,7 +920,7 @@ def test_h4_duplicate_review_reuses_paid_receipt_and_blocks_unsettled(monkeypatc
             schema={"type": "object"}, limit=512, api_key="fake-key",
             allocation=alloc, idempotency_key=unknown_key,
         ))
-    assert http_calls["n"] == 1
+    assert http_calls["n"] == 2
 
 
 def test_h3_collaborative_research_resumes_from_step3_checkpoint(monkeypatch, tmp_path):
@@ -1237,7 +1258,8 @@ def test_live_research_path_dedup_conflict_dossier_and_cost(monkeypatch, tmp_pat
 
             # 1. dedupe: 4 raw facts collapse to 3; the reposted lock quote survives only under the alpha URL
             accepted = payload["accepted_facts"]
-            assert len(accepted) == 3
+            assert len(accepted) == 2
+            assert "30 seconds" not in report and "60 seconds" in report
             lock_facts = [f for f in accepted.values() if "single writer lock" in f["quote"]]
             assert len(lock_facts) == 1 and "repo-alpha" in lock_facts[0]["url"]
             assert any("证据去重" in n for n in payload["notes"])
@@ -1256,7 +1278,16 @@ def test_live_research_path_dedup_conflict_dossier_and_cost(monkeypatch, tmp_pat
                 item.task_id, allocation=flash_budget.allocation_for_store(store.path),
             )
             assert summary["model_micro_cny"] == 800
-            assert summary["search_credits"] >= 2
+            assert summary["search_credits"] == 0  # GitHub does not consume paid search credits
+            store.initialize_run("t", "s", "repeat", "again")
+            await WorkItemChat(store, "t", "u", "repeat", "调研 Alpha 锁机制").research(
+                ctx, item.task_id, "Alpha 锁机制",
+                goal_items=["锁超时时间"], collaborative=True, max_collab_rounds=1,
+            )
+            replay = flash_budget.work_item_cost_summary(
+                item.task_id, allocation=flash_budget.allocation_for_store(store.path),
+            )
+            assert replay["model_micro_cny"] == 800 and replay["search_credits"] == 0
         finally:
             store.close()
 
@@ -1342,7 +1373,7 @@ def test_work_item_cost_ledger_colocated_with_store_not_host(monkeypatch, tmp_pa
                 item.task_id, allocation=flash_budget.allocation_for_store(store.path),
             )
             assert summary["model_micro_cny"] == 800
-            assert summary["search_credits"] >= 1
+            assert summary["search_credits"] == 0
 
             # negative: the default host ledger under (fake) home is never created
             assert not (fake_home / ".tsagent" / "flash-planning.sqlite").exists()

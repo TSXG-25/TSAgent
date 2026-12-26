@@ -1,23 +1,22 @@
 """Reproducible live wiring E2E evaluation — real Ollama, real RPC, zero cloud quota.
 
-Every case enters through the real JSON-RPC protocol (SidecarDispatcher) or the real
-``AgentService.start_run`` natural-language entry. External boundaries that are genuinely
-infrastructure (the web search index, the codex CLI binary) are controlled fixtures at the
-boundary — everything between them (intent, planning, dedupe, dossier, failure triage,
-memory gates) is production code driven by the real local model.
+Cases 1, 2 and 4 exercise local inference. The suite also uses direct RPCs,
+synthetic memory, a local HTTP source and a fixture Codex executable.
 
 Usage:
     OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-      PYTHONPATH=.venv/lib/python3.12/site-packages python3 scripts/eval/verify_live_wiring_e2e.py
+      .venv/bin/python scripts/eval/verify_live_wiring_e2e.py
 
 Reports land in realtest_reports/wiring-e2e-<date>.md (+ .json evidence).
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
 # --- environment must be fixed before ANY agent import (llm.py reads at import time) ---
+os.environ["DEEPSEEK_API_KEY"] = ""
 os.environ["OPENAI_API_KEY"] = ""
 os.environ["LLM_API_KEY"] = ""
 os.environ["P2_SECONDARY_API_KEY"] = ""
@@ -146,27 +145,13 @@ async def case1_capture_search_merge(dispatcher, ev: Evidence):
     # first item, which is not what capture-vs-note wiring is being measured on
     text_a = "帮我记一下：想做一个京都红叶季的三天两夜旅行清单"
     text_b = "帮我记一下：想做一个统计家庭每月电费开支的清单工具"
-    nl_captured = 0
     for key, text in (("c1-a", text_a), ("c1-b", text_b)):
         ev.data["inputs"].append(text)
         snap = await run_turn(service, store, text, key)
         reply = snap.output.text
         ev.note(f"capture reply ({key}): {reply[:120]!r} status={snap.head.run_status}")
-        if "已记入收集箱" in reply:
-            nl_captured += 1
-    items = store.list_work_items(TENANT, USER)
-    ev.check("第一条自然语言录入真实捕获（NL→capture 链路）", nl_captured >= 1, f"nl_captured={nl_captured}")
-    if len(items) < 2:
-        # transparent fallback: the RPC merge/redirect chain is what this case exists to verify;
-        # NL entry is already proven by the first capture — seed the second item via RPC and
-        # SAY SO in the report rather than pretending the model did it
-        seeded = await rpc(dispatcher, "create_work_item", original_text=text_b)
-        ev.note(f"fallback: 第二条经 RPC create_work_item 播种（模型未捕获，nl_captured={nl_captured}）——"
-                "NL 捕获率如实记录，RPC 合并链继续验证")
-        ev.data["inputs"].append(f"[RPC fallback seed] {text_b}")
-        items = store.list_work_items(TENANT, USER)
-    ev.check("两条事项就绪（NL 或如实标注的 RPC 兜底）", len(items) >= 2, f"count={len(items)} nl={nl_captured}")
-
+        captured = [i for i in store.list_work_items(TENANT, USER) if i.original_text == text]
+        ev.check(f"{key} 原话已落库且未开工", len(captured) == 1 and not captured[0].scope_requested)
     found = await rpc(dispatcher, "search_work_items", query="清单")
     hits = found.get("result") or []
     ev.note(f"search_work_items(清单) → {len(hits)} hits")
@@ -382,7 +367,7 @@ async def case4_research_live(dispatcher, tmp: Path, ev: Evidence):
         summary = flash_budget.work_item_cost_summary(item.task_id, allocation=flash_budget.Allocation(
             month=flash_budget.month_now(), limit=100_000_000, ledger=ledger_path,
         ))
-        ev.check("成本汇总非零", bool(summary.get("model_micro_cny") or summary.get("search_credits")), json.dumps(summary))
+        ev.check("本地资料不产生付费搜索积分或云端费用", summary["search_credits"] == summary["model_micro_cny"] == 0, json.dumps(summary))
     finally:
         pr._search_round = original_search_round
         pr.public_proxy = original_proxy
@@ -395,6 +380,10 @@ async def case5_verification_triage(dispatcher, tmp: Path, ev: Evidence):
     service = dispatcher._service  # noqa: SLF001
     store = service._store  # noqa: SLF001
 
+    # This probe dispatches only to the local fixture CLI.
+    quota = tmp / "fixture-quota.json"
+    quota.write_text(json.dumps({"sampled_at": STAMP, "windows": [{"name": "fixture", "remaining_pct": 100}]}))
+    os.environ["TSAGENT_CODEX_QUOTA_FILE"] = str(quota)
     repo = tmp / "c5-project"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -470,15 +459,15 @@ emit(type='turn.completed')
                  and "followup" not in payload,
                  json.dumps({k: payload.get(k) for k in ("failure_class",)}, ensure_ascii=False))
 
-        # ② code defect: assertion failure → scoped rework + failure lesson row
+        # ② a failure is evidence for rework, not a verified fix
         cmd = "python -c \"import sys; print('AssertionError: expected checkout total 42'); sys.exit(1)\""
         final, payload, task_id = await drive("produce v2", cmd, "c5-defect")
         followup = payload.get("followup") or {}
         ev.check("程序缺陷生成结构化返工决策",
                  payload.get("failure_class") == "verification" and followup.get("action") == "rework",
                  json.dumps(followup)[:200])
-        lessons = long_term.recall_failure_lessons(f"{TENANT}:{USER}", "AssertionError")
-        ev.check("失败教训写入记忆库", len(lessons) >= 1, f"lessons={len(lessons)}")
+        lessons = long_term.recall_failure_lessons(f"{TENANT}:{USER}", cmd, task_id=task_id)
+        ev.check("未修复的失败不能当作成功经验", not lessons, f"lessons={len(lessons)}")
 
         # ③ passing verification → openable release note with git checkout rollback
         final, payload, _ = await drive("produce v2", "python tests/verify.py", "c5-pass")
@@ -521,26 +510,26 @@ async def case6_memory_gates(dispatcher, ev: Evidence):
 
     # blackhole content exists in the db but the morning brief surface stays clean
     long_term.record_provenanced_fact(
-        f"blackhole:{TENANT}:{USER}", "diary", "mood", "黑洞私密内容绝不应外泄",
+        f"{TENANT}:{USER}", "diary", "mood", "黑洞私密内容绝不应外泄",
         provenance="user_stated", source_ref="bh-e2e", scope=long_term.BLACKHOLE_SCOPE,
     )
     brief = await rpc(dispatcher, "get_morning_brief")
     blob = json.dumps(brief.get("result") or {}, ensure_ascii=False)
-    ev.check("晨报 RPC 正常返回且零黑洞泄露", brief.get("ok") is True and "黑洞私密内容" not in blob,
+    ev.check("晨报 RPC 未包含同用户的黑洞样本", brief.get("ok") is True and "黑洞私密内容" not in blob,
              blob[:200])
 
 
 CASES: list[tuple[str, str, Callable[..., Awaitable[None]]]] = [
     ("case1", "Omni 自然语言捕获 + RPC 搜索 + 合并 + 旧链接重定向", case1_capture_search_merge),
     ("case2", "小事当场做（不建事项）", case2_small_talk_no_capture),
-    ("case3", "目标改口 + 下一步提示 + 一句话继续 + 停止锁", case3_goal_revision_stop_lock),
+    ("case3", "目标改口 + 下一步提示 + RPC 续做记录与未确认范围拒绝 + 停止锁", case3_goal_revision_stop_lock),
     ("case4", "协作研究活路径（真实 Ollama + 本地源 + 去重 + 资料夹 + 分账）", case4_research_live),
-    ("case5", "真实 Git 核验分流 + 返工决策 + 失败教训 + 发布说明", case5_verification_triage),
+    ("case5", "真实 Git 与模拟 Codex 核验分流 + 返工建议 + 未修复不记经验 + 发布说明", case5_verification_triage),
     ("case6", "记忆防污染 + 彻底遗忘 + 晨报黑洞隔离", case6_memory_gates),
 ]
 
 
-async def main() -> int:
+async def main(report_dir: Path = REPORT_DIR) -> int:
     check_ollama()
     tmp = tempfile.mkdtemp(prefix="tsagent-wiring-e2e-")
     root = Path(tmp)
@@ -581,11 +570,11 @@ async def main() -> int:
 
     passed = sum(1 for e in evidences if e.data["passed"])
     total = len(evidences)
-    REPORT_DIR.mkdir(exist_ok=True)
-    json_path = REPORT_DIR / f"wiring-e2e-{STAMP}.json"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    json_path = report_dir / f"wiring-e2e-{STAMP}.json"
     json_path.write_text(json.dumps([e.data for e in evidences], ensure_ascii=False, indent=2), encoding="utf-8")
 
-    md_path = REPORT_DIR / f"wiring-e2e-{STAMP}.md"
+    md_path = report_dir / f"wiring-e2e-{STAMP}.md"
     lines = [
         f"# 接线真机 E2E 评测报告 — {STAMP}",
         "",
@@ -596,11 +585,11 @@ async def main() -> int:
         "",
         "```sh",
         "OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \\",
-        "  PYTHONPATH=.venv/lib/python3.12/site-packages python3 scripts/eval/verify_live_wiring_e2e.py",
+        "  .venv/bin/python scripts/eval/verify_live_wiring_e2e.py --output-dir /tmp/aelia-wiring",
         "```",
         "",
         "说明：搜索索引与 codex CLI 属于外部基础设施，在边界处用本地夹具控制（本地 HTTP 文档源、fixture 二进制）；",
-        "两者之间的一切（意图、规划、去重、资料夹、失败分流、记忆门禁）均为真实模型驱动的生产代码。",
+        "第 1、2、4 组使用本地模型。其余断言包括直接 RPC、合成记忆和程序规则。组通过率不等于自然语言任务完成率。",
         "",
     ]
     for e in evidences:
@@ -627,4 +616,6 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=REPORT_DIR)
+    sys.exit(asyncio.run(main(parser.parse_args().output_dir)))

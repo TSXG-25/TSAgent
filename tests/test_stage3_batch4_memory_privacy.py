@@ -98,29 +98,27 @@ def test_j7_blackhole_egress_scan_blocks_cloud_and_brief_surfaces(tmp_path: Path
         assert_no_blackhole_egress(nested, provider_mode="ollama", target_surface="cloud")
 
 
-def test_j8_failure_lessons_record_recall_and_usage_tracking(tmp_path: Path, monkeypatch):
-    """J8: failure lessons recall by signature and track whether later runs applied them."""
+def test_j8_recall_requires_matching_item_and_command(tmp_path: Path, monkeypatch):
+    """J8: only the same item and verification command can retrieve a repair."""
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts-j8.db")
     long_term._init_facts_db()
 
     lid = long_term.record_failure_lesson(
-        "t:u",
+        "t:u", task_id="task-1",
         error_signature="python tests/verify.py :: exit 1 :: AssertionError: expected total 42",
         fix_summary="只修复合计口径，保持已通过的交互",
         evidence_ref="run-1:deadbeef",
     )
-    recalled = long_term.recall_failure_lessons("t:u", "python tests/verify.py")
-    assert len(recalled) == 1 and recalled[0]["evidence_ref"] == "run-1:deadbeef"
-    assert long_term.recall_failure_lessons("t:u", "pytest unrelated") == []
-    long_term.mark_lesson_applied(lid, run_id="run-next-1", applied=True)
-    updated = long_term.recall_failure_lessons("t:u", "verify.py")[0]
-    assert updated["times_applied"] == 1 and updated["last_outcome"] == "applied"
+    recalled = long_term.recall_failure_lessons("t:u", "python tests/verify.py", task_id="task-1")
+    assert len(recalled) == 1 and recalled[0]["lesson_id"] == lid
+    assert not long_term.recall_failure_lessons("t:u", "pytest unrelated", task_id="task-1")
+    assert not long_term.recall_failure_lessons("t:u", "python tests/verify.py", task_id="task-2")
 
 
 def test_j7_blackhole_invisible_to_default_queries_at_source(tmp_path: Path, monkeypatch):
     """Patch-2 live: a blackhole-scoped fact never surfaces through default (scope=None) reads —
     get_facts / get_facts_text / list_fact_records / AgentService.list_facts all exclude it at the
-    query source; only an explicit scope='blackhole' read can see it."""
+    query source. Only the internal store accepts explicit private reads."""
     from tests.test_ha_r1_harness import service_at
 
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
@@ -152,9 +150,15 @@ def test_j7_blackhole_invisible_to_default_queries_at_source(tmp_path: Path, mon
             rows_rpc = await service.list_facts(SimpleNamespace(tenant_id="t", user_id="u", scope="", limit=100))
             assert all(r.key != "mood" for r in rows_rpc)
             assert any(r.key == "theme" for r in rows_rpc)
-            explicit_rpc = await service.list_facts(
-                SimpleNamespace(tenant_id="t", user_id="u", scope=long_term.BLACKHOLE_SCOPE, limit=100))
-            assert [r.key for r in explicit_rpc] == ["mood"]
+            from agent.service.errors import AgentServiceError
+            private = SimpleNamespace(tenant_id="t", user_id="u", scope="blackhole",
+                                      category="diary", key="mood", limit=100)
+            for action in (service.list_facts, service.forget_fact):
+                with pytest.raises(AgentServiceError, match="黑洞"):
+                    await action(private)
+            private.scope = ""
+            assert not (await service.forget_fact(private)).removed
+            assert long_term.get_fact("t:u", "diary", "mood", scope="blackhole") == "黑洞私密内容"
         finally:
             store.close()
 

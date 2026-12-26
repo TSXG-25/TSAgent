@@ -1,4 +1,6 @@
-# TSAgent 接线整改与死代码清理实施方案（供编程模型逐步执行）
+# TSAgent 接线整改与死代码清理历史方案
+
+> 请先看[当前实现与可复现的验收结果](aelia-repair-2026-12-26.md)。本页保留原任务拆分，行号对应当时版本。
 
 - **制定日期**：2026-12-25
 - **适用分支与基线**：`perf-refactor/2026-12-23` @ `6bef0bb31`
@@ -8,7 +10,7 @@
 
 ## 0. 执行前必须遵守的硬性约束
 
-1. **严格遵守 [AGENTS.md](file:///Users/tsxg/Desktop/TSAgent/AGENTS.md)**：
+1. **严格遵守 [AGENTS.md](../../AGENTS.md)**：
    - 优先删除冗余与无消费者模块，**不保留生产零引用的孤立文件或函数**；
    - 单一权威路径，不写兼容层、不加猜测性防御分支、不吞异常；
    - 离线测试禁止调用 DeepSeek 真实 API，统一屏蔽云端 key 并强制本地 Ollama：
@@ -94,7 +96,7 @@
 2. 在 `agent/service/wire_schema.py` 的 `WIRE_METHODS` 映射中使用 `_plain(...)` 注册上述 7 个方法（`SidecarDispatcher` 会自动转发，**无需改 `dispatcher.py`**）。
 3. 运行代码生成脚本更新 `apps/desktop/src/service/wire.generated.ts`：
    ```sh
-   PYTHONPATH=.venv/lib/python3.12/site-packages python3 scripts/gen_wire_types.py
+   .venv/bin/python scripts/gen_wire_types.py
    ```
 4. 更新 `tests/test_wire_schema.py` 和 `tests/test_desktop_local_protocol.py`（如断言方法总数或契约覆盖）。
 
@@ -114,7 +116,7 @@
 4. **交付卡内「一句话继续」输入框**（`DeliveryCard` 展开区底部，及 `WorkItemPage`）：当任务已确认范围/已有交付时，提供 1 行输入 + 提交按钮调用 `service.continueWorkItem({ taskId, instruction })`；并在标题旁显示 `workItemNextAction` 的一行简短提示。
 
 #### 1.6 接入 Omni 自然语言对话路径
-- 修改 `agent/cognition/intent_engine.py`（L374–425）：在 `work_item_action` 说明中增加 `"stop"`、`"search"`（让模型按自然语言判断，**严禁写关键词 if/else 硬编码**）；
+- 修改 `agent/cognition/intent_engine.py`（L374–425）：在统一的 `action` 中使用 `item.stop`、`item.search`（让模型按自然语言判断，**严禁写关键词 if/else 硬编码**）；
 - 修改 `agent/service/service.py`（L229）：把 `self.stop_work_item` 与 `self.search_work_items` 回调挂到 `context.work_item_chat`；
 - 修改 `agent/work_item_chat.py`：
   - `action == "stop"`（或原 `"pause"` 对正在运行的 work item）真正调用 `stop_work_item`；
@@ -123,9 +125,9 @@
 #### Step 1 验收命令
 ```sh
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m pytest -q \
+  .venv/bin/python -m pytest -q \
   tests/test_wire_schema.py tests/test_desktop_local_protocol.py tests/test_work_items.py tests/test_stage2_batch2_coding.py tests/test_stage2_batch3_rework.py tests/test_stage2_batch4_duty_memory.py tests/test_stage3_batch1_lifecycle.py
-cd apps/desktop && npx tsc --noEmit && npx vitest run src/service/wireContract.test.ts src/workspaces/sun/omniWorkItems.test.tsx
+(cd apps/desktop && npm test)
 ```
 
 ---
@@ -158,7 +160,7 @@ cd apps/desktop && npx tsc --noEmit && npx vitest run src/service/wireContract.t
   3. `flash_budget.work_item_cost_summary(task_id)` 返回非零费用记录。
 ```sh
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m pytest -q tests/test_project_research.py
+  .venv/bin/python -m pytest -q tests/test_project_research.py
 ```
 
 ---
@@ -190,7 +192,7 @@ OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
   3. 核验命令退出码 0 → 断言输出文本包含 `build_openable_release_note` 生成的 `git checkout` 撤回命令。
 ```sh
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m pytest -q \
+  .venv/bin/python -m pytest -q \
   tests/test_codex_work_item.py tests/test_stage2_batch2_coding.py tests/test_stage2_batch3_rework.py
 ```
 
@@ -224,7 +226,7 @@ OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
 #### Step 4 验收命令
 ```sh
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m pytest -q \
+  .venv/bin/python -m pytest -q \
   tests/test_memory*.py tests/test_stage2_batch4_duty_memory.py tests/test_stage3_batch4_memory_privacy.py
 ```
 
@@ -256,7 +258,7 @@ OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
 ```sh
 # 1. 静态可达性 + 全部相关单测（严禁调 DeepSeek）
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m pytest -q \
+  .venv/bin/python -m pytest -q \
   tests/test_no_dead_wiring.py tests/test_wire_schema.py tests/test_desktop_local_protocol.py \
   tests/test_work_items.py tests/test_project_research.py tests/test_codex_work_item.py \
   tests/test_stage2_batch1_scheduling.py tests/test_stage2_batch2_coding.py \
@@ -265,13 +267,13 @@ OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
   tests/test_stage3_batch3_delivery_duty.py tests/test_stage3_batch4_memory_privacy.py
 
 # 2. mypy 类型检查
-PYTHONPATH=.venv/lib/python3.12/site-packages python3 -m mypy \
+.venv/bin/python -m mypy \
   agent/project_decision.py agent/project_research.py agent/service/codex_work_item.py \
   agent/service/service.py agent/service/wire_schema.py agent/service/local_protocol.py \
   agent/flash_budget.py agent/memory/long_term.py agent/memory/persistence.py agent/work_item_chat.py
 
 # 3. Desktop 类型与单测
-cd apps/desktop && npx tsc --noEmit && npx vitest run src/service/wireContract.test.ts src/workspaces/sun/omniWorkItems.test.tsx
+(cd apps/desktop && npm test)
 ```
 
 ---
@@ -280,26 +282,19 @@ cd apps/desktop && npx tsc --noEmit && npx vitest run src/service/wireContract.t
 
 **目标**：彻底消除“不可复现的 7/7”，在仓库里留下任何人执行一条命令就能复现的真实模型端到端测试脚本和原始报告。
 
-#### 6.1 新建可复现脚本 `scripts/eval/verify_live_wiring_e2e.py`
-严格规则：
-- 使用独立临时目录 `tempfile.TemporaryDirectory()`，**不碰 `~/.tsagent/runtime.db`**；
-- 屏蔽全部云端 API key，固定连接本机 Ollama（`http://127.0.0.1:11434/v1`，默认 `OLLAMA_MODEL=qwen3:8b`，允许通过环境变量覆盖）；
-- **所有用例必须经过真实 `SidecarDispatcher` JSON-RPC 协议或真实 `AgentService.start_run()` 自然语言入口，禁止直调底层函数凑数**；
-- 至少包含以下 **6 个真实自然语言 / 全链路用例**，逐条打印耗时、模型名、自然语言输入、最终回复与数据库可观察状态：
-  1. **Omni 自然语言捕获 + RPC 搜索 + RPC 合并 + 旧链接重定向**：通过真实 `start_run`（Ollama）自然语言录入 2 条旅行清单想法 → 通过 JSON-RPC `search_work_items` 搜出 → 通过 JSON-RPC `merge_work_items` 合并 → 通过 JSON-RPC `get_work_item(旧task_id)` 确认重定向到主事项且两条原话均保留。
-  2. **Omni 小事当场做（不建事项）**：通过真实 `start_run`（Ollama）输入一段会议通知要求总结 → 断言直接返回摘要、事项表数量未增加。
-  3. **目标改口 + 下一步提示 + 一句话继续 + 停止锁**：通过 JSON-RPC `work_item_next_action` → `revise_work_item_goal` 取消多余步骤 → `stop_work_item` 挂上停止锁 → 验证状态与事件落库真实生效。
-  4. **协作研究活路径（真实 Ollama 分解 + 抽取 + 去重 + 资料夹 + 项目分账）**：起本地 `127.0.0.1` 临时静态 HTTP 源提供 2 篇含重复引文与版本差异的文档，经 `start_run` 触发 `WorkItemChat.research()`（真实调用本地 Ollama）→ 断言去重生效、`research-dossiers/<task_id>.json` 落盘且账本可读。
-  5. **真实 Git + Seatbelt 核验分流与交付说明**：在临时 Git 仓库执行真实 `execute_work_item`——① 模拟环境报错退出，确认归类为 `environment` 不生成返工单；② 模拟程序测试失败，确认生成结构化返工决策并写入失败教训；③ 模拟通过，确认输出包含 `git checkout` 回退说明。
-  6. **记忆防污染 + 彻底遗忘 + 晨报黑洞隔离**：经 `MemoryPersistence` 尝试写入 `model_inference` 被拒绝；写入合法事实后通过 JSON-RPC `forget_fact` 删除并断言 `list_facts` 为空；构造黑洞会话后调用 JSON-RPC `get_morning_brief` 断言晨报零泄露黑洞内容。
-- 脚本运行结束后自动将完整 JSON 证据与人类可读 Markdown 报告写入 `realtest_reports/wiring-e2e-YYYY-MM-DD.md`（包含：完成数 / 总数 / 完成率 / 每条用例耗时 / 失败原因 / 所用模型标识 / 复现命令）。
+#### 6.1 实际验收入口
 
-#### 6.2 实际运行并归档报告
+[接线脚本](../../scripts/eval/verify_live_wiring_e2e.py)共六组。第 1、2、4 组使用本地模型。另有直接 RPC、临时 Git 仓库、模拟编程执行器、合成记忆和受控资料源。原话未写入时该断言失败，不允许补录。失败经验必须另查关联返工证据。
+
+#### 6.2 复现与归档
+
+从仓库根执行。输出目录每次单独创建，保留同日不同轮次的结果。
+
 ```sh
+out=$(mktemp -d)
 OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \
-  PYTHONPATH=.venv/lib/python3.12/site-packages python3 scripts/eval/verify_live_wiring_e2e.py
+  .venv/bin/python scripts/eval/verify_live_wiring_e2e.py --output-dir "$out"
 ```
-> 若本机 Ollama 未启动或任何用例失败，**如实记录失败数与原始报错，严禁造假或回退成 mock 伪装通过**。
 
 #### 6.3 修正历史汇总文档口径
 更新以下两份文档，明确撤回「88/88 全部完成」与不可复现的「7/7（17.16s）」表述：

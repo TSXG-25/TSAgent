@@ -86,6 +86,8 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   const history = await service.getWorkItem(item);
   history.runs[0]!.status = "failed";
   history.verifications[0]!.exitCode = 1;
+  history.runs[0]!.progress = { canRework: true, stage: "failed", calls: 1, plan: "", parent: "",
+    commit: "", files: [], error: "", detail: "", retryAt: "" };
   vi.spyOn(service, "getWorkItem").mockResolvedValue(history);
   const actual = service.getRun.bind(service);
   vi.spyOn(service, "getRun").mockImplementation(async (request) => ({
@@ -353,7 +355,7 @@ test("morning brief collapsible bar renders summary and notifications", async ()
     generatedAt: "now", summary: "# 霄 · 每日简报\n\n## 进行中 / 等待中\n- 旅行清单", completedCount: 1,
     failedCount: 0,
     pendingDecisions: [{ taskId: "task-x", kind: "scope", title: "旅行清单", link: "#/w/sun?item=task-x" }],
-    notifications: [{ kind: "completed", taskId: "task-x", title: "旅行清单", link: "", retryCount: 1, detail: "已完成待你查看" }],
+    notifications: [{ kind: "completed", runId: "run-x", taskId: "task-x", title: "旅行清单", link: "", retryCount: 1, detail: "已完成待你查看" }],
   });
   mount();
   const summary = await screen.findByText(new RegExp(t("wi.brief")));

@@ -34,8 +34,6 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
         if cached is not None:
             cached_text, cached_receipt = cached
             return cached_text, {**cached_receipt, "reused": True, "upper_micro_cny": 0}
-        if flash_budget.has_unsettled_request(req_digest, allocation=allocation):
-            raise ValueError("存在未结算的同请求预留，请先查账确认用量后再继续")
     gateway = model in flash_budget.USD_CAPS
     key = api_key if api_key is not None else (os.getenv("OGROUTER_API_KEY") if gateway else llm.DEEPSEEK_API_KEY)
     if not key:
@@ -104,12 +102,12 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
         result["model"] = model
     if not result.get("usage"):
         raise ValueError("Unknown usage, reservation retained")
-    cost = flash_budget.settle(ticket, result["usage"])
     receipt = local_qwen.record_response(result, stage, limit, started)
     if gateway and "X-OGRouter-Cost" in response.headers:
         receipt["cost_usd"] = response.headers["X-OGRouter-Cost"]
-    receipt.update(upper_micro_cny=cost, charge_id=ticket.ident, reserved_micro_cny=ticket.ceiling, reused=False)
+    receipt.update(charge_id=ticket.ident, reserved_micro_cny=ticket.ceiling, reused=False)
     content_text = result["choices"][0]["message"]["content"]
-    if req_digest:
-        flash_budget.record_receipt(ticket, req_digest, content_text, receipt)
+    receipt["upper_micro_cny"] = flash_budget.settle(
+        ticket, result["usage"], request_digest=req_digest, response_text=content_text, receipt=receipt,
+    )
     return content_text, receipt

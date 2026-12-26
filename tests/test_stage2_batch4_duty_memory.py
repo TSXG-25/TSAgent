@@ -23,6 +23,8 @@ from agent.service.contracts import (
 )
 from tests.test_ha_r1_harness import service_at
 
+pytestmark = pytest.mark.usefixtures("codex_quota")
+
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.check_output(

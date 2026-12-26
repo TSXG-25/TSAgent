@@ -21,6 +21,7 @@ import {
   type CreateSessionRequest,
   type DelegateRunResult,
   type HistoryEntry,
+  type MorningBrief,
   type ModelEntry,
   type PendingItem,
   type WorkItemDetail,
@@ -666,7 +667,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return { taskId: item.taskId, stopped: true, cancelledRunIds };
   }
 
-  async getMorningBrief({ sinceHours = 24 }: { sinceHours?: number; requestId?: string } = {}) {
+  async getMorningBrief({ sinceHours = 24 }: { sinceHours?: number; requestId?: string } = {}): Promise<MorningBrief> {
     const cutoff = Date.now() - Math.max(1, sinceHours) * 3600_000;
     const completed: string[] = [];
     const waiting: string[] = [];

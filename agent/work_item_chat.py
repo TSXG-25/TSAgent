@@ -24,6 +24,7 @@ class WorkItemChat:
     dispatch: Callable[[Any], Awaitable[Any]] | None = None
     stop: Callable[[Any], Awaitable[Any]] | None = None
     search: Callable[[Any], Awaitable[Any]] | None = None
+    merged: set[str] | None = None
 
     async def research(
         self,
@@ -57,6 +58,8 @@ class WorkItemChat:
             / f"{item.task_id}-{topic_hash}.json"
         )
         if collaborative or allow_flash or goal_items:
+            from time import monotonic
+            started = monotonic()
             draft = await await_interruptibly(
                 collaborative_research(
                     public_topic,
@@ -74,17 +77,15 @@ class WorkItemChat:
                 / f"{item.task_id}.json"
             )
             save_research_dossier(draft, dossier_path)
-            # H5: per-work-item cost bookkeeping; each read URL represents one search/fetch credit
-            search_count = len(draft.read_urls)
-            if draft.cost_micro_cny or search_count:
-                from agent.flash_budget import allocation_for_store, record_work_item_cost
-                record_work_item_cost(
-                    item.task_id,
-                    model_micro_cny=draft.cost_micro_cny,
-                    search_credits=search_count,
-                    note=f"公开调研「{draft.topic[:40]}」{draft.rounds_completed} 轮",
-                    allocation=allocation_for_store(self.store.path),
-                )
+            from agent.flash_budget import allocation_for_store, record_work_item_cost
+            record_work_item_cost(
+                item.task_id,
+                model_micro_cny=draft.new_model_micro_cny,
+                search_credits=draft.new_search_credits,
+                elapsed_ms=int((monotonic() - started) * 1000),
+                note=f"公开调研「{draft.topic[:40]}」{draft.rounds_completed} 轮",
+                allocation=allocation_for_store(self.store.path),
+            )
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
                 event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
@@ -150,7 +151,7 @@ class WorkItemChat:
                 "goal": redact_sensitive_text(item.goal)[:120],
                 "next": redact_sensitive_text(item.next_step)[-120:],
             }
-            for item in self.store.list_work_items(self.tenant, self.user, limit=20)
+            for item in self.store.list_work_items(self.tenant, self.user, limit=20, exclude=self.merged)
         ]
 
     async def handle(self, ctx: Any, action: str, target: str, candidates: list[dict[str, str]]) -> str:

@@ -421,9 +421,9 @@ class PlannerStage:
             time.perf_counter() - intent_started,
             3,
         )
-        if item_chat is not None and planner_context.work_items is not None and intent.work_item_action:
+        if item_chat is not None and planner_context.work_items is not None and intent.action.startswith("item."):
             answer = await item_chat.handle(
-                run_context, intent.work_item_action, intent.work_item_id, planner_context.work_items,
+                run_context, intent.action.removeprefix("item."), intent.work_item_id, planner_context.work_items,
             )
             return state, "FINISH", answer
         revision_path = writing.output_path if writing is not None else ""

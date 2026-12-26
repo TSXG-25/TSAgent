@@ -9,7 +9,7 @@
 ## 一、本批完成内容
 
 1. **E2 派工前基线复现检查（`verify_baseline_check` / `BaselineCheckResult`）**：
-   - 在 [codex_work_item.py](file:///Users/tsxg/Desktop/TSAgent/agent/service/codex_work_item.py) 新增 `verify_baseline_check()`：基于 `base_commit` 拉出干净临时 worktree，用与后续验收完全一致的 `verification_command` 跑通基线检查，证明旧版复现失败（`reproduced_failure=True`）、候选提交修好后通过（`exit_code=0`）且前后使用同一命令。
+   - 在 [codex_work_item.py](../../agent/service/codex_work_item.py) 新增 `verify_baseline_check()`：基于 `base_commit` 拉出干净临时 worktree，用与后续验收完全一致的 `verification_command` 跑通基线检查，证明旧版复现失败（`reproduced_failure=True`）、候选提交修好后通过（`exit_code=0`）且前后使用同一命令。
 2. **E1 + E3 最小成品与独立副本隔离**：
    - 在真实 Git 隔离仓库中以「旅行清单（添加、勾选、重启保留）」实测：所有修改发生在独立 detached worktree，开发与验收全程原仓库文件与 `git status` 保持零改动；修好后同一条验收命令一次通过。
 3. **E4 变更清单与测试/验收文件高亮（`_change_evidence` + `_verification_file`）**：
@@ -19,11 +19,10 @@
 4. **E5 越界改动阻断与明确点名**：
    - 复验并锁定 `WORK_ITEM_SCOPE_VIOLATION`：允许范围仅为 `checklist.py` 时擅自修改 `auth.py`，运行直接失败并列出越界文件名 `auth.py`，不生成候选提交、不可采用。
 5. **H2 Codex 额度窗口快照预检门禁（`load_codex_quota_snapshot` / `check_codex_quota_gate`）**：
-   - 在 [codex_work_item.py](file:///Users/tsxg/Desktop/TSAgent/agent/service/codex_work_item.py) 新增窗口快照校验，并在 [service.py](file:///Users/tsxg/Desktop/TSAgent/agent/service/service.py) 的 `start_work_item()` 派工前接入 `TSAGENT_CODEX_QUOTA_FILE`（默认保留 50% 额度，并按在途任务数折算）。
-   - 快照不可读或折算后剩余不足阈值时直接暂停新派工（`PROVIDER_UNAVAILABLE`），并在错误信息中展示采样时间（`sampled_at`）。
+   - 2026-12-26 更新　[查询与计算](../../agent/service/codex_quota.py)由正式服务与评测共用。配置 `TSAGENT_CODEX_QUOTA_FILE` 时读取指定快照，否则通过 `codex app-server` 只读查询账户。查询失败暂停派工。按最低剩余窗口减去本库每个在途编程事项的 5 个百分点估算，默认保留 50%。详见[口径与限制](aelia-repair-2026-12-26.md)。
 6. **H8 停止真正生效且保留已有成果（`stop_work_item` + `auto_followup` 锁存）**：
-   - 在 [service.py](file:///Users/tsxg/Desktop/TSAgent/agent/service/service.py) 新增 `stop_work_item()`，取消进行中 Run、锁存事项停止状态且完整保留已有核验回执与草稿（不破坏已终态 Run 的事件不可变约束）。
-   - `_run_work_item()` 与所有 `auto_followup=True` 的迟到自动续派均检查停止锁存与取消状态，确保等待中的旧回复到达后绝不自动启动下一步。
+   - 在 [service.py](../../agent/service/service.py) 新增 `stop_work_item()`，取消进行中 Run、锁存事项停止状态且完整保留已有核验回执与草稿（不破坏已终态 Run 的事件不可变约束）。
+   - 自动续派在接纳前检查停止标记。只有手动派工新建 Run 后才清除标记。标记目前保存在服务进程内。
 
 ---
 

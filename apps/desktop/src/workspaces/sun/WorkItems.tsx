@@ -564,7 +564,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
                 <dt>{t("wi.command")}</dt><dd><code>{receipt.command}</code></dd>
                 <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
               </dl>
-              {receipt.exitCode !== 0 && !dispatch && !editing && item.verificationCommand && <button className="btn secondary" disabled={busy || managedBusy} type="button"
+              {receipt.exitCode !== 0 && progress?.canRework && !dispatch && !editing && item.verificationCommand && <button className="btn secondary" disabled={busy || managedBusy} type="button"
                 onClick={() => launch(receipt.runId)}>{t("wi.rework")}</button>}
               {receipt.exitCode === 0 && adopted?.runId !== receipt.runId && <button className="btn secondary" disabled={busy} type="button"
                 onClick={() => void perform(() => service.adoptWorkItemVersion({ taskId, verificationRunId: receipt.runId }))}>{t("wi.adopt")}</button>}

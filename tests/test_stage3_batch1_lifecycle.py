@@ -66,6 +66,12 @@ def test_a5_a6_a7_a8_next_action_search_revision_and_merge_redirect(tmp_path: Pa
             via_old_link = await service.get_work_item(WorkItemLookupRequest("t", "u", "lk-old", trip_dup.task_id))
             assert via_old_link.item.task_id == trip.task_id
             assert trip_dup.original_text in via_old_link.item.goal
+            stop = await service.stop_work_item(WorkItemLookupRequest("t", "u", "old-stop", trip_dup.task_id))
+            assert stop.task_id == trip.task_id
+            for i in range(201):
+                store.create_work_item("t", "u", f"extra-{i}", f"unrelated-{i}")
+            old = await service.search_work_items(SearchWorkItemsRequest("t", "u", "old", "出门"))
+            assert [f.task_id for f in old] == [trip.task_id]
         finally:
             await service.close()
 
@@ -121,7 +127,10 @@ def test_a8_merged_items_hidden_from_listing_but_redirect_with_primary_plan(tmp_
             from agent.service.contracts import MergeWorkItemsRequest, SearchWorkItemsRequest, WorkItemLookupRequest
             await service.merge_work_items(MergeWorkItemsRequest("t", "u", "mg-1", primary.task_id, dup.task_id))
 
-            listed = await service.list_work_items(ListWorkItemsRequest("t", "u", "li-1", 100))
+            from agent.work_item_chat import WorkItemChat
+            chat = WorkItemChat(store, "t", "u", "turn", "查看事项", merged=service._merged_redirect_sources())
+            assert [row["id"] for row in chat.candidates()] == [primary.task_id]
+            listed = await service.list_work_items(ListWorkItemsRequest("t", "u", "li-1", 1))
             assert [i.task_id for i in listed] == [primary.task_id]
 
             hits = await service.search_work_items(SearchWorkItemsRequest("t", "u", "se-1", "勾选清单"))

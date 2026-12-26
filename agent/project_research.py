@@ -646,6 +646,7 @@ async def _search_round(
 
     async def _run_tavily(q: TopicQuery) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
         tv_hits = 0
+        credits = 0
         tv_error = ""
         found_docs: list[dict[str, Any]] = []
         found_leads: list[dict[str, Any]] = []
@@ -660,11 +661,14 @@ async def _search_round(
                         "max_results": 4,
                         "auto_parameters": False,
                         "include_raw_content": "markdown",
+                        "include_usage": True,
                     },
                 ),
                 timeout=source_timeout_s,
             )
-            rows = reply.raise_for_status().json().get("results") or []
+            body = reply.raise_for_status().json()
+            credits = int((body.get("usage") or {}).get("credits", 0))
+            rows = body.get("results") or []
             tv_hits = len(rows)
             for row in rows:
                 url = str(row.get("url") or "")
@@ -692,6 +696,7 @@ async def _search_round(
         attempt = {
             "round": round_index,
             "source": "tavily",
+            "credits": credits,
             "kind": q.kind,
             "terms": q.terms,
             "strategy": q.strategy,
@@ -1303,6 +1308,8 @@ class CollaborativeResearchDraft(BaseModel):
     calls: list[dict[str, Any]] = Field(default_factory=list)
     completed_steps: list[str] = Field(default_factory=list)
     resumed_from_checkpoint: bool = False
+    new_model_micro_cny: int = 0
+    new_search_credits: int = 0
 
 
 def derive_work_status(
@@ -1645,6 +1652,7 @@ async def collaborative_research(
     if resumed_from_checkpoint:
         all_notes.append(f"已从断点恢复，跳过已完成步骤：{', '.join(completed_steps)}")
     total_cost = 0
+    new_cost = new_credits = 0
 
     accepted_facts: dict[int, EvidenceFact] = {}
     comparisons: list[ProjectComparisonRow] = []
@@ -1670,6 +1678,7 @@ async def collaborative_research(
                 focus_gaps=focus_gaps or None,
                 previous_queries=seen_queries or None,
             )
+            new_credits += sum(a.get("credits", 0) for a in packet.attempts)
             saved_steps[res_step] = packet.model_dump(mode="json")
             if res_step not in completed_steps:
                 completed_steps.append(res_step)
@@ -1749,6 +1758,7 @@ async def collaborative_research(
                 local_gaps=packet.gaps,
                 allow_flash=allow_flash,
             )
+            new_cost += int(receipt.get("upper_micro_cny") or 0)
             saved_steps[rev_step] = {
                 "review": review.model_dump(mode="json"),
                 "receipt": receipt,
@@ -1772,30 +1782,30 @@ async def collaborative_research(
             for fid in dict.fromkeys(review.accepted_ids)
             if fid in all_facts
         }
-        comparisons = _ground_comparisons(review.comparisons, accepted_facts)
-        recommendations = _ground_recommendations(review.recommendations, accepted_facts)
-
         # D4/D6: reconcile structured claims extracted by the reviewer; only claims
         # grounded in accepted evidence participate, version/recency notes surface in the report.
+        claims = {f"C{idx}": rc for idx, rc in enumerate(review.claims, 1) if rc.evidence_ref in accepted_facts}
         evidence_claims = [
             EvidenceClaim(
-                claim_id=f"C{idx}",
+                claim_id=claim_id,
                 subject=rc.subject,
                 value=rc.value,
                 scope=rc.scope,
                 version=rc.version,
                 effective_date=rc.effective_date,
-                url=accepted_facts[rc.evidence_ref].url if rc.evidence_ref in accepted_facts else "",
+                url=accepted_facts[rc.evidence_ref].url,
             )
-            for idx, rc in enumerate(review.claims, 1)
-            if rc.evidence_ref in accepted_facts
+            for claim_id, rc in claims.items()
         ]
         if len(evidence_claims) >= 2:
             _, resolutions = reconcile_evidence_conflicts(evidence_claims)
             for resolution in resolutions:
-                note = f"冲突消解[{resolution.status}] {resolution.subject}：{resolution.reason}"
-                if note not in all_notes:
-                    all_notes.append(note)
+                all_notes.append(f"冲突消解[{resolution.status}] {resolution.subject}：{resolution.reason}")
+                for claim_id in resolution.superseded_ids:
+                    accepted_facts.pop(claims[claim_id].evidence_ref, None)
+
+        comparisons = _ground_comparisons(review.comparisons, accepted_facts)
+        recommendations = _ground_recommendations(review.recommendations, accepted_facts)
 
         final_defer = list(review.defer)
         question_for_user = review.question_for_user.strip()
@@ -1877,6 +1887,8 @@ async def collaborative_research(
         calls=all_calls,
         completed_steps=completed_steps,
         resumed_from_checkpoint=resumed_from_checkpoint,
+        new_model_micro_cny=new_cost,
+        new_search_credits=new_credits,
     )
 
 

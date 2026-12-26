@@ -231,6 +231,12 @@ def test_research_card_has_only_public_scope_and_flexible_queries(monkeypatch):
     assert [t.query for t in brief.tasks] == ["家庭相册 排版"]
 
 
+def test_query_plan_schema_excludes_replayed_search_history():
+    schema = research.QueryPlan.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["TopicQuery"]["additionalProperties"] is False
+
+
 def test_c1_c2_c3_c4_autonomous_research_pipeline(monkeypatch, tmp_path):
     """Verify Batch 3 (C1–C4):
     - C1: decomposes topic into mechanism/project/skill queries

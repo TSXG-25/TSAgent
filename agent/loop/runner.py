@@ -188,7 +188,7 @@ def _task_for_call(
         for item in (args.get("output_paths") or ())
         if str(item or "").strip()
     ]
-    task = {
+    task: dict[str, Any] = {
         "id": f"loop-{index}",
         "verb": tool.verb,
         "target": target,
@@ -319,6 +319,7 @@ class AgentLoop:
                 getattr(run_context, "delegation_depth", 0) or 0
             ),
             writing_revision=revision,
+            memory_scope=getattr(getattr(run_context, "session", None), "memory_scope", ""),
         )
         tool_specs = [tool.spec for tool in tools.values()]
 
@@ -733,14 +734,10 @@ class AgentLoop:
                 from agent.mcp.client import call_mcp_tool
 
                 spec, server_name = tool.mcp
-                run_context = getattr(self._orch, "run_context", None)
-                view = (
-                    getattr(run_context, "cancellation_view", None)
-                    if run_context is not None
-                    else None
-                )
+                view = getattr(run_context, "cancellation_view", None)
                 arguments = dict(call.arguments)
                 if spec.name == "excel":
+                    workspace = run_context.workspace
                     try:
                         path = workspace.resolve_path(arguments["filepath"])
                         workspace._guard(path, operation="write" if tool.side_effects else "read")

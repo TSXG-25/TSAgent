@@ -9,8 +9,8 @@ from scripts import real_eval_mars as harness
 
 
 async def main():
-    if os.environ["TSAGENT_LLM_PROVIDER"] != "ollama":
-        raise ValueError("Run this check with TSAGENT_LLM_PROVIDER=ollama")
+    if os.environ["TSAGENT_LLM_PROVIDER"] not in {"ollama", "llama_cpp"}:
+        raise ValueError("Run this check with a local model")
     harness.EVAL_ROOT = Path(tempfile.mkdtemp(prefix="aelia-omni-"))
     db = harness.EVAL_ROOT / "eval.db"
     print(db)
@@ -25,7 +25,7 @@ async def main():
         handle = await side.call("start_run", dict(scope, origin_planet="sun", user_utterance=True, request_text=text))
         run = await harness.wait_terminal(side, scope, handle["run_id"])
         answer = (run["output"] or {}).get("text", "")
-        print(key, run["status"], answer[:160])
+        print(json.dumps(dict(case=key, request=text, status=run["status"], answer=answer), ensure_ascii=False))
         return answer if run["status"] == "COMPLETED" else ""
 
     side = await harness.Sidecar.spawn(db)

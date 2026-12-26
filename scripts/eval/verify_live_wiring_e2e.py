@@ -1,4 +1,4 @@
-"""Reproducible live wiring E2E evaluation — real Ollama, real RPC, zero cloud quota.
+"""Reproducible live wiring E2E evaluation — local inference, real RPC, zero cloud quota.
 
 Cases 1, 2 and 4 exercise local inference. The suite also uses direct RPCs,
 synthetic memory, a local HTTP source and a fixture Codex executable.
@@ -20,7 +20,7 @@ os.environ["DEEPSEEK_API_KEY"] = ""
 os.environ["OPENAI_API_KEY"] = ""
 os.environ["LLM_API_KEY"] = ""
 os.environ["P2_SECONDARY_API_KEY"] = ""
-os.environ["TSAGENT_LLM_PROVIDER"] = "ollama"
+os.environ["TSAGENT_LLM_PROVIDER"] = "llama_cpp" if os.getenv("TSAGENT_QWEN_PORT") else "ollama"
 os.environ.setdefault("OLLAMA_MODEL", "qwen3:8b")
 
 import asyncio
@@ -47,11 +47,14 @@ from agent.service.runtime_launcher import RuntimeExecutionLauncher  # noqa: E40
 from agent.service.local_sidecar.dispatcher import SidecarDispatcher  # noqa: E402
 from agent.service.local_protocol import LocalRpcRequest, encode_response  # noqa: E402
 from agent.memory import long_term  # noqa: E402
-from agent import flash_budget  # noqa: E402
+from agent import flash_budget, local_qwen  # noqa: E402
 
 TENANT = "e2e-tenant"
 USER = "e2e-user"
-MODEL = os.environ["OLLAMA_MODEL"]
+
+MINI = bool(os.getenv("TSAGENT_QWEN_PORT"))
+MODEL = local_qwen.MODEL if MINI else os.environ["OLLAMA_MODEL"]
+ENDPOINT = local_qwen.endpoint() + "/v1" if MINI else os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
 REPORT_DIR = REPO / "realtest_reports"
 STAMP = datetime.now().strftime("%Y-%m-%d")
 
@@ -101,8 +104,14 @@ def git(root, *args):
     ).stdout.strip()
 
 
-def check_ollama() -> None:
+def check_model() -> None:
     import urllib.request
+    if MINI:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ENDPOINT + "/models", timeout=10) as r:
+            models = [m["id"] for m in json.load(r)["data"]]
+        if MODEL not in models:
+            raise SystemExit(f"Expected {MODEL}, got {models}")
+        return
     base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").removesuffix("/v1")
     try:
         with urllib.request.urlopen(f"{base}/api/tags", timeout=5) as resp:
@@ -231,7 +240,7 @@ async def case3_goal_revision_stop_lock(dispatcher, ev: Evidence):
 
 
 async def case4_research_live(dispatcher, tmp: Path, ev: Evidence):
-    """Collaborative research through RPC metadata entry: real Ollama decomposition/extraction,
+    """Collaborative research through RPC metadata entry: local inference decomposition/extraction,
     local HTTP sources, dedupe, dossier persistence, per-item cost ledger."""
     service = dispatcher._service  # noqa: SLF001
     store = service._store  # noqa: SLF001
@@ -523,14 +532,14 @@ CASES: list[tuple[str, str, Callable[..., Awaitable[None]]]] = [
     ("case1", "Omni 自然语言捕获 + RPC 搜索 + 合并 + 旧链接重定向", case1_capture_search_merge),
     ("case2", "小事当场做（不建事项）", case2_small_talk_no_capture),
     ("case3", "目标改口 + 下一步提示 + RPC 续做记录与未确认范围拒绝 + 停止锁", case3_goal_revision_stop_lock),
-    ("case4", "协作研究活路径（真实 Ollama + 本地源 + 去重 + 资料夹 + 分账）", case4_research_live),
+    ("case4", "协作研究活路径（本地模型 + 本地源 + 去重 + 资料夹 + 分账）", case4_research_live),
     ("case5", "真实 Git 与模拟 Codex 核验分流 + 返工建议 + 未修复不记经验 + 发布说明", case5_verification_triage),
     ("case6", "记忆防污染 + 彻底遗忘 + 晨报黑洞隔离", case6_memory_gates),
 ]
 
 
 async def main(report_dir: Path = REPORT_DIR) -> int:
-    check_ollama()
+    check_model()
     tmp = tempfile.mkdtemp(prefix="tsagent-wiring-e2e-")
     root = Path(tmp)
     print(f"[setup] isolated tempdir: {root}")
@@ -578,13 +587,13 @@ async def main(report_dir: Path = REPORT_DIR) -> int:
     lines = [
         f"# 接线真机 E2E 评测报告 — {STAMP}",
         "",
-        f"- 模型：`{MODEL}`（本机 Ollama，`{os.environ.get('OLLAMA_BASE_URL', 'http://127.0.0.1:11434/v1')}`）",
+        f"- 模型：`{MODEL}`（本地推理，`{ENDPOINT}`）",
         f"- 结果：**{passed}/{total} 通过（{passed / total:.0%}）**",
         "- 隔离：`tempfile.mkdtemp`（保留供事后检查），未触碰 `~/.tsagent/runtime.db`；云端 key 全部置空",
         "- 复现命令：",
         "",
         "```sh",
-        "OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_LLM_PROVIDER=ollama \\",
+        f"OPENAI_API_KEY= LLM_API_KEY= P2_SECONDARY_API_KEY= TSAGENT_QWEN_PORT={os.getenv('TSAGENT_QWEN_PORT','')} \\",
         "  .venv/bin/python scripts/eval/verify_live_wiring_e2e.py --output-dir /tmp/aelia-wiring",
         "```",
         "",

@@ -464,7 +464,10 @@ class PlannerStage:
         state["requested_outcomes"] = list(dict.fromkeys(
             outcome.value for outcome in intent.requested_outcomes
         ))
-        user_input = state["resolved_request"]
+        # A resolver paraphrase can omit the pasted source or invent details.
+        # Standalone answers need the actual user turn, not the execution brief.
+        if intent.requires_execution or intent.conversation_relation != "new_request":
+            user_input = state["resolved_request"]
         planner_context.query = user_input
 
         needs = getattr(intent, "context_needs", None) or {}
@@ -755,10 +758,16 @@ class PlannerStage:
                 )
             answer_started = time.perf_counter()
             try:
+                references = dict(untrusted_context)
+                if not needs.get("memory"):
+                    for key in ("long_term_memory", "user_facts", "session_handoff"):
+                        references.pop(key, None)
+                if not needs.get("repository"):
+                    references.pop("repository_excerpt", None)
                 response = await llm.ainvoke(
                     prompt_messages(
                         writing_request(user_input, writing),
-                        untrusted_context,
+                        references,
                         planner_context.conversation,
                     )
                 )

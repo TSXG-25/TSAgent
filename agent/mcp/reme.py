@@ -1,7 +1,7 @@
 """ReMe memory service client — streamable-HTTP MCP.
 
-TSAgent treats ReMe as an optional local sidecar (the same posture as the
-DuckDuckGo MCP server): ``TSAGENT_REME_URL`` points at the service's MCP
+Set ``TSAGENT_ENABLE_REME=1`` or a nonempty endpoint to opt in.
+``TSAGENT_REME_URL`` points at the service's MCP
 endpoint (default ``http://127.0.0.1:2333/mcp``) and every call opens one
 short-lived session.  The service is the memory owner: it is started
 lazily on first use (detached, so it keeps running between runs) and
@@ -13,12 +13,24 @@ server row is ``agent.mcp.servers.REME``.
 """
 from __future__ import annotations
 
+import os
+
 from .client import call_mcp_tool
 from .servers import REME
 
 REME_MCP_URL = REME.url
 _SEARCH_TIMEOUT = 30
 _AUTO_MEMORY_TIMEOUT = 180
+
+
+def reme_enabled(memory_scope: str = "") -> bool:
+    """Explicit opt-in only. Private sessions never talk to the external sidecar."""
+    if os.getenv("TSAGENT_ENABLE_REME") != "1" and not os.getenv("TSAGENT_REME_URL", "").strip():
+        return False
+
+    from agent.memory.long_term import BLACKHOLE_SCOPE
+
+    return memory_scope != BLACKHOLE_SCOPE
 
 
 async def call_reme_tool(

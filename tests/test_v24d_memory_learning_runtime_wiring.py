@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from agent.memory.learning import (
     MemoryLearningDecision,
     decide_memory_learning,
@@ -34,12 +36,29 @@ def _selection(decision: MemoryLearningDecision) -> MemoryLearningSelection:
     )
 
 
+@pytest.mark.parametrize("enable,url,scope,expected", [
+    ("", "", "user", False),
+    ("1", "", "blackhole", False),
+    ("1", "", "user", True),
+    ("", "http://localhost:2333/mcp", "user", True),
+])
 def test_runtime_turn_uses_provider_policy_and_commit_once(
-    monkeypatch,
+    monkeypatch, caplog, enable, url, scope, expected,
     tmp_path: Path,
 ) -> None:
     from agent.memory import long_term
     from agent.runtime import UniversalAgent
+    from agent.mcp import reme
+    from agent.loop.toolset import build_toolset
+    from agent.cognition.effect_authorization import EffectAuthorization
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("TSAGENT_ENABLE_REME", enable)
+    monkeypatch.setenv("TSAGENT_REME_URL", url)
+    submit = AsyncMock(return_value="ok")
+    monkeypatch.setattr(reme, "reme_auto_memory", submit)
+    tools = build_toolset(EffectAuthorization.from_state({}, "我叫 TS"), memory_scope=scope)
+    assert ("reme_search" in tools) is expected
     from agent.services.memory_service import ScopedMemoryView
 
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
@@ -98,7 +117,7 @@ def test_runtime_turn_uses_provider_policy_and_commit_once(
     agent._session_context = SimpleNamespace(
         session_id="test-session",
         conversation_tracker=SimpleNamespace(update=lambda **_kwargs: None),
-        memory_scope="user",
+        memory_scope=scope,
     )
     agent.orchestrator = Orchestrator()
     monkeypatch.setattr(agent, "_print_timing_summary", lambda: {})
@@ -106,6 +125,11 @@ def test_runtime_turn_uses_provider_policy_and_commit_once(
     answer = asyncio.run(agent._run_in_context("我叫 TS"))
 
     assert answer == "好的。\n已记住。"
+    assert submit.await_count == int(expected)
+    if expected:
+        assert submit.await_args.kwargs["session_id"] == "test-session"
+        assert submit.await_args.args[0][0]["content"] == "我叫 TS"
+    assert "REME_UNAVAILABLE" not in caplog.text
     assert provider_calls == ["personal.name"]
     assert long_term.get_fact(
         user_id,

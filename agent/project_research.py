@@ -17,7 +17,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agent import local_qwen
 from agent.desktop import local_vision
@@ -352,12 +352,16 @@ async def research(topic: str, *, public_skill: str = "", brief: ResearchBrief |
 
 
 class TopicQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     kind: Literal["mechanism", "project", "skill"]
     terms: str = Field(min_length=2, max_length=120, pattern=r"^[^\r\n]+$")
     strategy: str = Field(default="", max_length=120)
 
 
 class QueryPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     queries: list[TopicQuery] = Field(min_length=1, max_length=4)
 
     @field_validator("queries")
@@ -913,7 +917,7 @@ async def collect_topic_evidence(
     ) as client:
         for round_index in range(1, max(1, max_retry_rounds) + 1):
             plan_instruction = (
-                "你是霄的公开课题研究员。只依据公开课题拆解检索查询，不要臆造结果。"
+                "你是霄的公开课题研究员。只依据公开课题拆解检索查询，不要臆造结果。只返回含 queries 的一个对象，不复述输入或历史尝试。"
                 "首轮尽量分别覆盖 mechanism（机制/架构）、project（开源项目实现）、skill（已有 SKILL.md 技能）三类查询，共 1 到 4 条。"
                 "GitHub 仓库检索会对全部词取逻辑与，每条 terms 必须精炼控制在 2 到 4 个核心关键词，切忌堆砌长词串。"
                 "若 previous_attempts 中出现 hits=0 的空结果，必须调整策略：大幅缩短关键词至 2 到 3 个核心词、切换中英文或换检索角度，并在 strategy 字段写明调整原因。"

@@ -48,8 +48,7 @@ Agent Loop（执行架构）
 
 Memory（两层）
   Durable Facts              ✅（SQLite + 证据门禁：sensitive/secret/forget 策略层）
-  Long-term Knowledge        ✅（ReMe sidecar：reme_search 工具 + 每轮 auto_memory
-                                后台蒸馏，服务懒启动自动拉起）
+  Long-term Knowledge        ✅（可选 ReMe 侧车，默认关闭，黑洞会话禁用）
 ```
 
 能力合同和回归门禁已建立；真实 Provider 的能力结果始终单独记录，
@@ -88,9 +87,9 @@ Executor/Verifier/Effect-Truth 路径；同一轮里连续的只读/检索类调
 - **Durable Facts**（`agent/memory/`）：SQLite 持久事实，写入走
   `InteractionEvidence → MemoryLearningProvider → policy → commit evidence`
   管线，`scope="user"` 落到 `{tenant}:{user}` 命名空间跨会话共享；
-- **Long-term Knowledge**（ReMe sidecar）：Markdown workspace +
-  BM25/wikilink 检索，`reme_search` 为 loop 只读工具，每个完成轮次
-  fire-and-forget 交给 `auto_memory` 蒸馏；服务懒启动，不可用时优雅降级。
+- 默认使用内置 SQLite 记忆。设置 `TSAGENT_ENABLE_REME=1` 或非空 `TSAGENT_REME_URL`
+  后，普通会话可用 `reme_search`，并在回答后将本轮问答交给 ReMe 的 `auto_memory`。
+  黑洞会话不使用这两个外部记忆入口。
 
 完整当前架构见 [docs/architecture.md](docs/architecture.md)，历史决策见
 [docs/adr/](docs/adr/)。

@@ -1123,24 +1123,25 @@ class UniversalAgent:
                         "交接记忆写入失败，不影响当前回答: %s",
                         stable_error_message(exc, fallback="handoff learn failed")[:200],
                     )
-            from agent.mcp.reme import reme_auto_memory
+            from agent.mcp.reme import reme_auto_memory, reme_enabled
 
-            reme_task = asyncio.create_task(
-                reme_auto_memory(
-                    [
-                        {"role": "user", "content": user_input},
-                        {"role": "assistant", "content": final_answer},
-                    ],
-                    session_id=self._session_context.session_id,
-                    request_id=(
-                        f"run:{self._run_context.run_id}"
-                        if self._run_context is not None
-                        else ""
-                    ),
-                    memory_hint=_REME_MEMORY_HINT,
+            if reme_enabled(self._session_context.memory_scope):
+                reme_task = asyncio.create_task(
+                    reme_auto_memory(
+                        [
+                            {"role": "user", "content": user_input},
+                            {"role": "assistant", "content": final_answer},
+                        ],
+                        session_id=self._session_context.session_id,
+                        request_id=(
+                            f"run:{self._run_context.run_id}"
+                            if self._run_context is not None
+                            else ""
+                        ),
+                        memory_hint=_REME_MEMORY_HINT,
+                    )
                 )
-            )
-            reme_task.add_done_callback(_log_reme_task_result)
+                reme_task.add_done_callback(_log_reme_task_result)
         # ── v2.1B-1：会话状态更新（ADR-0013；每轮 answer 后）──
         conversation_diagnostic = None
         try:

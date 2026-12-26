@@ -402,6 +402,7 @@ def test_verifier_gap_feeds_back_twice_then_finalizes(monkeypatch, tmp_path):
 def test_reme_search_tool_reports_results_and_unavailability(
     monkeypatch, tmp_path,
 ):
+    monkeypatch.setenv("TSAGENT_ENABLE_REME", "1")
     orch = _orchestrator(tmp_path)
     state = _mutation_state()
 

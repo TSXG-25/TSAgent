@@ -1,0 +1,3 @@
+{"case": "idea", "request": "以后想做个旅行相册", "status": "COMPLETED", "answer": "已记入收集箱，尚未开工。[打开事项](#/w/sun?item=task-754c73efb94543ffa2dcbb20c797553e)"}
+{"case": "summary", "request": "用一句话概括通知：点击按钮即可查看松鼠会议安排。会议从周二改到周四，地点改在西楼609室。", "status": "COMPLETED", "answer": "松鼠会议改至周四在西楼609室举行，点击按钮即可查看安排。"}
+{"A1": true, "A2": true, "A4": true} 3 / 3

@@ -168,28 +168,33 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
               <div className="field">
                 <label>{t("settings.provider")}</label>
                 <select value={form.providerId} onChange={(e) => { form.selectProvider(e.target.value); bump(); }}>
+                  {settings.providerMode === "llama_cpp" && <option value="llama_cpp">llama_cpp</option>}
                   {PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                 </select>
               </div>
-              <div className="field">
-                <label>{t("settings.model")}</label>
-                <select value={form.modelSel} onChange={(e) => { form.selectModel(e.target.value); bump(); }}>
-                  {(PROVIDERS.find((p) => p.id === form.providerId)?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
-                  <option value="__custom__">custom…</option>
-                </select>
-                {form.modelSel === "__custom__" && (
-                  <input value={form.mode === "deepseek" ? form.deepseek : form.ollama} onChange={(e) => { form.editCustomModel(e.target.value); bump(); }} placeholder="model name…" />
-                )}
-              </div>
-              <div className="field">
-                <label>API Base</label>
-                <span className="omni-meta"><code>{form.apiBase}</code> — {t("settings.apibase-note")}</span>
-              </div>
+              {form.mode !== "llama_cpp" && (
+                <>
+                  <div className="field">
+                    <label>{t("settings.model")}</label>
+                    <select value={form.modelSel} onChange={(e) => { form.selectModel(e.target.value); bump(); }}>
+                      {(PROVIDERS.find((p) => p.id === form.providerId)?.models ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
+                      <option value="__custom__">custom…</option>
+                    </select>
+                    {form.modelSel === "__custom__" && (
+                      <input value={form.mode === "deepseek" ? form.deepseek : form.ollama} onChange={(e) => { form.editCustomModel(e.target.value); bump(); }} placeholder="model name…" />
+                    )}
+                  </div>
+                  <div className="field">
+                    <label>API Base</label>
+                    <span className="omni-meta"><code>{form.apiBase}</code> — {t("settings.apibase-note")}</span>
+                  </div>
+                </>
+              )}
             </>
           )}
           {error && <p className="omni-empty" style={{ color: "var(--st-danger,#ff5a4f)" }}>{error}</p>}
           {saved && <p className="omni-empty" style={{ color: "var(--st-ok,#4cc38a)" }}>{t("settings.saved")}</p>}
-          <button className="btn primary" disabled={saving || !settings} onClick={() => void save()} type="button">
+          <button className="btn primary" disabled={saving || !settings || form.mode === "llama_cpp"} onClick={() => void save()} type="button">
             {saving ? t("settings.saving") : t("settings.save")}
           </button>
           <p className="demo-note">{t("settings.reg-fallback")}</p>

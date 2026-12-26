@@ -2371,6 +2371,7 @@ class AgentService:
 
     async def get_settings(self, request: Any) -> Any:
         self._ensure_open()
+        from agent import local_qwen
         from agent.llm import application_llm, llm_configuration_scope
         from .contracts import SettingsSummary
 
@@ -2386,7 +2387,8 @@ class AgentService:
             active_provider=name,
             active_model=(
                 configuration.deepseek_model if name == "deepseek"
-                else configuration.ollama_model if name == "ollama" else ""
+                else configuration.ollama_model if name == "ollama"
+                else local_qwen.MODEL if name == "llama_cpp" else ""
             ),
             deepseek_model=baseline.deepseek_model,
             ollama_model=baseline.ollama_model,

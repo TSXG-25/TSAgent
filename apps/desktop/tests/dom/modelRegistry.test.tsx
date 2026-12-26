@@ -8,8 +8,7 @@ import { t } from "../../src/app/i18n";
 
 afterEach(cleanup);
 
-function renderSettings() {
-  const service = new MockAgentServiceClient();
+function renderSettings(service = new MockAgentServiceClient()) {
   render(
     <MemoryRouter>
       <GlobalSettings service={service} sessionId="sess-1" onClose={() => {}} />
@@ -19,6 +18,23 @@ function renderSettings() {
 }
 
 describe("model registry in GlobalSettings", () => {
+  test("Mini shows its active model without preselecting a cloud provider", async () => {
+    const service = new MockAgentServiceClient();
+    const baseline = await service.getSettings();
+    service.getSettings = async () => ({
+      ...baseline, providerMode: "llama_cpp", activeProvider: "llama_cpp", activeModel: "sc117-qwen4-35b",
+    });
+    renderSettings(service);
+    await screen.findByText("llama_cpp · sc117-qwen4-35b");
+    const provider = screen.getByDisplayValue("llama_cpp");
+    const save = screen.getByRole("button", { name: t("settings.save") }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(provider, { target: { value: "ollama" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.change(provider, { target: { value: "llama_cpp" } });
+    expect(save.disabled).toBe(true);
+  });
+
   test("setting a default updates the marked row and the active model", async () => {
     const service = renderSettings();
     const current = await screen.findByRole("row", { name: /本地 Qwen/ });

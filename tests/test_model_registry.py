@@ -201,6 +201,24 @@ def test_default_switch_changes_the_next_run_and_survives_restart(tmp_path, monk
     asyncio.run(scenario())
 
 
+def test_llama_cpp_settings_report_the_configured_local_model(tmp_path, monkeypatch):
+    from agent import local_qwen
+
+    monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    monkeypatch.setattr(llm_module.application_llm, "_provider_mode", "llama_cpp")
+
+    async def scenario():
+        service, _ = harness.service_at(tmp_path)
+        try:
+            settings = await service.get_settings(_request(GetSettingsRequest))
+            assert settings.active_provider == "llama_cpp"
+            assert settings.active_model == local_qwen.MODEL
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_deleted_default_stops_driving_new_runs_and_trial_chat(tmp_path, monkeypatch):
     _stub_ollama(monkeypatch)
 

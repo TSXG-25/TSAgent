@@ -19,21 +19,19 @@ case "${1:-}" in
 esac
 command -v node >/dev/null || { echo '需要 Node.js 22.12+' >&2; exit 1; }
 
-target=tsxg@100.93.111.60
+target="${TSAGENT_MINI_SSH_HOST:-aelia-mini}"
 tmp=$(mktemp -d /tmp/tsmini.XXXXXXXX)
 cleanup() {
-  ssh -F /dev/null -S "$tmp/control" -O exit "$target" 2>/dev/null || true
+  ssh -S "$tmp/control" -O exit "$target" 2>/dev/null || true
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
 export TSAGENT_MINI_SOCKET="$tmp/rpc"
-echo '100.93.111.60 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQqd2hLvq9QDSAGo3p543KlRdIxj7H2P3nLBzm2tWEb' > "$tmp/known_hosts"
-echo '正在通过 Tailscale 连接 Mac mini。如有提示，请输入 Mini 的本机登录密码。'
-ssh -F /dev/null -M -S "$tmp/control" -fNT \
+echo "正在连接 Mac mini（${target}）…"
+ssh -M -S "$tmp/control" -fNT \
   -o ConnectTimeout=12 -o ExitOnForwardFailure=yes \
   -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-  -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
-  -o UserKnownHostsFile="$tmp/known_hosts" \
+  -o StrictHostKeyChecking=yes \
   -L "$TSAGENT_MINI_SOCKET:127.0.0.1:8765" "$target"
 
 export VITE_TSAGENT_TENANT_ID=tenant-local VITE_TSAGENT_USER_ID=user-local

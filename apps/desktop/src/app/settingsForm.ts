@@ -19,18 +19,27 @@ export class SettingsForm {
 
   /** Reopen mapping — restores the saved provider + model. */
   load(s: SettingsSummary): void {
+    this.deepseek = s.deepseekModel;
+    this.ollama = s.ollamaModel;
+    // The Mini endpoint is configured by the host, not update_settings.
+    if (s.providerMode === "llama_cpp") {
+      this.selectProvider(s.providerMode);
+      return;
+    }
     const savedModel = s.providerMode === "deepseek" ? s.deepseekModel : s.ollamaModel;
     const p = PROVIDERS.find((x) => x.mode === s.providerMode) ?? PROVIDERS[0];
     this.providerId = p.id;
     this.mode = p.mode;
     this.apiBase = p.base;
-    this.deepseek = s.deepseekModel;
-    this.ollama = s.ollamaModel;
     this.modelSel = p.models.includes(savedModel) ? savedModel : "__custom__";
   }
 
   selectProvider(id: string): void {
     const p = PROVIDERS.find((x) => x.id === id);
+    if (id === "llama_cpp") {
+      this.providerId = this.mode = id;
+      return;
+    }
     if (!p) return;
     this.providerId = p.id;
     this.mode = p.mode;

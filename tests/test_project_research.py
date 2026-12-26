@@ -856,6 +856,69 @@ def test_h1_monthly_budget_blocks_when_spent_plus_reserved_exceeds_100(tmp_path)
         flash_budget._hold("need-4", "deepseek-flash", 4_000_000, alloc)
 
 
+def test_review_schema_and_output_limits(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    flash = AsyncMock(return_value=("{}", {}))
+    local = AsyncMock(return_value=(research.ReviewOutput(), {}))
+    monkeypatch.setattr("agent.project_cloud.ask", flash)
+    monkeypatch.setattr(research, "_ask_local_research", local)
+    for allow_flash in (True, False):
+        asyncio.run(research._review_research_round(
+            "检索架构", round_index=3, is_final_round=True, facts={}, skills=[],
+            goal_items=["比较方案"], local_gaps=[], allow_flash=allow_flash,
+        ))
+    assert flash.await_args.kwargs["limit"] == 6144
+    assert local.await_args.kwargs["max_tokens"] == 4096
+    schema = flash.await_args.kwargs["schema"]
+    assert schema["additionalProperties"] is False
+    for name in ("RawComparisonCell", "RawComparisonRow", "RawRecommendation", "RawClaim"):
+        assert schema["$defs"][name]["additionalProperties"] is False
+
+
+def test_truncated_review_settles_usage_without_caching_and_can_retry(monkeypatch, tmp_path):
+    import sqlite3
+    from agent import flash_budget, project_cloud
+
+    ledger = tmp_path / "truncated.sqlite"
+    allocation = flash_budget.Allocation(flash_budget.month_now(), 100_000_000, ledger)
+    calls = []
+
+    async def fake_post(self, url, *, headers, json):
+        calls.append(json["max_tokens"])
+        truncated = len(calls) == 1
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "model": "deepseek-flash",
+            "usage": {"prompt_tokens": 500, "completion_tokens": 3072 if truncated else 200},
+            "choices": [{"finish_reason": "length" if truncated else "stop",
+                         "message": {"content": '{"accepted_ids":[' if truncated else '{"accepted_ids":[1]}'}}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    def ask(limit):
+        return asyncio.run(project_cloud.ask(
+            "review", {}, stage="research_review_r3", model="deepseek-flash",
+            schema={}, limit=limit, api_key="fake", allocation=allocation, idempotency_key="same-r3",
+        ))
+
+    with pytest.raises(ValueError, match="research_review_r3 response incomplete: length"):
+        ask(3072)
+    with sqlite3.connect(ledger) as db:
+        assert db.execute("SELECT settled, amount FROM charges").fetchall() == [
+            (1, flash_budget.amount("deepseek-flash", 500, 3072))
+        ]
+        assert db.execute("SELECT count(*) FROM receipts").fetchone() == (0,)
+
+    text, receipt = ask(6144)
+    assert text == '{"accepted_ids":[1]}' and not receipt["reused"]
+    assert ask(6144)[1]["reused"]
+    assert calls == [3072, 6144]
+    with sqlite3.connect(ledger) as db:
+        assert db.execute("SELECT count(*), count(DISTINCT request_digest) FROM charges WHERE settled=1").fetchone() == (2, 1)
+        assert db.execute("SELECT charge_id, response_text FROM receipts").fetchall() == [(receipt["charge_id"], text)]
+
+
 def test_h4_duplicate_review_reuses_paid_receipt_and_blocks_unsettled(monkeypatch, tmp_path):
     """H4: identical review packet pays once; unsettled reservation blocks double-billing."""
     from agent import flash_budget, project_cloud

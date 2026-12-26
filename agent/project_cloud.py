@@ -102,7 +102,12 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
         result["model"] = model
     if not result.get("usage"):
         raise ValueError("Unknown usage, reservation retained")
-    receipt = local_qwen.record_response(result, stage, limit, started)
+    try:
+        receipt = local_qwen.record_response(result, stage, limit, started)
+    except ValueError:
+        # Incomplete responses still consume tokens, but cannot be replayed.
+        flash_budget.settle(ticket, result["usage"])
+        raise
     if gateway and "X-OGRouter-Cost" in response.headers:
         receipt["cost_usd"] = response.headers["X-OGRouter-Cost"]
     receipt.update(charge_id=ticket.ident, reserved_micro_cny=ticket.ceiling, reused=False)

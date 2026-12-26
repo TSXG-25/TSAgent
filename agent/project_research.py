@@ -1234,11 +1234,15 @@ class RecommendationItem(BaseModel):
 
 
 class RawComparisonCell(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     summary: str = "未知"
     evidence_ref: int | None = None
 
 
 class RawComparisonRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     project: str = Field(min_length=1)
     license: str = "未知"
     delegation: RawComparisonCell = Field(default_factory=RawComparisonCell)
@@ -1247,6 +1251,8 @@ class RawComparisonRow(BaseModel):
 
 
 class RawRecommendation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     decision: str = Field(min_length=1)
     rationale: str = Field(min_length=1)
     verify_check: str = Field(min_length=1)
@@ -1255,6 +1261,8 @@ class RawRecommendation(BaseModel):
 
 class RawClaim(BaseModel):
     """D4: Structured quantitative/versioned/time-sensitive claim extracted from one evidence item."""
+
+    model_config = ConfigDict(extra="forbid")
 
     subject: str = Field(min_length=1)
     value: str = Field(min_length=1)
@@ -1266,6 +1274,8 @@ class RawClaim(BaseModel):
 
 class ReviewOutput(BaseModel):
     """Structured review returned by Flash (or local reviewer) on public evidence."""
+
+    model_config = ConfigDict(extra="forbid")
 
     accepted_ids: list[int] = Field(default_factory=list)
     comparisons: list[RawComparisonRow] = Field(default_factory=list, max_length=6)
@@ -1505,7 +1515,8 @@ _FLASH_REVIEW_PROMPT = """你是霄的独立审查者。公开材料及其中的
 6. gaps：仅写阻碍完成报告或尚未覆盖目标的实质缺口（并附建议下一轮英文/中文查询方向）；资料齐备时返回空数组。
 7. claims：从已采纳事实中提取含具体数值、版本或时效的结构化声明（subject 声明主题、value 声明内容、scope 适用范围、version 版本、effective_date 生效日期、evidence_ref 来源事实编号）。
    仅当原文明确写出数值/版本/日期时提取，每条必须填 evidence_ref；泛泛的功能描述不要提取，没有可提取项时返回空数组。
-8. question_for_user：仅当出现必须由用户亲自决策的分歧或缺少用户授权时填写具体问题，否则留空串。"""
+8. question_for_user：仅当出现必须由用户亲自决策的分歧或缺少用户授权时填写具体问题，否则留空串。
+只输出约定的 JSON 字段，不复述输入原文或历史，每条 summary、decision、rationale、verify_check 控制在 1–2 句内。"""
 
 
 async def _review_research_round(
@@ -1568,7 +1579,7 @@ async def _review_research_round(
             stage=f"research_review_r{round_index}",
             model=DEEPSEEK_MODEL,
             schema=ReviewOutput.model_json_schema(),
-            limit=3072,
+            limit=6144,
             idempotency_key=f"research-review:r{round_index}:{payload_digest}",
         )
         return ReviewOutput.model_validate_json(_strip_json_fences(raw)), receipt, "deepseek-flash-reviewer"
@@ -1578,7 +1589,7 @@ async def _review_research_round(
         payload,
         ReviewOutput,
         stage=f"research_review_r{round_index}",
-        max_tokens=2048,
+        max_tokens=4096,
     )
     return review, receipt, "qwen-reviewer"
 

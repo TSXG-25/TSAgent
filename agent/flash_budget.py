@@ -168,10 +168,11 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
         db.execute("BEGIN IMMEDIATE")
         _ensure_schema(db)
         if request_digest and db.execute(
-            "SELECT 1 FROM charges WHERE request_digest=? AND (settled=0 OR amount>0) LIMIT 1",
-            (request_digest,),
+            """SELECT 1 FROM charges WHERE request_digest=? AND settled=0
+               UNION ALL SELECT 1 FROM receipts WHERE request_digest=? LIMIT 1""",
+            (request_digest, request_digest),
         ).fetchone():
-            raise ValueError("同请求已付费或有未结算的预留，请先查账确认用量")
+            raise ValueError("同请求已有回执或有未结算的预留，请先查账确认用量")
         if model == "mini-allocation":
             existing = db.execute("SELECT id,amount FROM charges WHERE month=? AND stage=? AND model=?",
                                   (month, stage, model)).fetchone()

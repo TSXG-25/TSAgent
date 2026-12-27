@@ -1,0 +1,17 @@
+{
+  "source_mode": "live",
+  "task_id": "task-65faace5cff4483e98348d4bbd4ab754",
+  "idea": "游戏测试",
+  "topic": "开发一款带独立世界观、经济系统、NPC 行为、战斗和存档的开放式 RPG，技术栈与平台由你自主决定",
+  "goal": "开发一款带独立世界观、经济系统、NPC 行为、战斗和存档的开放式 RPG，技术栈与平台由你自主决定\n独立世界观\n经济系统\nNPC 行为\n战斗\n存档",
+  "rounds": 3,
+  "replay_topic": "开发一款带独立世界观、经济系统、NPC 行为、战斗和存档的开放式 RPG，技术栈与平台由你自主决定。",
+  "replay_calls": 0,
+  "checks": {
+    "resume": true,
+    "comparison": true,
+    "review": true,
+    "handoff": true
+  },
+  "manual_review": "另核对维度与课题的关联、文档证据措辞及实施方案覆盖度。"
+}

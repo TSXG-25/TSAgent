@@ -85,6 +85,7 @@ def test_flash_design_and_independent_review(monkeypatch, tmp_path, issues):
                 content=research_reply()
             elif len(models)==3:
                 assert "已授权目标" in text and "余额计息" in text
+                assert "公开计息资料" in text and "待检查存档" in text
                 content='{"applications":{},"steps":[{"task":"路线","check":"互斥"}],"trial":"走两次"}'
             else:
                 assert "待审提案" in text and "走两次" in text
@@ -97,14 +98,32 @@ def test_flash_design_and_independent_review(monkeypatch, tmp_path, issues):
     monkeypatch.setattr(project_research.DuckDuckGoSearchProvider,"search",search)
     monkeypatch.setattr(httpx.AsyncClient,"post",post)
     (tmp_path/"index.html").write_text("PRIVATE SOURCE")
-    item=SimpleNamespace(repository_root=str(tmp_path),goal="已授权目标",next_step="PRIVATE")
-    turn=make_plan(item,public_topic="卡牌",allow_flash=True)
+    item=SimpleNamespace(repository_root=str(tmp_path),goal="已授权目标",next_step="PRIVATE",original_text="PRIVATE IDEA")
+    turn=make_plan(item,public_topic="卡牌",allow_flash=True,prior_research={
+        "topic": "公开计息资料", "gaps": ["待检查存档"],
+    })
     text,calls=asyncio.run(turn)
     assert [r["stage"] for r in calls]==["skills","flash_research","flash_design","flash_review"]
     assert "未读原文" in text and "https://example.org/demo" not in text and "未安装" in text
     assert "prototype" in text and all(i in text for i in issues)
     assert queries==["卡牌 案例","卡牌 site:github.com SKILL.md"]
     assert models.count("deepseek-flash")==3
+
+
+def test_plan_for_an_older_item_uses_research_topic_as_goal(monkeypatch, tmp_path):
+    item = SimpleNamespace(repository_root=str(tmp_path), goal="  ", original_text="游戏测试", next_step="")
+    prior = {"topic": "开发开放式 RPG", "gaps": ["存档机制尚缺原型"]}
+
+    async def ask(system, data, *, stage, schema):
+        assert data["目标"] == prior["topic"]
+        assert data["原始想法"] == "游戏测试" and data["已有调研"] == prior
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        return '{"applications":{},"steps":[{"task":"验证读档原型","check":"重开后背包不变"}],"trial":"读档"}', {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    result, _ = asyncio.run(make_plan(item, public_topic="", allow_flash=False, prior_research=prior))
+    assert result.startswith(prior["topic"]) and "验证读档原型" in result
 
 
 def test_no_pro_or_implicit_cloud():
@@ -143,7 +162,8 @@ def test_chat_plan_for_existing_item(monkeypatch, tmp_path):
     monkeypatch.setenv("TSAGENT_QWEN_PORT", "18088")
     instructions = []
 
-    async def local(item, *, public_topic, allow_flash, instruction, identity_context=""):
+    async def local(item, *, public_topic, allow_flash, instruction, identity_context="", prior_research=None):
+        assert not prior_research
         instructions.append(instruction)
         assert not public_topic and not allow_flash
         assert "跨模型身份约束" in identity_context

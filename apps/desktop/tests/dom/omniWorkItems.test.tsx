@@ -323,8 +323,12 @@ test("G1 delivery card renders single card face, opens key outputs with folded g
 
 test("Omni work item shows pulsing running badge while active and starts collaborative research", async () => {
   const { service, ctx, mount } = await setup();
-  const startRun = vi.fn().mockResolvedValue(undefined);
-  (ctx.controller as unknown as Record<string, unknown>).startRun = startRun;
+  const run = { runId: "research-1", sessionId: "omni", status: "active" };
+  const startRun = vi.fn().mockImplementation(async () => {
+    Object.assign(ctx, { runs: [run] });
+    return run;
+  });
+  ctx.controller.startRun = startRun;
   const created = await service.createWorkItem({ originalText: "调研个人 Agent 协调架构" });
   mount(workItemLink(created.taskId));
   fireEvent.change(await screen.findByLabelText(t("wi.researchTopic")), { target: { value: "个人 Agent 协调架构与 Skills" } });
@@ -346,7 +350,24 @@ test("Omni work item shows pulsing running badge while active and starts collabo
     },
   }));
   // Wave-gradient running indicator appears immediately when launched
-  expect(screen.getByRole("status").textContent).toContain(t("wi.running"));
+  expect((await screen.findByRole("status")).textContent).toContain(t("wi.running"));
+  expect((button(t("wi.researchStart")) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a failed research submission leaves no phantom run, and restart is explicit", async () => {
+  const { service, ctx, mount } = await setup();
+  const start = vi.fn().mockRejectedValue(new Error("Rejected research"));
+  ctx.controller.startRun = start;
+  const item = await service.createWorkItem({ originalText: "游戏测试" });
+  Object.assign(ctx, { runs: [{ runId: "unrelated", sessionId: "omni", status: "active" }] });
+  mount(workItemLink(item.taskId));
+  fireEvent.change(await screen.findByLabelText(t("wi.researchTopic")), { target: { value: "RPG" } });
+  fireEvent.click(screen.getByLabelText(t("wi.researchFresh")));
+  fireEvent.click(button(t("wi.researchStart")));
+  await screen.findByText("Rejected research");
+  expect(start.mock.calls[0]![0].metadata.project_research.fresh).toBe(true);
+  expect(screen.queryByText(t("wi.running"))).toBeNull();
+  expect((button(t("wi.researchStart")) as HTMLButtonElement).disabled).toBe(false);
 });
 
 test("morning brief collapsible bar renders summary and notifications", async () => {

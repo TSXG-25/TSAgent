@@ -1000,19 +1000,12 @@ class AgentService:
             from agent.flash_budget import allocation_for_store, work_item_cost_summary
             ledger = work_item_cost_summary(item.task_id, allocation=allocation_for_store(self._store.path))
             cost = max(cost, int(ledger.get("model_micro_cny") or 0))
-            # C7: cross-check evidence count against the persisted review dossier
-            dossier_path = Path(self._store.path).resolve().parent / "research-dossiers" / f"{item.task_id}.json"
-            if dossier_path.is_file():
-                from agent.project_research import load_research_dossier
-                try:
-                    dossier = load_research_dossier(dossier_path)
-                except (OSError, ValueError):
-                    dossier = {}
-                facts_count = max(facts_count, len(dossier.get("sources") or {}))
             records = payload.get("work_records") or ()
             next_step = str(records[-1].get("next_step") or "") if records else ""
             topic = str(payload.get("topic") or item.goal or item.original_text)[:80]
-            summary = f"公开调研「{topic}」：已核验 {facts_count} 条原文事实、{skills_count} 份技能"
+            summary = f"公开调研「{topic}」已核对 {facts_count} 条事实的原文出处"
+            if skills_count:
+                summary += f"，查阅 {skills_count} 份技能"
             delivery = WorkItemDeliverySummary(
                 run_id=res_run_id,
                 session_id=res_session_id,

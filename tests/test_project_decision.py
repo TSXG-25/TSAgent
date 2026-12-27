@@ -185,7 +185,8 @@ def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path):
                          task_id="item",original_text="shop",adopted_verification_run_id="")
     from agent.memory import long_term
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
-    store=SimpleNamespace(begin_work_item_plan=lambda *args:item,append_event=lambda *args,**kw:events.append(kw),
+    store=SimpleNamespace(path=tmp_path / "runtime.db", latest_work_item_research=lambda *args:None,
+                          begin_work_item_plan=lambda *args:item,append_event=lambda *args,**kw:events.append(kw),
                           get_current_persona=lambda *args:None,get_work_item=lambda *args:item,
                           work_item_base_commit=lambda *args:"abc")
     chat=WorkItemChat(store,"t","u","run","",dict(planner="kimi-k3",coordinator="qwen3.8-max"))

@@ -490,9 +490,9 @@ class StartRunRequest:
             topic = spec.get("public_topic", "")
             if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
                 raise ValueError("Research requires a public topic up to 200 characters")
-            allow_flash = spec.get("allow_flash", False)
-            if not isinstance(allow_flash, bool):
-                raise ValueError("allow_flash must be boolean")
+            for flag in ("allow_flash", "fresh"):
+                if not isinstance(spec.get(flag, False), bool):
+                    raise ValueError(f"{flag} must be boolean")
             goal_items = spec.get("goal_items", ())
             if not isinstance(goal_items, (list, tuple)) or any(not isinstance(g, str) for g in goal_items):
                 raise ValueError("goal_items must be a list of strings")

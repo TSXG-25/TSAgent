@@ -200,3 +200,85 @@ def test_user_omni_stays_local_with_cloud_default(monkeypatch, tmp_path):
         finally:
             await service.close()
     asyncio.run(scenario())
+
+
+def test_rpg_research_resumes_on_punctuation_and_supplies_planning_context(tmp_path, monkeypatch):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from agent import project_planning, project_research as research
+    from agent.memory import long_term
+    from agent.runtime_store import SqliteRuntimeStore
+    from agent.work_item_chat import WorkItemChat
+
+    monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
+    topic = "开发开放式 RPG，直到达到可玩标准"
+    calls = []
+    prompts = {}
+
+    async def collect(text, **kwargs):
+        calls.append("collect")
+        return research.ResearchPacket(topic=text, facts=[research.EvidenceFact(
+            fact="文档描述库存驱动价格", quote="Private quote omitted from brief",
+            url="https://github.com/org/rpg/blob/123/README.md", repo="org/rpg",
+            kind="project", version="123", accessed_at="2026-12-26",
+        )])
+
+    async def review(text, **kwargs):
+        calls.append("review")
+        return research.ReviewOutput(
+            accepted_ids=[1], covered_goals=["G1"], gaps=["存档资料不足"],
+            recommendations=[research.RawRecommendation(
+                decision="先做交易原型", rationale="库存影响价格", verify_check="运行交易测试", evidence_refs=[1],
+            )],
+        ), {}, "qwen"
+
+    async def ask(system, data, *, stage, schema):
+        prompts[stage] = data
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        assert stage == "plan" and "未验证" in system
+        return '{"applications":{},"steps":[{"task":"实现交易","check":"减少库存"}],"trial":"购买"}', {}
+
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    monkeypatch.setattr(project_planning, "_ask", ask)
+
+    async def scenario(store):
+        item = store.create_work_item("t", "u", "capture", "游戏测试")
+        store.append_work_item_note("t", "u", item.task_id, "保留备忘")
+        ctx = SimpleNamespace(session_id="chat", cancellation_view=None)
+        for run, public_topic in (("r1", topic), ("r2", topic + "。")):
+            store.initialize_run("t", "chat", run, run)
+            chat = WorkItemChat(store, "t", "u", run, "调研")
+            await chat.research(ctx, item.task_id, public_topic, goal_items=["经济系统", "存档"], max_collab_rounds=1)
+        assert calls == ["collect", "review"]
+        assert [p.name for p in (tmp_path / "research-checkpoints").iterdir()] == [f"{item.task_id}.json"]
+        assert (tmp_path / "research-dossiers" / f"{item.task_id}.json").is_file()
+        event = store.latest_work_item_research("t", item.task_id)["payload"]
+        assert event["resumed_from_checkpoint"] and event["research_version"] == 1
+        current = store.get_work_item("t", "u", item.task_id)
+        assert current.original_text == "游戏测试" and current.goal == topic + "\n经济系统\n存档"
+        assert current.next_step == "保留备忘" and not current.scope_requested
+        store.initialize_run("t", "chat", "plan", "plan")
+        plan = await WorkItemChat(store, "t", "u", "plan", "请规划").plan(ctx, item.task_id)
+        assert "实现交易" in plan
+        for stage in ("skills", "plan"):
+            brief = prompts[stage]
+            assert brief["原始想法"] == "游戏测试" and brief["目标"] == current.goal
+            prior = brief["已有调研"]
+            assert prior["accepted_facts"][0]["fact"] == "文档描述库存驱动价格"
+            assert prior["recommendations"][0]["decision"] == "先做交易原型"
+            assert "存档资料不足" in prior["gaps"] and prior["goal_slots"][1]["status"] == "missing"
+            assert "Private quote" not in str(prior)
+
+        store.update_work_item("t", "u", item.task_id, goal="用户亲自改的目标", next_step="不动")
+        store.initialize_run("t", "chat", "r3", "r3")
+        await WorkItemChat(store, "t", "u", "r3", "调研").research(ctx, item.task_id, "完全不同的课题")
+        unchanged = store.get_work_item("t", "u", item.task_id)
+        assert unchanged.goal == "用户亲自改的目标" and unchanged.next_step == "不动"
+        latest = project_planning.prior_research_for_item(store, "t", item.task_id)
+        assert latest["topic"] == "完全不同的课题" and not latest["recommendations"]
+
+    with closing(SqliteRuntimeStore.open(tmp_path / "runtime.db")) as store:
+        asyncio.run(scenario(store))

@@ -573,7 +573,10 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
             qwen_round["n"] += 1
             if not data.get("focus_gaps"):
                 return schema.model_validate({
-                    "queries": [{"kind": "project", "terms": "alpha agent orchestrator", "strategy": "首轮找项目"}]
+                    "queries": [
+                        {"kind": "project", "terms": "alpha agent orchestrator", "strategy": "首轮找项目"},
+                        {"kind": "skill", "terms": "alpha SKILL.md", "strategy": "核查项目技能"},
+                    ]
                 }), {"stage": stage, "provider": "ollama"}
             return schema.model_validate({
                 "queries": [{"kind": "project", "terms": "beta independent verification", "strategy": "按 Flash 缺口补第二项目"}]
@@ -608,12 +611,14 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
         if data["round"] == 1:
             return json.dumps({
                 "accepted_ids": [1, 2],
+                "comparison_dimensions": ["派工", "失败处理"],
                 "comparisons": [{
                     "project": "org/repo-alpha",
                     "license": "MIT",
-                    "delegation": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
-                    "verification": {"summary": "未知", "evidence_ref": None},
-                    "failure_handling": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                    "dimensions": {
+                        "派工": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
+                        "失败处理": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                    },
                 }],
                 "recommendations": [{
                     "decision": "保持只读失败可重试、写失败停止",
@@ -630,20 +635,24 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
         # Round 2: fact #3 from repo-beta is now present
         return json.dumps({
             "accepted_ids": [1, 2, 3],
+            "comparison_dimensions": ["派工", "验收", "失败处理"],
             "comparisons": [
                 {
                     "project": "org/repo-alpha",
                     "license": "MIT",
-                    "delegation": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
-                    "verification": {"summary": "猜测有测试", "evidence_ref": 999},  # invalid ref -> forced to 未知!
-                    "failure_handling": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                    "dimensions": {
+                        "派工": {"summary": "协调器分派给专职执行者", "evidence_ref": 1},
+                        "验收": {"summary": "猜测有测试", "evidence_ref": 999},
+                        "失败处理": {"summary": "只读重试 2 次", "evidence_ref": 2},
+                    },
                 },
                 {
                     "project": "org/repo-beta",
                     "license": "Apache-2.0",
-                    "delegation": {"summary": "未知", "evidence_ref": None},
-                    "verification": {"summary": "独立容器验证候选提交", "evidence_ref": 3},
-                    "failure_handling": {"summary": "未知", "evidence_ref": None},
+                    "dimensions": {
+                        "派工": {"summary": "未知", "evidence_ref": None},
+                        "验收": {"summary": "独立容器验证候选提交", "evidence_ref": 3},
+                    },
                 },
             ],
             "recommendations": [
@@ -689,10 +698,11 @@ def test_batch4_collaborative_qwen_flash_gap_loop(monkeypatch):
     # C6: Side-by-side comparison grounded; invalid ref 999 forced to 未知
     assert len(draft.comparisons) == 2
     alpha_row, beta_row = draft.comparisons
-    assert alpha_row.delegation.url.endswith("repo-alpha/blob/aaaa111122223333/README.md")
-    assert alpha_row.verification.summary == "未知" and alpha_row.verification.url == ""
-    assert beta_row.verification.url.endswith("repo-beta/blob/bbbb444455556666/README.md")
-    assert beta_row.failure_handling.summary == "未知"
+    assert draft.comparison_dimensions == ["派工", "验收", "失败处理"]
+    assert alpha_row.dimensions["派工"].url.endswith("repo-alpha/blob/aaaa111122223333/README.md")
+    assert alpha_row.dimensions["验收"] == research.ComparisonCell()
+    assert beta_row.dimensions["验收"].url.endswith("repo-beta/blob/bbbb444455556666/README.md")
+    assert beta_row.dimensions["失败处理"] == research.ComparisonCell()
 
     # D3: Facts vs recommendations separated; ungrounded recommendation dropped
     assert all(f.source_type == "documented" for f in draft.accepted_facts.values())
@@ -744,11 +754,15 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
                 source_type="verified_run",
             ),
         },
+        comparison_dimensions=["存储方式", "多端同步"],
         comparisons=[
             research.ProjectComparisonRow(
                 project="acme/kb",
                 license="MIT",
-                delegation=research.ComparisonCell(summary="单进程本地索引", evidence_ref=1, url="https://github.com/acme/kb/blob/1234567890ab/README.md"),
+                dimensions={
+                    "存储方式": research.ComparisonCell(summary="Markdown 文件", evidence_ref=1, url="https://github.com/acme/kb/blob/1234567890ab/README.md"),
+                    "多端同步": research.ComparisonCell(),
+                },
             ),
         ],
         recommendations=[
@@ -775,7 +789,8 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
         cost_micro_cny=900,
     )
 
-    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None):
+    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None, fresh=False):
+        assert fresh
         assert topic == "个人知识库架构对比" and allow_flash is True and list(goal_items) == ["存储格式", "多端同步冲突"]
         return fake_draft
 
@@ -791,6 +806,7 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
                 metadata={"project_research": {
                     "task_id": item.task_id,
                     "public_topic": "个人知识库架构对比",
+                    "fresh": True,
                     "allow_flash": True,
                     "goal_items": ["存储格式", "多端同步冲突"],
                 }},
@@ -868,6 +884,7 @@ def test_review_schema_and_output_limits(monkeypatch):
             "检索架构", round_index=3, is_final_round=True, facts={}, skills=[],
             goal_items=["比较方案"], local_gaps=[], allow_flash=allow_flash,
         ))
+    assert flash.await_args.args[1]["verified_run_ids"] == []
     assert flash.await_args.kwargs["limit"] == 6144
     assert local.await_args.kwargs["max_tokens"] == 4096
     schema = flash.await_args.kwargs["schema"]
@@ -1463,3 +1480,105 @@ def test_work_item_cost_ledger_colocated_with_store_not_host(monkeypatch, tmp_pa
             store.close()
 
     asyncio.run(scenario())
+
+
+def test_research_edits_reuse_sources_and_only_explicit_restart_changes_version(monkeypatch, tmp_path):
+    checkpoint = tmp_path / "item.json"
+    collected = []
+    reviewed = []
+
+    async def collect(topic, **kwargs):
+        collected.append(topic)
+        return research.ResearchPacket(
+            topic=topic, read_urls=["https://example.org/map"],
+            facts=[research.EvidenceFact(
+                fact="支持区块加载", quote="Loads map chunks", url="https://example.org/map",
+                kind="web", version="1", accessed_at="2026-12-26",
+            )],
+        )
+
+    async def review(topic, *, goal_items, facts, **kwargs):
+        assert facts[1].quote == "Loads map chunks"
+        reviewed.append((topic, goal_items))
+        return research.ReviewOutput(accepted_ids=[1], covered_goals=["G1"]), {}, "qwen"
+
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+
+    def run(topic, goal="地图", **kwargs):
+        return asyncio.run(research.collaborative_research(
+            topic, goal_items=[goal], checkpoint_path=checkpoint, **kwargs,
+        ))
+
+    run("开放  RPG")
+    same = run(" 开放\nRPG ！", "地图。")
+    assert same.resumed_from_checkpoint and len(collected) == len(reviewed) == 1
+    assert run("开放 RPG 和地图").research_version == 1
+    changed = run("开放 RPG 和地图", "地图区块")
+    assert len(collected) == 1 and len(reviewed) == 3
+    assert changed.read_urls == ["https://example.org/map"]
+    assert reviewed[-1] == ("开放 RPG 和地图", ["地图区块"])
+    assert run("开放 RPG 和地图", "地图区块", fresh=True).research_version == 2
+    assert len(collected) == 2 and len(reviewed) == 4
+    assert run("开放 RPG 和地图", "地图区块").research_version == 2
+    assert len(reviewed) == 4
+    assert json.loads(checkpoint.read_text())["next_step"] == "done"
+
+
+def test_gaps_continue_despite_question_and_last_review_controls_rpg_table(monkeypatch):
+    calls = []
+
+    async def collect(topic, *, focus_gaps, exclude_urls, **kwargs):
+        calls.append((focus_gaps, exclude_urls))
+        repo = "game/map" if len(calls) == 1 else "game/trade"
+        return research.ResearchPacket(topic=topic, facts=[research.EvidenceFact(
+            fact=repo, quote=f"README for {repo}", repo=repo, url=f"https://github.com/{repo}",
+            kind="project", version="1", accessed_at="2026-12-26",
+        )])
+
+    async def review(topic, *, round_index, facts, **kwargs):
+        if round_index == 1:
+            return research.ReviewOutput(
+                accepted_ids=[1], gaps=["经济系统缺失"], question_for_user="选什么平台？",
+            ), {}, "qwen"
+        assert round_index == 2 and len(facts) == 2
+        return research.ReviewOutput(
+            accepted_ids=[1, 2], comparison_dimensions=["经济系统", "NPC 行为", "存档"],
+            comparisons=[research.RawComparisonRow(
+                project="game/trade",
+                dimensions={
+                    "经济系统": research.RawComparisonCell(summary="交易", evidence_ref=2),
+                    "NPC 行为": research.RawComparisonCell(summary="错引另一项目", evidence_ref=1),
+                },
+            )],
+        ), {}, "qwen"
+
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    draft = asyncio.run(research.collaborative_research("开发 RPG，自主选择平台"))
+    assert calls == [(None, set()), (["经济系统缺失"], {"https://github.com/game/map"})]
+    assert draft.status == "completed" and not draft.question_for_user
+    report = research.render_collaborative_report(draft)
+    assert "| 项目 | 许可 | 经济系统 | NPC 行为 | 存档 |" in report
+    assert "交易（[E2](https://github.com/game/trade)） | 未知 | 未知 |" in report
+    assert all(text not in report for text in ("选什么平台", "错引另一项目", "谁派工", "谁验收", "失败后怎么办"))
+
+
+def test_no_second_review_for_reposted_source(monkeypatch):
+    reviews = []
+
+    async def collect(topic, *, focus_gaps, **kwargs):
+        return research.ResearchPacket(topic=topic, facts=[research.EvidenceFact(
+            fact="存档为 JSON", quote="Saved as JSON", url="https://example.org/" + ("copy" if focus_gaps else "a"),
+            kind="web", version="1", accessed_at="2026-12-26",
+        )])
+
+    async def review(topic, *, round_index, **kwargs):
+        reviews.append(round_index)
+        return research.ReviewOutput(accepted_ids=[1], gaps=["原子保存"]), {}, "qwen"
+
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    draft = asyncio.run(research.collaborative_research("游戏存档机制"))
+    assert draft.rounds_completed == 2 and reviews == [1]
+    assert draft.status == "partial" and draft.gaps == ["原子保存"]

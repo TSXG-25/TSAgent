@@ -37,9 +37,9 @@ class WorkItemChat:
         goal_items: tuple[str, ...] | list[str] = (),
         collaborative: bool = False,
         max_collab_rounds: int = 3,
+        fresh: bool = False,
     ) -> str:
         from datetime import datetime, timezone
-        import hashlib
         from pathlib import Path
         from agent.interruption import await_interruptibly
         from agent.project_research import (
@@ -50,14 +50,16 @@ class WorkItemChat:
             save_research_dossier,
         )
 
-        item = self.store.get_work_item(self.tenant, self.user, task_id)
-        topic_hash = hashlib.sha256(public_topic.strip().encode("utf-8")).hexdigest()[:12]
+        goal = "\n".join([public_topic.strip(), *(g.strip() for g in goal_items if g.strip())])
+        item = self.store.update_work_item(
+            self.tenant, self.user, task_id, goal=goal, next_step="", draft_if_empty=True,
+        )
         checkpoint_path = (
             Path(self.store.path).resolve().parent
             / "research-checkpoints"
-            / f"{item.task_id}-{topic_hash}.json"
+            / f"{item.task_id}.json"
         )
-        if collaborative or allow_flash or goal_items:
+        if collaborative or allow_flash or goal_items or fresh:
             from time import monotonic
             started = monotonic()
             draft = await await_interruptibly(
@@ -67,6 +69,7 @@ class WorkItemChat:
                     allow_flash=allow_flash,
                     max_rounds=max_collab_rounds,
                     checkpoint_path=checkpoint_path,
+                    fresh=fresh,
                 ),
                 view=ctx.cancellation_view,
             )
@@ -76,7 +79,7 @@ class WorkItemChat:
                 / "research-dossiers"
                 / f"{item.task_id}.json"
             )
-            save_research_dossier(draft, dossier_path)
+            save_research_dossier(draft, dossier_path, run_id=self.run_id)
             from agent.flash_budget import allocation_for_store, record_work_item_cost
             record_work_item_cost(
                 item.task_id,
@@ -112,9 +115,11 @@ class WorkItemChat:
     async def plan(self, ctx: Any, task_id: str, public_topic: str = "", allow_flash: bool = False) -> str:
         from datetime import datetime, timezone
         from agent.interruption import await_interruptibly
-        from agent.project_planning import make_plan
+        from agent.project_planning import make_plan, prior_research_for_item
 
         item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
+        prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+
         def persist(kind: str, record: dict) -> None:
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"{kind}:{self.run_id}",
@@ -132,6 +137,7 @@ class WorkItemChat:
         identity_ctx = await load_cross_model_identity_context(self.store, self.tenant, self.user, task_id=task_id)
         plan, calls = await await_interruptibly(
             make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
+                      prior_research=prior_research,
                       instruction=self.text if self.plan_request is None else "",
                       identity_context=render_identity_constraint(identity_ctx), **roles),
             view=ctx.cancellation_view,
@@ -139,7 +145,7 @@ class WorkItemChat:
         self.store.append_event(
             self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
             event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
-            payload={"task_id": task_id, "calls": calls},
+            payload={"task_id": task_id, "calls": calls, "prior_research": prior_research},
         )
         return plan
 

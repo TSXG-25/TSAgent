@@ -2136,9 +2136,16 @@ class SqliteRuntimeStore:
             )
 
     def update_work_item(
-        self, tenant_id: str, user_id: str, task_id: str, *, goal: str, next_step: str
+        self, tenant_id: str, user_id: str, task_id: str, *, goal: str, next_step: str,
+        draft_if_empty: bool = False,
     ) -> WorkItemRecord:
         with self._write_transaction() as connection:
+            if draft_if_empty:
+                # Research must never replace an edit, clear a note or revoke confirmed scope.
+                item = self._read_work_item(connection, tenant_id, user_id, task_id)
+                if item.goal.strip() or item.verification_command:
+                    return item
+                next_step = item.next_step
             connection.execute(
                 """
                 UPDATE work_items SET

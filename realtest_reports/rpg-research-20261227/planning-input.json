@@ -1,0 +1,264 @@
+{
+  "在线资料": [],
+  "视觉参考板": [],
+  "本次要求": "",
+  "目标": "开发一款带独立世界观、经济系统、NPC 行为、战斗和存档的开放式 RPG，技术栈与平台由你自主决定\n独立世界观\n经济系统\nNPC 行为\n战斗\n存档",
+  "备忘": "",
+  "公开主题": "",
+  "原始想法": "游戏测试",
+  "已有调研": {
+    "topic": "开发一款带独立世界观、经济系统、NPC 行为、战斗和存档的开放式 RPG，技术栈与平台由你自主决定。",
+    "accepted_facts": [
+      {
+        "fact": "Embryo Engine 专注于为开放世界沙盒 RPG 和沉浸式模拟两种类型提供最佳游戏引擎。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 技术栈为：Phaser 3.90 (Canvas)、TypeScript（完全严格模式）、Vite 5、Vitest，无精灵素材——全部使用程序化图形。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "EcsAppleTreeSaving 是一个 Unity ECS (Entitas) 存档系统示例，能在不序列化视图引用的情况下快照整个游戏状态，并自动恢复视图引用。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 2.0 的核心为引擎无关（engine-free），行为以 JSON 文件形式存储，支持游戏时间和带种子的随机数。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 的 Blackboard 为超出 v1 的功能，每个智能体拥有命名值，供节点与游戏共享（Agent.Blackboard）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "GenericNPCAI 的 README 称 Utility AI 相比刚性行为树能产生更多涌现的非脚本化 NPC 行为。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "UtilityAITest 的概率性选择：前 3 个动作按 40%/40%/20% 加权，避免刚性行为链。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "核心函数包括 generate_market()、buy()、sell()、recalculate_prices()、calculate_buy_price_point() 等。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "经济与制作系统：4 个商店可买卖，价格受魅力和声望影响，47 种物品（武器、护甲、饰品、消耗品、材料、贸易品），8 个制作配方（铁匠台和炼金台）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Embryo Engine 自称是一个' intensely data-driven game'引擎。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 的航海系统使用真实的风帆模型——包括航向角度、动量、漂移等。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 的技能通过实际使用成长，知识可作为可交易或可偷取的战利品，声望来自实际被目击的行为。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 当前可玩垂直切片包含：数据驱动 AI（每单位配置 + FSM 大脑）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 实现了四层战斗引擎（恶魔果实 + 霸气 + 武器 + 格斗风格作为 GAS-lite 系统），Gomu 果实端到端可用。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 实现了带关系矩阵的派系系统、野生动物、小队、可步行船只及 Sailing 1.0。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 实现了对话和交互动词系统、HUD 和小地图。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 为 Unity 提供 Utility AI 与行为树：智能体通过加权评估器对考虑因素打分选择状态，最佳状态的行为树被执行。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 2.0 基于 Unity 6.7 项目，附带其论文的 LaTeX 文档（位于 Doku 目录）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Embryo Engine 当前状态为'under construction'（建设中）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer Core 为引擎无关核心，纯 C#（netstandard2.1，无 UnityEngine），可在 Unity、专用服务器或无头模拟中运行。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 的状态选择公式为 v1 的 score：Weight · (BaseScore + Σ Score · EvalWeight / TotalEvalWeights)，执行期间乘以执行因子并限制在最小最大值之间。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Utility Designer 的 Design 为版本化 JSON，每个可调数值均为 Parameter（优化器向量），支持覆盖层（override layers）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "GenericNPCAI 是一个 Unreal 项目，用于创建和实验基于 Utility AI 的系统，供游戏中 NPC 使用。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "GenericNPCAI 的第一步检查游戏世界状态，列出 NPC 能做的一切（GOALS），每个目标关联一个行为（BEHAVIOUR），即 NPC 达成目标所需的一系列动作。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "GenericNPCAI 的第二步为所有目标关联的行为计算分数，执行分数最高的行为；每个行为有前提条件（主要是关联目标可用）其分数才被考虑。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "GenericNPCAI 每隔几帧重复步骤 1 和 2，基于游戏状态生成新目标并选择新行为运行。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Embryo Engine 处于非常早期的 alpha 阶段，渲染器、游戏对象系统、事件系统等基础引擎系统仍在实现中。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "UtilityAITest 是基于 Pygame 构建的多 NPC 决策模拟系统，基于 Utility Theory。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "UtilityAITest 中每个 NPC 拥有 hunger 和 energy 属性随时间衰减，基于当前状态和概率性效用评分决定吃、睡或站立。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "SR-Economy-Simulator 是一个受 Space Rangers HD: A War Apart 启发的动态经济系统模拟器。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "该模拟器中价格由供需定律决定，取决于市场均衡量和当前供给量。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "内部供给机制：均衡量的 75% 预留给市场，以避免玩家导致的短缺。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "时间流逝机制：数量和价格随市场条件变化，并伴随渐进通胀。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "延迟自平衡市场：随时间推移，买入会产生与卖出相等的需求，反之亦然（盈余时）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "分段定价：价格在达到关键临界点后重新计算，以避免玩家因倾销市场而获得奖励。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "价格波动基于全球市场条件，每种贸易商品有不同的波动速度。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Embryo Engine 的设计目标面向沉浸式模拟游戏（如 Thief、System Shock 2、Deus Ex）和早期开放世界 RPG（如 Oblivion、Morrowind）。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "版本 0.4 实现了增长与衰退、NPC 交易功能。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "该模拟器最重要的文件是 economy_entity.py。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "Medieval Quest 是一款浏览器 RPG，设定在 Aethelgard 王国，使用纯 HTML/CSS/JavaScript 编写，无框架、无依赖。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "角色创建包含 4 种族、4 职业、4 背景（64 种组合），每种改变属性、起始装备、金币和特征，每个职业有独特战斗能力。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "游戏有 11 个任务（5 主线、6 支线），包含击杀、收集、制作、探索和对话目标，分支交付和 4 种结局，选择影响三个派系声望。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "回合制战斗系统：12 种敌人和 2 个 Boss，可攻击、使用职业技能（消耗能量）、防御、使用道具或逃跑，含流血/中毒/灼烧/眩晕效果、暴击、狂暴 Boss、浮动伤害数字和战斗日志。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "游戏有 8 个地点、世界地图、昼夜循环、34 个探索事件（部分含选择和技能检定）、伏击、觅食和露营。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 是一个免费的、粉丝制作的、受《海贼王》启发的开放世界动作 RPG。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 中每个角色都按与玩家相同的规则模拟——船员崛起、海军晋升、战争在幕后发生。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 没有传统 Boss 设计，强者只是在相同规则下成长起来的人。",
+        "source_type": "documented"
+      },
+      {
+        "fact": "OpenPiece 中控制是一个组件（control is a component），玩家可以 possession 任何角色。",
+        "source_type": "documented"
+      }
+    ],
+    "recommendations": [
+      {
+        "decision": "技术栈选择 Godot 4.x (GDScript/C#) 作为主引擎，搭配自研 ECS 架构",
+        "rationale": "证据类别：综合多项目文档。Embryo Engine 文档描述了面向开放世界RPG的设计目标但处于极早期alpha（事实3），不适合直接采用；OpenPiece 文档描述了基于 Phaser 的垂直切片但为2D浏览器方案（事实16）。Godot 4 提供开源、跨平台、内置 ECS 友好节点系统，适合独立开发完整RPG。Utility Designer 的引擎无关核心设计（事实21）可借鉴为纯逻辑层。",
+        "verify_check": "在 Godot 4.x 中创建最小 ECS 原型：实现一个带 hunger/energy 衰减的 NPC 节点，验证节点序列化与存档可行性。"
+      },
+      {
+        "decision": "经济系统采用 SR-Economy-Simulator 的供需+分段定价模型，移植为引擎内模块",
+        "rationale": "证据类别：文档描述。SR-Economy-Simulator 文档描述了完整的供需定价、内部供给预留、分段定价和延迟自平衡机制（事实34-39），且为 MIT 许可的 Python 实现，核心逻辑可移植。相比 medieval-quest-rpg 的简单魅力/声望调价（事实48），该模型更动态且防通胀。",
+        "verify_check": "阅读 economy_entity.py 源码，提取 generate_market()、recalculate_prices() 核心算法，在 Godot 中用 GDScript 重写并运行100轮模拟验证价格收敛。"
+      },
+      {
+        "decision": "NPC 行为采用 Utility AI 架构，参考 Utility Designer 的加权评估器+行为树模式",
+        "rationale": "证据类别：文档描述。Utility Designer 文档描述了引擎无关的纯C#核心（事实21）、版本化JSON设计（事实23）和 Blackboard 共享机制（事实24），GenericNPCAI 文档描述了目标-行为-评分循环（事实26-28）。Utility AI 相比刚性行为树能产生更多涌现行为（事实29），适合开放世界NPC。",
+        "verify_check": "参考 UtilityAITest 的 hunger/energy 衰减模型（事实31），在 Godot 中实现一个带3种行为（觅食/休息/巡逻）的 Utility AI NPC，验证概率性选择（事实32）是否产生自然行为切换。"
+      },
+      {
+        "decision": "战斗系统采用回合制+状态效果设计，参考 medieval-quest-rpg 的战斗结构",
+        "rationale": "证据类别：文档描述。medieval-quest-rpg 文档描述了完整的回合制战斗（事实46）：攻击/技能/防御/道具/逃跑，含流血/中毒/灼烧/眩晕状态效果、暴击和狂暴Boss。该设计对独立开发复杂度可控且可扩展。OpenPiece 的四层战斗引擎（事实13）更复杂但适合动作RPG参考。",
+        "verify_check": "在 Godot 中实现回合制战斗原型：2个角色、3种状态效果（中毒/眩晕/灼烧）、暴击计算，验证伤害公式和状态叠加逻辑。"
+      },
+      {
+        "decision": "存档方案采用 ECS 状态快照模式，参考 EcsAppleTreeSaving 的设计思路",
+        "rationale": "证据类别：文档描述。EcsAppleTreeSaving 文档描述了不序列化视图引用的全状态快照方案（事实17），适合 ECS 架构。在 Godot 中可将游戏数据（组件）与表现（节点）分离，存档时仅序列化数据组件。",
+        "verify_check": "在 Godot 中实现 Resource 序列化方案：将 NPC 属性、物品栏、任务状态导出为 JSON/二进制，重新加载后验证状态一致性。"
+      }
+    ],
+    "gaps": [
+      "G1（独立世界观）缺少系统性世界观设计文档（历史年表、地理、文化、宗教、语言等完整设定），建议检索关键词：'open world RPG worldbuilding framework'、'fantasy world design document template'、'世界观设计 系统文档'",
+      "G5（存档）仅有 EcsAppleTreeSaving 一个参考且为 Unity 专用，缺少 Godot/自研引擎的存档方案验证，建议检索：'Godot 4 save system ECS'、'game state serialization pattern'、'Godot Resource save load'",
+      "OpenPiece 的 license 字段为空，需确认其开源许可条款，建议检索该仓库 LICENSE 文件或 GitHub 页面许可标识",
+      "UtilityDesigner 和 GenericNPCAI 的 license 字段为空，需确认是否可商用，建议检索各自 LICENSE 文件",
+      "目标 G1 尚缺已核验证据：独立世界观",
+      "目标 G5 尚缺已核验证据：存档"
+    ],
+    "goal_slots": [
+      {
+        "goal": "独立世界观",
+        "status": "missing"
+      },
+      {
+        "goal": "经济系统",
+        "status": "covered"
+      },
+      {
+        "goal": "NPC 行为",
+        "status": "covered"
+      },
+      {
+        "goal": "战斗",
+        "status": "covered"
+      },
+      {
+        "goal": "存档",
+        "status": "missing"
+      }
+    ]
+  },
+  "项目节选": {}
+}

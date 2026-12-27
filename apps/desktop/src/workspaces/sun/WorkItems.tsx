@@ -173,7 +173,7 @@ function ScopeForm({ ctx, item, workspaces, busy, perform, close, planText }: {
           }}>+ {label}</button>)}
       </div>
       {planText && <button type="button" className="btn compact" disabled={goal.includes(planText)}
-        onClick={() => setGoal(goal + "\n\n" + planText)}>{t("wi.planApply")}</button>}
+        onClick={() => setGoal(planText.startsWith(goal + "\n\n") ? planText : goal + "\n\n" + planText)}>{t("wi.planApply")}</button>}
     </fieldset>
     <fieldset disabled={busy || picking} className="wi-fields"><legend>{t("wi.scope")}</legend>
       <label>{t("wi.repo")}<select required value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
@@ -337,7 +337,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const [researchTopic, setResearchTopic] = useState("");
   const [researchGoals, setResearchGoals] = useState("");
   const [researchFlash, setResearchFlash] = useState(false);
-  const [researchLaunchedRunId, setResearchLaunchedRunId] = useState<string | null>(null);
+  const [fresh, setFresh] = useState(false);
+  const [researchRunId, setResearchRunId] = useState("");
   const [planner, setPlanner] = useState("deepseek-flash");
   const [coordinator, setCoordinator] = useState("deepseek-flash");
   const [vision, setVision] = useState("");
@@ -372,20 +373,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
   const progress = attempt?.progress;
   const trial = attempt && data?.runs.find(r => r.progress?.trial === attempt.runId);
   const recovered = attempt && data?.runs.find(r => r.progress?.parent === attempt.runId);
-  const sessionActive = ctx.runs.some((r) => r.sessionId === ctx.sessionId && ["active", "pending"].includes(r.status));
-  const workItemActive = Boolean(planning) || Boolean(data?.runs.some((r) => ["active", "pending"].includes(r.status)));
-  const isRunning = sessionActive || workItemActive || (
-    researchLaunchedRunId !== null && (data?.delivery?.runId ?? "") === researchLaunchedRunId
-  );
-  const sawActiveRef = useRef(false);
-  useEffect(() => {
-    if (sessionActive) {
-      sawActiveRef.current = true;
-    } else if (researchLaunchedRunId !== null && (sawActiveRef.current || (data?.delivery?.runId ?? "") !== researchLaunchedRunId)) {
-      sawActiveRef.current = false;
-      setResearchLaunchedRunId(null);
-    }
-  }, [researchLaunchedRunId, sessionActive, data?.delivery?.runId]);
+  const researching = ctx.runs.some((r) => r.runId === researchRunId && ["active", "pending", "cancelling"].includes(r.status));
+  const isRunning = researching || planning || data?.runs.some((r) => ["active", "pending"].includes(r.status));
   const showAdvanced = Boolean(
     editing || dispatch || plan || item?.scopeRequested || item?.verificationCommand || (data?.runs.length ?? 0) > 0,
   );
@@ -422,24 +411,29 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
               onChange={(e) => setResearchFlash(e.target.checked)} />
             {t("wi.researchFlash")}
           </label>
-          <button type="button" className="btn primary" disabled={busy || editing || !researchTopic.trim()} onClick={() => {
-            setResearchLaunchedRunId(data.delivery?.runId ?? "");
-            void perform(() => ctx.controller.startRun({
-              sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.research"),
-              metadata: { project_research: {
-                task_id: taskId,
-                public_topic: researchTopic.trim(),
-                collaborative: true,
-                allow_flash: researchFlash,
-                goal_items: researchGoals.split("\n").map((s) => s.trim()).filter(Boolean),
-              } },
-            }));
-          }}>{t("wi.researchStart")}</button>
+          <button type="button" className="btn primary" disabled={busy || editing || researching || !researchTopic.trim()}
+            onClick={() => void perform(async () => {
+              const run = await ctx.controller.startRun({
+                sessionId: ctx.sessionId, originPlanet: "sun", requestText: t("wi.research"),
+                metadata: { project_research: {
+                  task_id: taskId,
+                  public_topic: researchTopic.trim(),
+                  collaborative: true,
+                  allow_flash: researchFlash,
+                  goal_items: researchGoals.split("\n").map((s) => s.trim()).filter(Boolean),
+                  ...(fresh && { fresh: true }),
+                } },
+              });
+              setResearchRunId(run.runId);
+              setFresh(false);
+            })}>{t("wi.researchStart")}</button>
         </div>
         <details className="wi-fold-inline">
           <summary>{t("wi.researchGoalsOpt")}</summary>
           <textarea aria-label={t("wi.researchGoals")} rows={2} placeholder={t("wi.researchGoals")}
             disabled={busy || editing} value={researchGoals} onChange={(e) => setResearchGoals(e.target.value)} />
+          <label><input type="checkbox" checked={fresh} disabled={busy || editing || researching}
+            onChange={(e) => setFresh(e.target.checked)} /> {t("wi.researchFresh")}</label>
         </details>
       </div>
 
@@ -457,7 +451,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
         <summary>{t("wi.moreControls")}</summary>
         <div className="wi-advanced-inner">
           <NextStep item={item} busy={busy} perform={perform} ctx={ctx} />
-          <fieldset className="wi-fields" disabled={busy || planning || editing}>
+          <fieldset className="wi-fields" disabled={busy || planning || editing || researching}>
             <legend>{t("wi.plan")}</legend>
             <small>{t("wi.planHint")} {t("wi.publicOnly")}</small>
             <label>{t("wi.planTopic")}<input maxLength={120} value={topic}

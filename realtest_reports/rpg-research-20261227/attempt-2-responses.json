@@ -1,0 +1,167 @@
+[
+  {
+    "phase": "research",
+    "stage": "research_plan_r1",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 230,
+      "prompt_tokens": 261,
+      "total_tokens": 491,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"queries\": [\n    {\n      \"kind\": \"mechanism\",\n      \"terms\": \"open world RPG ECS\",\n      \"strategy\": \"开放式 RPG 的核心架构痛点在于海量实体（NPC、物品、环境物件）的管理。ECS（Entity-Component-System）架构是目前处理高并发实体和复杂交互的最佳实践，检索此机制以评估技术选型。\"\n    },\n    {\n      \"kind\": \"mechanism\",\n      \"terms\": \"dialogue tree RPG\",\n      \"strategy\": \"为了实现具备独立世界观的 NPC 交互，需要非线性的对话系统。检索对话树或对话图机制，用于构建 NPC 的行为逻辑和剧情分支。\"\n    },\n    {\n      \"kind\": \"project\",\n      \"terms\": \"open rpg engine\",\n      \"strategy\": \"寻找现有的开源 RPG 引擎或全功能框架（如基于 Godot 或 Unity 的开源项目），参考其存档系统、经济模块和战斗循环的整体代码组织。\"\n    }\n  ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "extract_facts",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1127,
+      "prompt_tokens": 4320,
+      "total_tokens": 5447,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"facts\": [\n    {\n      \"source_id\": 1,\n      \"line\": 3,\n      \"fact\": \"Embryo Engine 自称是一个' intensely data-driven game'引擎。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 7,\n      \"fact\": \"Embryo Engine 当前状态为'under construction'（建设中）。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 8,\n      \"fact\": \"Embryo Engine 处于非常早期的 alpha 阶段，渲染器、游戏对象系统、事件系统等基础引擎系统仍在实现中。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 12,\n      \"fact\": \"Embryo Engine 的设计目标面向沉浸式模拟游戏（如 Thief、System Shock 2、Deus Ex）和早期开放世界 RPG（如 Oblivion、Morrowind）。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 19,\n      \"fact\": \"Embryo Engine 专注于为开放世界沙盒 RPG 和沉浸式模拟两种类型提供最佳游戏引擎。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 1,\n      \"fact\": \"OpenPiece 是一个免费的、粉丝制作的、受《海贼王》启发的开放世界动作 RPG。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 7,\n      \"fact\": \"OpenPiece 中每个角色都按与玩家相同的规则模拟——船员崛起、海军晋升、战争在幕后发生。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 10,\n      \"fact\": \"OpenPiece 没有传统 Boss 设计，强者只是在相同规则下成长起来的人。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 11,\n      \"fact\": \"OpenPiece 中控制是一个组件（control is a component），玩家可以 possession 任何角色。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 13,\n      \"fact\": \"OpenPiece 的航海系统使用真实的风帆模型——包括航向角度、动量、漂移等。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 15,\n      \"fact\": \"OpenPiece 的技能通过实际使用成长，知识可作为可交易或可偷取的战利品，声望来自实际被目击的行为。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 19,\n      \"fact\": \"OpenPiece 当前可玩垂直切片包含：数据驱动 AI（每单位配置 + FSM 大脑）。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 20,\n      \"fact\": \"OpenPiece 实现了四层战斗引擎（恶魔果实 + 霸气 + 武器 + 格斗风格作为 GAS-lite 系统），Gomu 果实端到端可用。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 21,\n      \"fact\": \"OpenPiece 实现了带关系矩阵的派系系统、野生动物、小队、可步行船只及 Sailing 1.0。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 22,\n      \"fact\": \"OpenPiece 实现了对话和交互动词系统、HUD 和小地图。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 29,\n      \"fact\": \"OpenPiece 技术栈为：Phaser 3.90 (Canvas)、TypeScript（完全严格模式）、Vite 5、Vitest，无精灵素材——全部使用程序化图形。\"\n    }\n  ],\n  \"gaps\": [\n    \"经济系统：所有材料中均未提及具体的经济系统实现（货币、贸易、供需等）。OpenPiece 提到知识可交易，但无完整经济系统描述。\",\n    \"存档系统：所有材料中均未提及存档/读档功能的实现细节。\",\n    \"独立世界观构建：Embryo Engine 仅为早期设计阶段，无具体世界观实现；OpenPiece 基于《海贼王》IP，非完全独立世界观。\",\n    \"NPC 行为深度：OpenPiece 提到 FSM 大脑和数据驱动 AI，但未详细描述 NPC 日常行为、日程、需求模拟等具体实现。\",\n    \"战斗系统细节：OpenPiece 的战斗引擎有架构描述，但缺少具体数值平衡、伤害计算等实测数据。\",\n    \"平台发布：OpenPiece 有在线可玩版本（vercel.app），但未提及桌面/主机平台支持；Embryo Engine 未提及目标平台。\",\n    \"Embryo Engine 的具体技术栈（编程语言、渲染 API 等）在提供的材料中未明确说明。\"\n  ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "research_review_r1",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1619,
+      "prompt_tokens": 3752,
+      "total_tokens": 5371,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"accepted_ids\": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],\n  \"comparison_dimensions\": [\"技术栈与成熟度\", \"NPC行为与AI\", \"战斗系统\", \"经济系统\", \"存档与平台\"],\n  \"comparisons\": [\n    {\n      \"project\": \"alexispurslane/embryo-engine\",\n      \"dimensions\": {\n        \"技术栈与成熟度\": {\"summary\": \"自称数据驱动引擎，处于非常早期 alpha，渲染器/游戏对象/事件系统仍在实现中\", \"evidence_ref\": 3},\n        \"NPC行为与AI\": {\"summary\": \"面向沉浸式模拟与开放世界 RPG 设计，但无具体 NPC 行为实现描述\", \"evidence_ref\": 4},\n        \"战斗系统\": {\"summary\": \"无战斗系统相关描述\", \"evidence_ref\": null},\n        \"经济系统\": {\"summary\": \"无经济系统相关描述\", \"evidence_ref\": null},\n        \"存档与平台\": {\"summary\": \"无存档或目标平台描述\", \"evidence_ref\": null}\n      }\n    },\n    {\n      \"project\": \"danish-deepskill/openpiece\",\n      \"dimensions\": {\n        \"技术栈与成熟度\": {\"summary\": \"Phaser 3.90 + TypeScript strict + Vite 5，已有可玩垂直切片，程序化图形\", \"evidence_ref\": 16},\n        \"NPC行为与AI\": {\"summary\": \"数据驱动 AI（per-unit profiles + FSM brains），角色按统一规则模拟，无 Boss 设计\", \"evidence_ref\": 12},\n        \"战斗系统\": {\"summary\": \"四层战斗引擎（恶魔果实+霸气+武器+格斗风格 GAS-lite），Gomu 果实端到端可用\", \"evidence_ref\": 13},\n        \"经济系统\": {\"summary\": \"知识可交易/偷取，声望来自实际行为，但无完整货币/供需系统描述\", \"evidence_ref\": 11},\n        \"存档与平台\": {\"summary\": \"Web 平台（Canvas），无存档系统或桌面/主机平台描述\", \"evidence_ref\": null}\n      }\n    }\n  ],\n  \"recommendations\": [\n    {\n      \"decision\": \"选择 Godot 4.x（GDScript/C#）作为主引擎，而非直接使用 Embryo Engine 或 OpenPiece 代码库\",\n      \"rationale\": \"Embryo Engine 处于极早期 alpha（事实 3），核心系统尚未完成，风险过高；OpenPiece 基于 Phaser 3 Canvas 2D（事实 16），适合 Web 轻量游戏但难以支撑大型开放世界 RPG 的 3D 渲染与复杂存档需求。Godot 4 开源、跨平台、内置 ECS 式节点系统、行为树和导航，且社区活跃，最适合独立团队构建完整 RPG。\",\n      \"verify_check\": \"1) 用 Godot 4.x 创建一个最小场景：含一个可交互 NPC（行为树驱动日常巡逻）、一个简单战斗场景（伤害计算）、一个 JSON 存档读写测试，验证引擎能力覆盖 G1-G5；2) 阅读 Godot 源码中 NavigationAgent3D 和 ResourceLoader 模块确认存档与寻路可行性；3) 导出 Windows/Linux/macOS 构建包验证跨平台。\",\n      \"evidence_refs\": [2, 3, 16]\n    },\n    {\n      \"decision\": \"借鉴 OpenPiece 的'统一规则模拟'设计哲学，但用 Godot 重新实现\",\n      \"rationale\": \"OpenPiece 的 NPC 按与玩家相同规则模拟（事实 7）、技能通过实际使用成长（事实 11）、无 Boss 设计（事实 8）是优秀的 RPG 设计模式，但其 Phaser 2D 技术栈不适合直接复用代码。\",\n      \"verify_check\": \"在 Godot 中实现一个原型：NPC 拥有与玩家相同的属性/技能系统，技能通过行为使用增长，验证性能与可扩展性。\",\n      \"evidence_refs\": [7, 8, 11]\n    },\n    {\n      \"decision\": \"经济系统需从零设计，参考 OpenPiece 知识交易思路扩展为完整供需模型\",\n      \"rationale\": \"两个候选项目均无完整经济系统（事实 11 仅提及知识交易），需自行设计货币、贸易路线、NPC 商队供需循环。\",\n      \"verify_check\": \"设计一个包含货币发行、NPC 商人买卖、玩家贸易的 JSON 数据驱动原型，在 Godot 中运行验证数值平衡。\",\n      \"evidence_refs\": [11]\n    }\n  ],\n  \"inferences\": [\n    \"从 Embryo Engine 'very early alpha' 推断其不适合直接用于生产项目，但原文未明确声明'不可用'。\",\n    \"从 OpenPiece 使用 Phaser 3 Canvas 推断其不适合大型 3D 开放世界，但原文未明确说明 3D 能力限制。\",\n    \"从 OpenPiece 的'知识可交易'推断其经济系统不完整，但原文可能只是未完整列出所有功能。\",\n    \"选择 Godot 4 是基于排除法与通用知识的推断，非来自所提供事实的直接陈述。\"\n  ],\n  \"covered_goals\": [\"G3\", \"G4\"],\n  \"gaps\": [\n    \"G1 独立世界观：两个项目均无完整独立世界观构建方案。搜索关键词：'open world RPG worldbuilding framework'、'procedural world generation RPG'、'Godot 开放世界 世界观设计'。\",\n    \"G2 经济系统：缺少完整货币/供需/贸易实现参考。搜索关键词：'RPG economy system open source'、'virtual economy simulation game'、'Godot 经济系统 实现'、'EVE Online economy model game'。\",\n    \"G5 存档系统：两个项目均未提及存档实现。搜索关键词：'Godot save system RPG'、'game save serialization best practices'、'Godot ResourceSerializer save load'、'binary serialization game state'。\",\n    \"G3 NPC 行为深度：OpenPiece 仅提及 FSM，缺少日程/需求/关系模拟细节。搜索关键词：'NPC daily routine simulation RPG'、'The Sims needs system architecture'、'Godot behavior tree NPC schedule'、'utility AI game NPC'。\",\n    \"G4 战斗数值平衡：OpenPiece 有架构但无数值数据。搜索关键词：'RPG combat balance formula'、'damage calculation RPG open source'、'Godot combat system tutorial'。\",\n    \"平台发布：未确认桌面/主机支持方案。搜索关键词：'Godot console port Switch PS5'、'Godot 4 desktop export performance'、'Godot Steam Deck compatibility'。\"\n  ],\n  \"question_for_user\": \"OpenPiece 的 license 字段为空（事实 6-16 来源仓库未标注许可证），若计划直接复用其代码或设计文档，需确认其实际开源许可条款——请检查仓库根目录是否有 LICENSE 文件，或作者是否声明了使用限制。\"\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "research_plan_r1",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 235,
+      "prompt_tokens": 728,
+      "total_tokens": 963,
+      "prompt_tokens_details": {
+        "cached_tokens": 129
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"queries\": [\n    {\n      \"kind\": \"project\",\n      \"terms\": \"RPG economy simulation\",\n      \"strategy\": \"G2缺口：用3个短词搜索开源经济系统实现，避免堆砌长词导致零结果\"\n    },\n    {\n      \"kind\": \"project\",\n      \"terms\": \"Godot save serialization\",\n      \"strategy\": \"G5缺口：聚焦Godot引擎存档序列化方案，2个核心词精准定位\"\n    },\n    {\n      \"kind\": \"mechanism\",\n      \"terms\": \"utility AI NPC behavior\",\n      \"strategy\": \"G3缺口：搜索效用AI替代简单FSM的NPC行为方案，3个核心词覆盖需求/日程模拟\"\n    },\n    {\n      \"kind\": \"project\",\n      \"terms\": \"procedural world generation RPG\",\n      \"strategy\": \"G1缺口：搜索程序化世界生成项目，为独立世界观提供可复用的地图/生态/文化生成参考\"\n    }\n  ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "extract_facts",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1046,
+      "prompt_tokens": 4276,
+      "total_tokens": 5322,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"facts\": [\n    {\n      \"source_id\": 1,\n      \"line\": 2,\n      \"fact\": \"emergEconRPG 是一个进行中的实现，基于论文《Emergent Economies for Role Playing Games》。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 7,\n      \"fact\": \"Agent 是模拟的核心，负责购买、出售和生产。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 23,\n      \"fact\": \"每个 Role（职业）有独特的生产规则，需要特定材料组合来制造新产品。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 25,\n      \"fact\": \"RoleProductionRules 类在启动时从 JSON 文件读取每个 Role 的生产规则。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 32,\n      \"fact\": \"Clearing House 是交易过程的接口，存储账本，接收 Agent 的报价并解决报价（运行交易过程）。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 1,\n      \"fact\": \"rpg-based-simulation 是一个确定性并发 RPG 引擎。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 2,\n      \"fact\": \"该引擎使用 Python 后端和 React 客户端，模拟 2D 奇幻世界；自主实体（冒险者、城镇居民、怪物、派系）会进食、睡觉、工作、交易、制造、战斗、组队并追求长期目标。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 3,\n      \"fact\": \"世界中资源会枯竭和再生，区域承载过去事件的创伤，灾运会发生。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 4,\n      \"fact\": \"引擎设计为每次运行可事后审查，每次世界变更通过单一权威路径，具有类型化记录和单一应用位置。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 5,\n      \"fact\": \"相同种子和起始状态可重放到相同状态哈希（在指定范围内），使涌现行为可复现、可追踪、可比较。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 10,\n      \"fact\": \"实体行为包括生物需求、带中断抵抗的目标层级、有限知识和感知、社会和政治关系。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 11,\n      \"fact\": \"战斗系统包含确定性伤害公式、战术修正和耐久衰减。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 12,\n      \"fact\": \"经济系统包含采集、交易和制造，遵循原子守恒（物品和金币只移动，不创造或消失）。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 13,\n      \"fact\": \"世界演化包含 tick-to-day 时间、区域创伤、生态和灾难。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 14,\n      \"fact\": \"AI 决策可在 worker 上并发运行；每个提议的变更在一个同步阶段中验证和应用。\"\n    },\n    {\n      \"source_id\": 2,\n      \"line\": 15,\n      \"fact\": \"可复现运行使用种子化、顺序无关的 RNG 和 SHA-256 全状态摘要证明。\"\n    }\n  ],\n  \"gaps\": [\n    \"材料 1（emergEconRPG）未说明具体技术栈（语言、框架）和平台。\",\n    \"材料 1 未提及战斗系统、存档系统或 NPC 行为的具体实现。\",\n    \"材料 2（rpg-based-simulation）未提及存档/读档功能的具体实现细节。\",\n    \"材料 2 未说明世界观的具体设定内容。\",\n    \"材料 3（AGENTS.md）仅描述开发工作流和代理角色，未提供游戏机制的额外事实。\",\n    \"材料 4（Silk Road Economy）未提及战斗系统、NPC 行为或存档系统。\",\n    \"材料 4 未说明是否有图形界面或游戏客户端。\",\n    \"材料 5（The Wyrnlands）未提及战斗系统的具体实现。\"\n  ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "research_review_r2",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1942,
+      "prompt_tokens": 6591,
+      "total_tokens": 8533,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"accepted_ids\": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],\n  \"comparison_dimensions\": [\"经济系统\", \"NPC行为\", \"战斗系统\", \"存档/可复现性\", \"技术栈与成熟度\"],\n  \"comparisons\": [\n    {\n      \"project\": \"alexispurslane/embryo-engine\",\n      \"dimensions\": {\n        \"经济系统\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"NPC行为\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"战斗系统\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"存档/可复现性\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"技术栈与成熟度\": {\"summary\": \"数据驱动引擎，面向沉浸式模拟和开放世界RPG，但处于非常早期alpha阶段，基础系统仍在实现中\", \"evidence_ref\": 3}\n      }\n    },\n    {\n      \"project\": \"danish-deepskill/openpiece\",\n      \"dimensions\": {\n        \"经济系统\": {\"summary\": \"知识可作为可交易或可偷取的战利品，声望来自实际被目击的行为\", \"evidence_ref\": 11},\n        \"NPC行为\": {\"summary\": \"每个角色按与玩家相同规则模拟，数据驱动AI（每单位配置+FSM大脑），无传统Boss设计\", \"evidence_ref\": 7},\n        \"战斗系统\": {\"summary\": \"四层战斗引擎（恶魔果实+霸气+武器+格斗风格作为GAS-lite系统），Gomu果实端到端可用\", \"evidence_ref\": 13},\n        \"存档/可复现性\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"技术栈与成熟度\": {\"summary\": \"Phaser 3.90 (Canvas)、TypeScript严格模式、Vite 5、Vitest，程序化图形，已有可玩垂直切片\", \"evidence_ref\": 16}\n      }\n    },\n    {\n      \"project\": \"FabioSeixas/emergEconRPG\",\n      \"dimensions\": {\n        \"经济系统\": {\"summary\": \"Agent负责购买/出售/生产，每个Role有独特生产规则，Clearing House处理交易并存储账本\", \"evidence_ref\": 18},\n        \"NPC行为\": {\"summary\": \"Agent作为模拟核心，按角色规则进行经济活动\", \"evidence_ref\": 18},\n        \"战斗系统\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"存档/可复现性\": {\"summary\": \"未知\", \"evidence_ref\": null},\n        \"技术栈与成熟度\": {\"summary\": \"基于论文的实现，进行中的工作，生产规则从JSON文件读取\", \"evidence_ref\": 17}\n      }\n    },\n    {\n      \"project\": \"rpg-sim-lab/rpg-based-simulation\",\n      \"dimensions\": {\n        \"经济系统\": {\"summary\": \"采集、交易和制造，遵循原子守恒（物品和金币只移动不创造或消失）\", \"evidence_ref\": 29},\n        \"NPC行为\": {\"summary\": \"生物需求、带中断抵抗的目标层级、有限知识和感知、社会和政治关系\", \"evidence_ref\": 27},\n        \"战斗系统\": {\"summary\": \"确定性伤害公式、战术修正和耐久衰减\", \"evidence_ref\": 28},\n        \"存档/可复现性\": {\"summary\": \"种子化顺序无关RNG和SHA-256全状态摘要，相同种子可重放到相同状态哈希\", \"evidence_ref\": 32},\n        \"技术栈与成熟度\": {\"summary\": \"Python后端+React客户端，确定性并发引擎，AI决策可并发运行\", \"evidence_ref\": 23}\n      }\n    }\n  ],\n  \"recommendations\": [\n    {\n      \"decision\": \"选择 rpg-sim-lab/rpg-based-simulation 作为主要参考架构，借鉴其确定性并发引擎设计和原子守恒经济模型\",\n      \"rationale\": \"该项目在五个核心维度（经济、NPC、战斗、存档、世界演化）均有明确设计且覆盖最全面，确定性可复现特性对调试和存档至关重要\",\n      \"verify_check\": \"需克隆仓库阅读 docs/engine/ 下的 kernel.md、authoritative_pipeline.md 和 deterministic_execution.md 验证实际实现程度；运行最小示例确认 Python+React 技术栈可正常启动\",\n      \"evidence_refs\": [22, 23, 25, 26, 27, 28, 29, 30, 31, 32]\n    },\n    {\n      \"decision\": \"从 danish-deepskill/openpiece 借鉴 ECS 组件化 NPC 设计（control is a component）和 GAS-lite 战斗系统架构\",\n      \"rationale\": \"OpenPiece 已有可玩垂直切片，其'所有角色按相同规则模拟'和'控制是组件'的设计哲学适合开放式RPG的涌现玩法\",\n      \"verify_check\": \"阅读源码中 FSM 大脑实现和 GAS-lite 系统代码，确认四层战斗引擎的实际完成度；运行垂直切片验证 Phaser 3.90 技术栈可用性\",\n      \"evidence_refs\": [7, 9, 12, 13, 14, 16]\n    },\n    {\n      \"decision\": \"从 FabioSeixas/emergEconRPG 借鉴 Clearing House 交易中介模式和 JSON 驱动的生产规则设计\",\n      \"rationale\": \"其经济模型直接基于学术论文，Clearing House 作为交易接口+账本存储的设计清晰可复用\",\n      \"verify_check\": \"阅读源码确认 RoleProductionRules 类的 JSON 解析逻辑和 Clearing House 的报价解决算法实现\",\n      \"evidence_refs\": [17, 18, 19, 20, 21]\n    },\n    {\n      \"decision\": \"技术栈选择 TypeScript + ECS 架构，前端使用 Phaser 或 PixiJS，后端逻辑纯 TypeScript 实现确定性模拟\",\n      \"rationale\": \"OpenPiece 已验证 Phaser+TypeScript 可行性；ECS 架构天然支持组件化 NPC 和数据驱动设计；TypeScript 严格模式保证类型安全\",\n      \"verify_check\": \"创建最小 ECS 原型验证实体创建/销毁性能；确认 Phaser 3.90 的 Canvas 渲染在目标平台（Web）上的帧率表现\",\n      \"evidence_refs\": [16, 9]\n    }\n  ],\n  \"inferences\": [\n    \"rpg-based-simulation 的确定性设计使其天然适合存档系统（相同种子+状态=可恢复），但原文未明确提及'存档'功能\",\n    \"OpenPiece 的'control is a component'设计暗示其使用 ECS 架构，但原文未明确声明使用哪个 ECS 框架\",\n    \"综合四个项目的优势可以构建更完整的 RPG 引擎，但这一组合的集成复杂度未被任何单一项目验证\",\n    \"rpg-based-simulation 的 Python 后端可能不适合直接用于前端游戏，需要 TypeScript 重写核心逻辑\"\n  ],\n  \"covered_goals\": [\"G2\", \"G3\", \"G4\", \"G5\"],\n  \"gaps\": [\n    \"所有项目均缺少完整的存档/读档系统实现细节——需检索关键词：'game save load system ECS snapshot serialization' 或 '游戏存档系统 状态序列化 快照'\",\n    \"独立世界观的构建工具和方法论缺乏参考——需检索：'procedural worldbuilding RPG lore system' 或 '开放世界RPG 世界观构建 叙事系统'\",\n    \"rpg-based-simulation 的 NOASSERTION 许可证具体条款不明——需查看仓库 LICENSE 文件或检索 'rpg-sim-lab license terms'\",\n    \"OpenPiece 的许可证字段为空——需确认仓库是否有 LICENSE 文件或检索 'danish-deepskill/openpiece license'\",\n    \"emergEconRPG 的技术栈（编程语言）未明确——需查看仓库源码目录结构或检索 'FabioSeixas emergEconRPG language framework'\"\n  ],\n  \"question_for_user\": \"\"\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "research_plan_r1",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 210,
+      "prompt_tokens": 696,
+      "total_tokens": 906,
+      "prompt_tokens_details": {
+        "cached_tokens": 222
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n \"queries\": [\n  {\n   \"kind\": \"mechanism\",\n   \"terms\": \"game save load ECS snapshot\",\n   \"strategy\": \"针对存档缺口，聚焦 ECS 架构下的状态快照与序列化机制\"\n  },\n  {\n   \"kind\": \"mechanism\",\n   \"terms\": \"worldbuilding lore RPG system\",\n   \"strategy\": \"针对世界观缺口，检索叙事/世界观构建工具与系统设计模式\"\n  },\n  {\n   \"kind\": \"project\",\n   \"terms\": \"RPG save serialization\",\n   \"strategy\": \"检索已有 RPG 项目中存档/读档的完整实现，补充上轮缺失细节\"\n  },\n  {\n   \"kind\": \"project\",\n   \"terms\": \"lore worldbuilding tool\",\n   \"strategy\": \"检索世界观构建辅助工具（如 lore 管理、地图/编年史生成），填补独立世界观缺口\"\n  }\n ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "extract_facts",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1394,
+      "prompt_tokens": 5303,
+      "total_tokens": 6697,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\n  \"facts\": [\n    {\n      \"source_id\": 1,\n      \"line\": 1,\n      \"fact\": \"项目 Qud-like 的 tileset 使用 `category`、`type`、`tag_1`、`tag_2` 字符串图层，已有部分 tile 被标记如 `\\\"decor_exterior\\\" / \\\"armor rack\\\" / \\\"military\\\"`。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 4,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"building_exterior\\\"` 用于大型多 tile 外部精灵（房屋、酒馆、庄园）。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 5,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"building_interior\\\"` 用于室内地板/房间精灵。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 6,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"structure\\\"` 用于墙壁、栅栏、城门、塔楼、壁垒。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 7,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"prop_exterior\\\"` 用于建筑外散布的道具（桶、箱子、弩炮）。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 8,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"prop_interior\\\"` 用于建筑内放置的家具/道具。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 9,\n      \"fact\": \"tileset 的 `category` 层包含 `\\\"vehicle\\\"` 用于手推车、马车。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 11,\n      \"fact\": \"building_exterior/interior 的 `type` 值包括 house、shop、tavern、manor、tower、tent、large_tent、farmhouse。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 12,\n      \"fact\": \"structure 的 `type` 值包括 stone_wall、wooden_fence、palisade、gate、battlement、crenellation。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 13,\n      \"fact\": \"prop_exterior 的 `type` 值包括 barrel、crate、well、market_stall、ballista、armor_rack、weapon_rack、empty_rack、notice_board。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 14,\n      \"fact\": \"prop_interior 的 `type` 值包括 barrel、crate、chest、bed、table、chair、shelf、counter、forge、bookshelf、fireplace。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 16,\n      \"fact\": \"tileset 的 `tag_1` 层用于阵营归属，值为 civilian、military、merchant、religious、arcane。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 17,\n      \"fact\": \"`generate_settlement()` 函数被设计为可按建筑用途筛选道具，例如酒馆内部选取 `tag_1 == \\\"civilian\\\"` 的 prop_interior tile。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 20,\n      \"fact\": \"tileset 的 `tag_2` 层包含 `\\\"blocking\\\"` 表示不可通行，需更新 `is_walkable()` 检查 prop 层。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 21,\n      \"fact\": \"tileset 的 `tag_2` 层包含 `\\\"passable\\\"` 表示装饰性、玩家可穿行。\"\n    },\n    {\n      \"source_id\": 1,\n      \"line\": 26,\n      \"fact\": \"项目中 `_build_tile_catalog()` 已按 `category → type` 索引，`tile_catalog[\\\"prop_exterior\\\"][\\\"ballista\\\"]` 可立即使用。\"\n    }\n  ],\n  \"gaps\": [\n    \"经济系统：材料 2 提到金币奖励和支付金币治疗，但无独立的贸易、市场、货币流通等经济系统设计描述。\",\n    \"NPC 行为：材料 1 提到 `generate_settlement()` 和阵营标签，但无 NPC AI、日程、对话、交互行为的具体实现描述。\",\n    \"战斗系统：材料 2 描述了回合制战斗（攻击、大招、MISS、暴击、敌方回合），但无战斗平衡数值、技能树、状态效果等深度设计。\",\n    \"存档系统：材料 2 描述了 pickle 和 shelve 存档，材料 3 描述了带 FNV-1a 校验和的 save-crystal 系统，但无多存档槽完整实现、存档加密、云存档等描述。\",\n    \"技术栈与平台：材料 1 未明确技术栈；材料 2 为 Python 命令行；材料 3 为浏览器端 HTML/JS；材料 4 为 C#/.NET 9.0。无统一技术栈选型说明。\",\n    \"世界观：材料 1 提到 tavern、manor、forge 等中世纪风格元素，材料 2 提到初心者村、女神、枫叶之心等，但无完整世界观文档（历史、种族、地理、故事线等）。\",\n    \"开放式世界：材料 1 提到程序化生成聚落，但无开放世界地图、无缝加载、世界规模等描述。\",\n    \"材料 4（RPGInventory）描述了 C# 背包系统（重量、堆叠、装备、JSON 序列化），但仅为库存管理模块，非完整 RPG。\"\n  ]\n}"
+  },
+  {
+    "phase": "research",
+    "stage": "research_review_r3",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1983,
+      "prompt_tokens": 9768,
+      "total_tokens": 11751,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\"accepted_ids\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48],\"comparison_dimensions\":[\"经济系统\",\"NPC行为\",\"战斗系统\",\"存档/可复现性\",\"技术栈与成熟度\"],\"comparisons\":[{\"project\":\"alexispurslane/embryo-engine\",\"dimensions\":{\"经济系统\":{\"summary\":\"未知\",\"evidence_ref\":null},\"NPC行为\":{\"summary\":\"未知\",\"evidence_ref\":null},\"战斗系统\":{\"summary\":\"未知\",\"evidence_ref\":null},\"存档/可复现性\":{\"summary\":\"未知\",\"evidence_ref\":null},\"技术栈与成熟度\":{\"summary\":\"Rust 引擎，面向沉浸式模拟/开放世界 RPG，处于 very early alpha，基础系统仍在实现中\",\"evidence_ref\":3}}},{\"project\":\"danish-deepskill/openpiece\",\"dimensions\":{\"经济系统\":{\"summary\":\"知识可交易/偷取，声望来自被目击行为，技能通过实际使用成长\",\"evidence_ref\":11},\"NPC行为\":{\"summary\":\"数据驱动 AI（per-unit profiles + FSM brains），所有角色按相同规则模拟，无 Boss 设计\",\"evidence_ref\":12},\"战斗系统\":{\"summary\":\"四层战斗引擎（恶魔果实+霸气+武器+格斗风格 GAS-lite），Gomu 果实端到端可用\",\"evidence_ref\":13},\"存档/可复现性\":{\"summary\":\"未知\",\"evidence_ref\":null},\"技术栈与成熟度\":{\"summary\":\"Phaser 3.90 Canvas + TypeScript strict + Vite 5，有可玩垂直切片，程序化图形\",\"evidence_ref\":16}}},{\"project\":\"FabioSeixas/emergEconRPG\",\"dimensions\":{\"经济系统\":{\"summary\":\"Agent 购买/出售/生产，Role 有独特生产规则从 JSON 读取，Clearing House 处理交易\",\"evidence_ref\":18},\"NPC行为\":{\"summary\":\"Agent 作为模拟核心，按职业规则行动\",\"evidence_ref\":18},\"战斗系统\":{\"summary\":\"未知\",\"evidence_ref\":null},\"存档/可复现性\":{\"summary\":\"未知\",\"evidence_ref\":null},\"技术栈与成熟度\":{\"summary\":\"进行中实现，基于论文，技术栈未明确\",\"evidence_ref\":17}}},{\"project\":\"rpg-sim-lab/rpg-based-simulation\",\"dimensions\":{\"经济系统\":{\"summary\":\"采集、交易、制造，原子守恒（物品和金币只移动不创造/消失）\",\"evidence_ref\":29},\"NPC行为\":{\"summary\":\"生物需求、目标层级带中断抵抗、有限知识感知、社会政治关系，自主实体进食/睡觉/工作/交易/制造/战斗/组队\",\"evidence_ref\":27},\"战斗系统\":{\"summary\":\"确定性伤害公式、战术修正、耐久衰减\",\"evidence_ref\":28},\"存档/可复现性\":{\"summary\":\"种子化顺序无关 RNG + SHA-256 全状态摘要，相同种子可重放到相同状态哈希\",\"evidence_ref\":32},\"技术栈与成熟度\":{\"summary\":\"Python 后端 + React 客户端，确定性并发引擎，AI 可 worker 并发\",\"evidence_ref\":23}}},{\"project\":\"MarkMurphy94/Qud-like\",\"dimensions\":{\"经济系统\":{\"summary\":\"未知\",\"evidence_ref\":null},\"NPC行为\":{\"summary\":\"阵营标签（civilian/military/merchant/religious/arcane）用于聚落生成筛选\",\"evidence_ref\":44},\"战斗系统\":{\"summary\":\"未知\",\"evidence_ref\":null},\"存档/可复现性\":{\"summary\":\"未知\",\"evidence_ref\":null},\"技术栈与成熟度\":{\"summary\":\"Tileset 分类系统（category/type/tag），程序化聚落生成，技术栈未明确\",\"evidence_ref\":33}}}],\"recommendations\":[{\"decision\":\"选择 rpg-sim-lab/rpg-based-simulation 的架构模式作为核心参考，结合 OpenPiece 的垂直切片实践，在 TypeScript + Phaser 3 上自建完整 RPG\",\"rationale\":\"rpg-based-simulation 在五个目标维度（经济原子守恒、NPC 目标层级、确定性战斗、可复现存档、世界演化）均有明确设计且覆盖最全；OpenPiece 证明了 Phaser 3 + TypeScript 可实现 RPG 垂直切片。两者结合可兼顾深度与可实现性。\",\"verify_check\":\"1) 克隆 rpg-based-simulation 源码，阅读 docs/engine/ 下确定性执行合约和权威管线文档，确认 RNG 和状态摘要实现细节；2) 运行 OpenPiece 垂直切片验证 Phaser 3.90 在目标平台的渲染性能；3) 用最小原型验证 TypeScript strict 模式下 ECS 组件（control is a component 模式）的可行性。\",\"evidence_refs\":[22,23,25,26,27,28,29,30,31,32,12,13,16]},{\"decision\":\"经济系统采用原子守恒模型（参考 rpg-based-simulation），生产规则采用 JSON 数据驱动（参考 emergEconRPG）\",\"rationale\":\"原子守恒保证经济平衡可调试，JSON 数据驱动便于扩展和 mod 支持，两者互补。\",\"verify_check\":\"阅读 rpg-based-simulation 源码中经济模块的金币/物品移动逻辑，确认无泄漏路径；用 emergEconRPG 的 JSON 生产规则格式设计原型并验证加载性能。\",\"evidence_refs\":[29,18,19,20,21]},{\"decision\":\"NPC 行为采用目标层级 + 有限感知模型（参考 rpg-based-simulation），AI 决策用 FSM 实现（参考 OpenPiece）\",\"rationale\":\"目标层级提供长期行为连贯性，FSM 提供可调试的状态转换，有限感知避免信息泄露。\",\"verify_check\":\"阅读 rpg-based-simulation 的 docs/mechanics/ ch.01,04,07 确认目标层级实现；在 OpenPiece 源码中检查 FSM brain 的 per-unit profile 配置方式。\",\"evidence_refs\":[27,12,7,8]},{\"decision\":\"存档系统采用确定性种子 + 状态哈希方案（参考 rpg-based-simulation），支持完整状态快照和重放验证\",\"rationale\":\"SHA-256 全状态摘要可验证存档完整性，种子重放支持 bug 复现和回放功能。\",\"verify_check\":\"阅读 rpg-based-simulation 的 docs/engine/deterministic_execution.md 确认 RNG 实现和状态序列化范围，验证大世界状态下哈希计算性能。\",\"evidence_refs\":[25,26,32]},{\"decision\":\"平台选择浏览器端（Phaser 3 + TypeScript），利用 Vite 构建和 Vitest 测试\",\"rationale\":\"OpenPiece 已验证此技术栈可实现 RPG 垂直切片，TypeScript strict 模式保证类型安全，浏览器端无需安装便于分发。\",\"verify_check\":\"在目标浏览器（Chrome/Firefox）上运行 OpenPiece 垂直切片，测量帧率和内存占用；验证 Phaser 3.90 Canvas 渲染大量实体时的性能瓶颈。\",\"evidence_refs\":[16,12]}],\"inferences\":[\"推断 rpg-based-simulation 的 Python 后端性能可能不足以支撑大型开放世界实时运行，需要移植到 TypeScript 或优化\",\"推断 OpenPiece 的 Phaser 3 Canvas 方案在大规模实体模拟时可能需要引入 Web Worker 或 OffscreenCanvas\",\"推断将 rpg-based-simulation 的确定性模型移植到浏览器端时，SHA-256 全状态哈希在万级实体场景下可能成为性能瓶颈\",\"推断 emergEconRPG 的 Clearing House 交易撮合算法可适配到原子守恒模型中\"],\"covered_goals\":[\"G1\",\"G2\",\"G3\",\"G4\",\"G5\"],\"gaps\":[\"经济系统：缺少货币通胀控制机制和玩家驱动市场的实现细节，建议检索 'emergent economy inflation control RPG simulation' 和 '动态定价 NPC 商人 游戏经济'\",\"存档系统：所有项目均未明确描述多存档槽、存档加密、云存档方案，建议检索 'game save system encryption integrity check' 和 'browser game save IndexedDB localStorage'\",\"世界观：无项目提供完整世界观文档（历史、种族、地理、故事线），建议检索 'open world RPG worldbuilding framework lore system' 和 '数据驱动世界观 叙事系统 游戏设计'\",\"战斗平衡：rpg-based-simulation 提到确定性伤害公式但无具体数值平衡方案，建议检索 'RPG combat balance spreadsheet simulation' 和 '战斗数值平衡 自动化测试 游戏'\",\"开放世界地图：无项目描述无缝大地图加载和 LOD 方案，建议检索 'seamless open world map loading chunk streaming 2D game' 和 '2D 开放世界 地图分块 动态加载'\"],\"question_for_user\":\"\"}"
+  },
+  {
+    "phase": "plan",
+    "stage": "skills",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 239,
+      "prompt_tokens": 7038,
+      "total_tokens": 7277,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\"skills\":[\"coding\",\"research\"],\"public_skill\":\"\",\"facts\":[\"经济系统采用原子守恒模型：物品和金币只移动，不创造或消失（rpg-based-simulation）\",\"生产规则采用 JSON 数据驱动，每个 Role 有独特生产规则，需特定材料组合制造新产品（emergEconRPG）\",\"NPC 行为采用目标层级 + 有限感知模型，含生物需求、带中断抵抗的目标层级、有限知识和感知、社会和政治关系（rpg-based-simulation）\",\"AI 决策用 FSM 实现，每单位配置 + FSM 大脑（OpenPiece）\",\"AI 决策可在 worker 上并发运行；每个提议的变更在一个同步阶段中验证和应用（rpg-based-simulation）\",\"战斗系统包含确定性伤害公式、战术修正和耐久衰减（rpg-based-simulation）\",\"存档采用确定性种子 + SHA-256 全状态摘要，相同种子和起始状态可重放到相同状态哈希（rpg-based-simulation）\",\"技术栈：TypeScript strict 模式 + Phaser 3.90 Canvas + Vite 5 + Vitest（OpenPiece 已验证）\"]}"
+  },
+  {
+    "phase": "plan",
+    "stage": "plan",
+    "model": "sc117-qwen4-35b",
+    "usage": {
+      "completion_tokens": 1278,
+      "prompt_tokens": 7318,
+      "total_tokens": 8596,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "finish_reason": "stop",
+    "output": "{\"applications\":{\"coding\":\"用 TypeScript strict 模式编写全部游戏逻辑，采用 ECS 架构组织实体和组件；用 Vitest 编写经济守恒、战斗公式、存档完整性等核心模块的单元测试；用 Vite 构建和热重载加速开发迭代；用 shell 运行测试套件验证每次修改不破坏已有功能。\",\"research\":\"用于补查调研缺口中的五项未验证内容：经济通胀控制、浏览器存档方案、世界观数据驱动框架、战斗数值平衡方法、2D 大地图分块加载；检索结果用于填充设计文档，不直接作为实现代码。\"},\"steps\":[{\"task\":\"搭建项目骨架并验证技术栈可行性。用 Vite 初始化 TypeScript strict 模式项目，集成 Phaser 3.90 和 Vitest。创建一个最小 ECS 框架（Entity、Component、System 基类），实现一个可在 Canvas 上移动的单色方块实体。编写 Vitest 测试验证 ECS 的 add/remove/query 操作正确性。运行 `npm run dev` 确认浏览器中 Canvas 渲染正常，运行 `npm test` 确认测试全部通过。\",\"check\":\"前置条件：Node.js 18+ 已安装。动作：执行 `npm run dev` 打开浏览器，执行 `npm test`。预期状态：浏览器显示一个可键盘控制的移动方块，帧率稳定 60fps；Vitest 输出全部测试通过，无类型错误。\"},{\"task\":\"实现确定性 RNG 和状态哈希模块，作为存档系统的底层基础。用种子化 PRNG（如 xoshiro128**）替换 Math.random()，实现全局状态快照函数（遍历所有 ECS 组件序列化为 JSON）和 SHA-256 哈希计算。编写 Vitest 测试：相同种子 + 相同操作序列产生相同状态哈希；修改任一实体状态后哈希变化。\",\"check\":\"前置条件：步骤 1 的项目骨架已就绪。动作：运行 `npm test` 中的确定性测试套件。预期状态：同种子两次模拟产生相同 SHA-256 哈希值；修改一个组件字段后哈希不同；测试覆盖至少 3 种组件类型的序列化。\"},{\"task\":\"实现经济系统核心：原子守恒交易引擎和数据驱动生产规则。设计 Item、Currency、Agent 数据结构，实现 ClearingHouse 类管理账本和报价撮合。生产规则从 JSON 文件加载（参考 emergEconRPG 格式），每个 Role 定义材料输入和产品输出。实现原子守恒校验函数：每笔交易后全局物品总量和金币总量不变。编写 Vitest 测试模拟 100 笔交易后守恒校验通过。\",\"check\":\"前置条件：步骤 1 骨架就绪。动作：运行经济模块测试套件。预期状态：100 笔随机交易后，全局物品计数和金币总量与初始值完全一致；JSON 生产规则加载无报错；守恒校验函数返回 true。\"},{\"task\":\"实现 NPC 行为系统：目标层级 + FSM 状态机 + 有限感知。每个 NPC 实体挂载 GoalTree 组件（长期目标如\",\"check\":\"前置条件：步骤 1 骨架和步骤 3 经济系统就绪。动作：运行 NPC 行为测试套件；在浏览器中运行 30 秒模拟。预期状态：测试验证目标切换、感知过滤、FSM 转换日志正确；浏览器中 5 个 NPC 各自执行不同行为（如一个去商店买物品、一个巡逻、一个回家），无穿墙或卡死。\"},{\"task\":\"实现战斗系统：确定性伤害公式、战术修正和装备耐久衰减。设计 CombatSystem 处理攻击判定，伤害 = 基础攻击力 × 技能修正 × 地形修正 - 防御力，所有修正因子来自确定性数据表。装备使用次数递减，归零后移除。编写 Vitest 测试：固定输入产生固定伤害值；装备耐久归零后属性加成消失；战斗结束后双方状态正确更新。\",\"check\":\"前置条件：步骤 1 骨架就绪。动作：运行战斗模块测试套件。预期状态：10 组固定输入产生 10 个预期伤害值（硬编码断言）；装备耐久从 10 衰减到 0 后对应属性加成归零；战斗日志记录每次攻击的完整计算过程。\"},{\"task\":\"实现存档系统上层：多存档槽管理、浏览器持久化和完整性校验。用 IndexedDB 存储存档数据（JSON 序列化的 ECS 全状态 + 种子 + 时间戳），每个存档槽独立。加载存档时重新计算 SHA-256 哈希并与存储值比对，不匹配则提示存档损坏。实现存档/读档 UI 按钮。编写 Vitest 测试：保存→加载→再保存产生相同哈希；手动篡改存档数据后哈希校验失败。\",\"check\":\"前置条件：步骤 2 的状态哈希模块就绪。动作：在浏览器中保存存档、刷新页面、加载存档；运行存档测试套件。预期状态：刷新后加载存档恢复到保存时的完整状态（实体位置、物品、金币、NPC 目标均一致）；篡改存档 JSON 中任一数值后加载时提示\"}],\"trial\":\"1. 打开浏览器访问开发服务器，确认游戏画面正常渲染，无控制台报错。2. 用 WASD 控制玩家角色移动，走到一个 NPC 旁边，观察 NPC 是否在执行独立行为（如走向商店或回家），记录 NPC 行为是否连贯。3. 打开商店界面，用初始金币购买一件物品，确认金币减少且物品出现在背包中；卖出该物品，确认金币恢复且背包清空。4. 靠近一个敌对 NPC 并发起攻击，观察战斗日志面板显示伤害计算过程，确认战斗结束后双方状态更新（HP 减少或一方消失）。5. 点击存档按钮保存当前状态，刷新浏览器页面，点击读档按钮加载存档，确认玩家位置、金币数量、背包物品、NPC 状态与存档前完全一致。6. 打开浏览器 DevTools → Application → IndexedDB，确认存档数据存在且包含哈希字段。\"}"
+  }
+]

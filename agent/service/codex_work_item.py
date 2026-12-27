@@ -459,7 +459,7 @@ async def validate_recovery(item, base, prior, progress, model):
 async def _managed_assignment(
     view: DurableRuntimeStoreView, cancellation: CancellationView, attempt: CodexWorkItemAttempt, edit: Path, progress: dict,
 ) -> CodexWorkItemAttempt:
-    from agent.project_planning import Assignment, decide_assignment
+    from agent.project_planning import Assignment, decide_assignment, prior_research_for_item
 
     def current_scope():
         item = view.store.get_work_item(view.tenant_id, attempt.managed_user, attempt.task_id)
@@ -500,6 +500,7 @@ async def _managed_assignment(
     else:
         decision, plan, calls = await await_interruptibly(
             decide_assignment(replace(item, repository_root=str(edit)), files, attempt.feedback, saved_plan=approved_plan,
+                              prior_research=None if approved_plan else prior_research_for_item(view.store, view.tenant_id, item.task_id),
                               on_plan=lambda plan, fields: _record(view, attempt, progress, "planned", plan=plan,
                                   proposal=json.loads(redact_sensitive_text(json.dumps(fields, ensure_ascii=False))))), view=cancellation,
         )

@@ -346,3 +346,53 @@ def test_flash_retains_reservation_only_if_call_might_have_reached_provider(tmp_
             flash_budget.reserve("flash_review", 2048)
     else:
         flash_budget.reserve("flash_review", 2048)
+
+@pytest.mark.parametrize("flags,expected", [
+    ({"research": True}, ("mechanism",)),
+    ({"skills": True}, ("skill",)),
+    ({"examples": True}, ("project",)),
+    ({"research": True, "skills": True, "examples": True}, ("mechanism", "skill", "project")),
+])
+async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_planner(
+    monkeypatch, tmp_path, flags, expected,
+):
+    from agent.project_research import ModelOutputError
+    from agent.work_item_chat import WorkItemChat
+
+    observed = []
+
+    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds):
+        assert collaborative and topic == "设计新的计数器"
+        observed.append(query_kinds)
+        raise ModelOutputError("未能取得资料")
+
+    async def ask(system, data, *, stage, schema):
+        if stage == "skills":
+            assert flags.get("skills")
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        assert stage == "plan" and "未能取得资料" in data["本次要求"]
+        assert "已有调研" not in data
+        return json.dumps(dict(applications={}, steps=[dict(task="制作最小原型", check="点击后加一")],
+                               trial="从零开始", allowed_paths=["app.py"], verification_command="python -m unittest")), {}
+
+    monkeypatch.setattr(WorkItemChat, "research", research)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        item = store.create_work_item("t", "u", "new", "设计新的计数器")
+        request = StartRunRequest(
+            "t", "u", item.session_id, "plan", item.original_text, origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": False, "skills": False,
+                                      "examples": False, **flags}},
+        )
+        run = await service.start_run(request)
+        async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="events", run_id=run.run_id)):
+            pass
+        assert observed == [expected]
+        detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "lookup", item.task_id))
+        assert detail.plan_status == "COMPLETED" and "制作最小原型" in detail.plan_text
+        assert "视觉参考板" not in detail.plan_text and not detail.runs
+    finally:
+        await service.close()

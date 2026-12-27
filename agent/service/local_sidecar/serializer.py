@@ -19,6 +19,7 @@ _SAFE_ERROR_MESSAGES = {
     "INVALID_REQUEST": "request is invalid",
     "IDENTITY_MISMATCH": "request identity is not valid for this scope",
     "RUN_NOT_FOUND": "run was not found",
+    "WORK_ITEM_GIT_REQUIRED": "请选择有提交的 Git 仓库根目录，或在独立的空文件夹中勾选初始化 Git。",
     "WORK_ITEM_NOT_FOUND": "work item was not found",
     "RUN_ALREADY_ACTIVE": "run is already active",
     "RUN_ALREADY_CANCELLING": "run is already cancelling",

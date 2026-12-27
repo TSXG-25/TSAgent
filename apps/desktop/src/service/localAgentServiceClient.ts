@@ -467,7 +467,7 @@ function mapPendingItem(raw: WirePendingItemSummary): PendingItem {
 function mapWorkItem(raw: WireWorkItemSummary): WorkItemSummary {
   return {
     taskId: raw.task_id, sessionId: raw.session_id, originalText: raw.original_text,
-    goal: raw.goal, nextStep: raw.next_step, adoptedVerificationRunId: raw.adopted_verification_run_id,
+    goal: raw.goal, nextStep: raw.next_step, adoptedVerificationRunId: raw.adopted_verification_run_id, workingCommit: raw.working_commit,
     createdAt: raw.created_at, updatedAt: raw.updated_at, baselineCommit: raw.baseline_commit,
     repositoryRoot: raw.repository_root, workspaceId: raw.workspace_id, allowedPaths: raw.allowed_paths,
     scopeRequested: raw.scope_requested, aeliaManaged: raw.aelia_managed, verificationCommand: raw.verification_command,
@@ -862,9 +862,10 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     return (await this.call("list_tasks", this.ids(scope, "get_task"))).map(mapTaskRecord);
   }
 
-  async createWorkItem(request: { originalText: string; requestId?: string }) {
+  async createWorkItem(request: { originalText: string; requestId?: string; workspaceId?: string; initializeGit?: boolean }) {
     return mapWorkItem(await this.call("create_work_item", {
       ...this.userIds(request, "create_work_item"), original_text: request.originalText,
+      workspace_id: request.workspaceId, initialize_git: request.initializeGit,
     }));
   }
 
@@ -883,6 +884,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       plan: raw.plan_run_id ? {
         runId: raw.plan_run_id, sessionId: raw.plan_session_id,
         status: mapStatus(raw.plan_status), text: raw.plan_text,
+        prompt: raw.plan_prompt, options: raw.plan_options, paths: raw.plan_paths, command: raw.plan_command,
       } : undefined,
       delivery: raw.delivery ? {
         runId: raw.delivery.run_id,
@@ -898,7 +900,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       } : undefined,
       runs: raw.runs.map((r) => {
         const p = r.progress;
-        return { runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,
+        return { prompt: r.prompt, baseCommit: r.base_commit, runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,
           progress: p ? {
             canRework: !!p.followup && typeof p.followup === "object" && "action" in p.followup && p.followup.action === "rework",
             trial: String(p.trial_run_id ?? ""), report: p.evidence ? JSON.stringify({decision:p.decision,experience:p.experience,evidence:p.evidence,previous:p.prior_reviews,reviews:p.reviews,mentor:p.mentor},null,2) : "",
@@ -929,7 +931,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   async confirmWorkItem(request: WorkItemScope) {
     return mapWorkItem(await this.call("confirm_work_item", {
       ...this.userIds(request, "confirm_work_item"), task_id: request.taskId, workspace_id: request.workspaceId,
-      aelia_managed: request.aeliaManaged ?? false,
+      aelia_managed: request.aeliaManaged ?? false, plan_run_id: request.planRunId,
       goal: request.goal, allowed_paths: request.allowedPaths, verification_command: request.verificationCommand,
     }));
   }
@@ -970,11 +972,12 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     return { primaryTaskId: raw.primary_task_id, mergedTaskId: raw.merged_task_id, item: mapWorkItem(raw.item) };
   }
 
-  async reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }) {
+  async reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[]; rewindRunId?: string; improveRunId?: string; workspaceId?: string }) {
     return mapWorkItem(await this.call("revise_work_item_goal", {
       ...this.userIds(request, "revise_work_item_goal"), task_id: request.taskId,
       new_goal: request.newGoal, revision_note: request.revisionNote ?? "",
       cancelled_steps: request.cancelledSteps ?? [],
+      rewind_run_id: request.rewindRunId, improve_run_id: request.improveRunId, workspace_id: request.workspaceId,
     }));
   }
 
@@ -1476,7 +1479,9 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   }
 
   async createSession(request: CreateSessionRequest): Promise<SessionSummary> {
-    return mapSession(await this.call("create_session", { ...this.ids(request, "create_session"), planet: request.planet ?? "" }));
+    return mapSession(await this.call("create_session", {
+      ...this.ids(request, "create_session"), planet: request.planet ?? "", fork_before_run_id: request.forkBeforeRunId,
+    }));
   }
 
   async deleteSession(request: CreateSessionRequest): Promise<{ removed: boolean }> {

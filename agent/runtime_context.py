@@ -31,6 +31,7 @@ from agent.runtime_store.view import DurableRuntimeStoreView
 from agent.interruption import CancellationView
 
 if TYPE_CHECKING:
+    from agent.service.service import AgentService
     from agent.work_item_chat import WorkItemChat
     from agent.llm import LLMConfiguration
     from agent.service.contracts import AnimationWork, WritingWork
@@ -303,6 +304,11 @@ class RunContext:
         self.model_configuration: LLMConfiguration | None = None
         self.animation: AnimationWork | None = None
         self.work_item_chat: WorkItemChat | None = None
+        self.chat_only = False
+        self.agent_profile: dict[str, Any] = {}
+        self.context_refs: tuple[str, ...] = ()
+        self.delegation_depth = 0
+        self.delegation: AgentService | None = None
         self.writing: WritingWork | None = None
         self.durable_store_view: DurableRuntimeStoreView | None = None
         self.cancellation_view: CancellationView | None = None

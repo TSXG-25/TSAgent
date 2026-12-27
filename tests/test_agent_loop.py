@@ -50,6 +50,7 @@ def _orchestrator(tmp_path):
         run_context=SimpleNamespace(
             writing=None,
             desktop_target=None,
+            chat_only=False,
             desktop=None,
             workspace=workspace,
             cancellation_view=None,
@@ -109,6 +110,10 @@ def test_unauthorized_tool_is_never_exposed_or_executed(monkeypatch, tmp_path):
     names = set(build_toolset(authorization))
     assert "write_file" not in names
     assert "read_file" in names
+    chat = build_toolset(authorization, chat_only=True)
+    assert "read_file" not in chat
+    assert not any(tool.side_effects for tool in chat.values())
+    assert all(name.startswith(("web_", "browser_")) for name in chat)
 
     # Even if the model calls it anyway, the effect is denied per call:
     # UNKNOWN_TOOL for a hidden tool, EFFECT_SCOPE_VIOLATION for an

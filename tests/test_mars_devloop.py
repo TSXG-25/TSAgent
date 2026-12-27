@@ -54,6 +54,7 @@ def _orchestrator(workspace_root: Path):
         run_context=SimpleNamespace(
             writing=None,
             desktop_target=None,
+            chat_only=False,
             desktop=None,
             workspace=workspace,
             cancellation_view=None,

@@ -1,40 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { ThinkingChain } from "./ThinkingChain";
-import { Icon, StatusBadge, MarkdownText, rel, statusLabel, stageLabel } from "../../app/ui";
+import { Icon, MarkdownText, rel } from "../../app/ui";
 import { t } from "../../app/i18n";
-import { draftKey } from "../../app/draftStore";
+import { draftKey, useDraft, clearDraftIfUnchanged } from "../../app/draftStore";
 import { runAttachments } from "../../app/runAttachments";
 import { useScrollFollow } from "../../app/useScrollFollow";
 import type { RunCtx } from "../../app/runCtx";
-import type { RunView, StageStatus } from "../../types";
-import type { ApprovalSummary } from "../../types/service";
+import type { RunView } from "../../types";
 import OmniLanding from "./OmniLanding";
 
-/** task duration — createdAt → durable terminal mark when one exists,
- *  else latest event timestamp, else now. Event-evidenced only. */
-const dur = (r: { createdAt?: string; output?: { createdAt?: string }; events?: { timestamp?: string }[] }) => {
-  const start = Date.parse(r.createdAt ?? "");
-  if (Number.isNaN(start)) return "";
-  const end = Date.parse(r.output?.createdAt ?? "") || Date.parse(r.events?.slice(-1)[0]?.timestamp ?? "") || Date.now();
-  const s = Math.max(0, Math.round((end - start) / 1000));
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
-};
-
-export interface WfStep { stage: string; wf: string; status: StageStatus; duration?: string }
-
-interface Props {
-  ctx: RunCtx;
-  viewRun: RunView | undefined;
-  approvals: ApprovalSummary[];
-  wfSteps: WfStep[];
-  curPhase: string;
-}
-
-/** Chat column — task head + every run of the session rendered
- *  chronologically (request bubble, thinking chain, streamed/durable
- *  reply), live workflow steps, artifact rows, failure notice, scroll pill. */
-export default function RunThread({ ctx, viewRun, approvals, wfSteps, curPhase }: Props) {
+export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: RunView }) {
   const { service, sessionId, runs } = ctx;
+  const key = draftKey(service.identity.tenantId, sessionId, "chat");
+  const [draft, setDraft] = useDraft(key);
+  const [edit, setEdit] = useState<{ id: string; text: string }>();
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const active = runs.find(r => r.sessionId === sessionId && ["active", "pending", "cancelling"].includes(r.status));
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  async function send(revision = false) {
+    const text = (revision ? edit!.text : draft.text).trim();
+    if (!text || sending || active) return;
+    setSending(true); setError("");
+    try {
+      const target = revision ? (await service.createSession({
+        sessionId: "session-sun-" + crypto.randomUUID(), planet: "sun", forkBeforeRunId: edit!.id,
+      })).sessionId : sessionId;
+      await ctx.controller.startRun({ sessionId: target, requestText: text, originPlanet: "sun", metadata: { chat_only: true } });
+      if (revision) {
+        if (mounted.current) ctx.selectSession(target);
+      } else clearDraftIfUnchanged(key, draft);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setSending(false); }
+  }
   const previewSeq = useRef(0);
   const [artPreview, setArtPreview] = useState<{ id: string; text: string; stale: boolean; result: string } | null>(null);
   const isBlocked = viewRun?.status === "blocked";
@@ -42,40 +41,33 @@ export default function RunThread({ ctx, viewRun, approvals, wfSteps, curPhase }
   const thread = useScrollFollow(viewRun?.runId ?? "landing");
   useEffect(() => { if (viewRun) thread.onContentGrow(); });
 
-  if (!viewRun) {
-    return <div className="omni-thread3" key="landing">
-      <OmniLanding draftKey={draftKey(service.identity.tenantId, sessionId, "sun")} />
-    </div>;
-  }
-
-  return (
+  return <>
     <div className="omni-thread3" onScroll={thread.onScroll} ref={thread.ref}>
-      {/* task head — status / phase / duration / pending action, all
-          sourced from real run + event fields */}
-      <div className="task-head3">
-        <StatusBadge status={viewRun.status} />
-        <code className="task-run">{viewRun.runId.replace("run-", "#")}</code>
-        {curPhase && <span className="task-phase">{curPhase}</span>}
-        <em className="task-dur">{dur(viewRun)}</em>
-        {isBlocked && approvals.length > 0 && <span className="task-awaiting">{t("task.awaiting", { n: approvals.length })}</span>}
-      </div>
-      {/* whole-session history — every run contributes its messages,
-          chronological (hydrated runs arrive unordered) */}
+      {!viewRun && <OmniLanding />}
       {runs.filter((r) => r.sessionId === sessionId)
         .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
         .map((r) => {
         const conv = r.conversation ?? [];
         const isStream = (m: (typeof conv)[number]) => (m as { streaming?: boolean }).streaming === true;
-        const thinkingMsgs = conv.filter((m) => m.role !== "user" && !isStream(m));
         const liveReply = conv.filter(isStream).slice(-1)[0];
         const showLive = liveReply !== undefined && !(r.output && r.output.text);
         return (
-        <div className="sess-run" key={r.runId}>
-          {r !== viewRun && <div className="sess-run-sep"><code>{r.runId.replace("run-", "#")}</code><em>{statusLabel(r.status)}</em></div>}
+        <div className="sess-run" data-run={r.runId} key={r.runId}>
           {r.request && (
             <article className="msg3 user">
-              <div className="msg3-head"><span>{t("chat.you")}</span><time>{rel(r.createdAt)}</time></div>
-              <div className="msg3-body"><MarkdownText text={r.request} /></div>
+              <div className="msg3-head"><span>{t("chat.you")}</span><time>{rel(r.createdAt)}</time>
+                <button type="button" className="btn compact" disabled={sending || !!active}
+                  onClick={() => setEdit({ id: r.runId, text: r.request })}>{t("sun.retry-edit")}</button>
+              </div>
+              {edit?.id === r.runId ? <form className="chat-edit" onSubmit={e => { e.preventDefault(); void send(true); }}>
+                <textarea rows={3} autoFocus aria-label={t("sun.retry-edit")} value={edit.text}
+                  onChange={e => setEdit({ ...edit, text: e.target.value })} />
+                <small>{t("sun.retry-note")}</small>
+                <div className="wi-actions">
+                  <button type="button" className="btn compact" onClick={() => setEdit(undefined)}>{t("common.cancel")}</button>
+                  <button className="btn primary" disabled={!edit.text.trim() || sending || !!active}>{t("sun.retry-send")}</button>
+                </div>
+              </form> : <div className="msg3-body"><MarkdownText text={r.request} /></div>}
               {runAttachments(r.runId).length > 0 && (
                 <div className="attach-row">
                   {runAttachments(r.runId).map((f, i) => (
@@ -85,46 +77,26 @@ export default function RunThread({ ctx, viewRun, approvals, wfSteps, curPhase }
               )}
             </article>
           )}
-          <ThinkingChain canResume={r === viewRun && ctx.canResume} events={r.events} messages={thinkingMsgs} onResume={r === viewRun ? ctx.resumeActiveRun : undefined} />
           {showLive && (
             <article className="msg3 assistant">
-              <div className="msg3-head"><span>⬡ T.S.A</span><time></time></div>
+              <div className="msg3-head"><span>霄</span><time></time></div>
               <div className="msg3-body"><MarkdownText text={liveReply.content} /><span className="msg-caret" /></div>
               <button className="msg-copy" onClick={() => void navigator.clipboard.writeText(liveReply.content)} title={t("common.copy")}>{t("common.copy")}</button>
             </article>
           )}
           {r.output && (
             <article className="msg3 assistant durable-output">
-              <div className="msg3-head"><span>⬡ T.S.A</span><time>{rel(r.output.createdAt)}</time></div>
+              <div className="msg3-head"><span>霄</span><time>{rel(r.output.createdAt)}</time></div>
               <div className="msg3-body"><MarkdownText text={r.output.text} /></div>
             </article>
           )}
         </div>
         );
       })}
-      {/* CURRENT EXECUTION — live workflow stages; terminal runs keep
-          their step record inside the collapsed thinking box instead */}
-      {wfSteps.length > 0 && !["completed", "failed", "cancelled", "timed_out"].includes(viewRun.status) && (
-        <article className="msg3 exec">
-          <div className="msg3-head"><span className="mod-title">{t("sun.current-execution")}</span><em>{statusLabel(viewRun.status)}</em></div>
-          <div className="exec-steps plan">
-            {wfSteps.map((st, i) => (
-              <div className={`plan-step ${st.status} ${st.status === "running" ? "current" : ""}`} key={i}>
-                <span className="plan-num">{st.status === "completed" || st.status === "verified" ? "✓" : i + 1}</span>
-                <div className="plan-body">
-                  <strong>{st.stage}</strong>
-                  <em>{st.wf} · {st.status === "interrupted" && isBlocked ? t("sun.waiting-approval") : stageLabel(st.status)}{st.duration ? ` · ${st.duration}` : ""}</em>
-                </div>
-              </div>
-            ))}
-          </div>
-        </article>
-      )}
-
       {/* TASK OUTPUTS — shown for completed/failed/cancelled alike;
           preview rides the existing readArtifact contract; references
           stay opaque (artifactId copied, paths never concatenated) */}
-      {viewRun.artifacts.length > 0 && (
+      {viewRun && viewRun.artifacts.length > 0 && (
         <article className="msg3 artifacts">
           <div className="msg3-head"><span className="mod-title">{t("sun.task-outputs")}</span><em></em></div>
           <div className="artifact-rows">
@@ -166,10 +138,22 @@ export default function RunThread({ ctx, viewRun, approvals, wfSteps, curPhase }
           </div>
         </article>
       )}
-      {viewRun.failure && !isBlocked && <article className="msg3 error"><div className="msg3-body">{viewRun.failure.message}</div></article>}
+      {viewRun?.failure && !isBlocked && <article className="msg3 error"><div className="msg3-body">{viewRun.failure.message}</div></article>}
       {thread.hasNew && (
         <button className="scroll-pill" onClick={thread.toBottom} type="button">{t("thread.new-content")} ↓</button>
       )}
     </div>
-  );
+    <form className="chat-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
+      {error && <p role="alert">{error}</p>}
+      <textarea aria-label={t("sun.chat-hint")} placeholder={t("sun.chat-hint")} rows={2} value={draft.text}
+        onChange={e => setDraft({ ...draft, text: e.target.value })}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+        }} />
+      {active ? <button type="button" className="btn secondary" disabled={active.status === "cancelling"}
+        onClick={() => void ctx.controller.cancelRun(active.runId).catch(ctx.reportError)}>{t("composer.stop")}</button>
+        : <button className="btn primary" aria-label={t("composer.send-enter")} disabled={sending || !draft.text.trim() || !sessionId}>
+          <Icon name="send" size={16} /></button>}
+    </form>
+  </>;
 }

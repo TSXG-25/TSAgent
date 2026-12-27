@@ -548,6 +548,7 @@ class SqliteRuntimeStore:
                     repository_root TEXT NOT NULL DEFAULT '',
                     scope_requested INTEGER NOT NULL DEFAULT 0,
                     aelia_managed INTEGER NOT NULL DEFAULT 0,
+                    working_commit TEXT NOT NULL DEFAULT '',
                     allowed_paths_json TEXT NOT NULL DEFAULT '[]',
                     verification_command TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (tenant_id, task_id),
@@ -1210,6 +1211,7 @@ class SqliteRuntimeStore:
             item_columns = {row["name"] for row in connection.execute("PRAGMA table_info(work_items)")}
             for name, default in (
                 ("baseline_commit", "''"),
+                ("working_commit", "''"),
                 ("repository_root", "''"),
                 ("allowed_paths_json", "'[]'"),
                 ("verification_command", "''"),
@@ -2003,7 +2005,8 @@ class SqliteRuntimeStore:
             return self._task_contract(row)
 
     def create_work_item(
-        self, tenant_id: str, user_id: str, request_id: str, original_text: str
+        self, tenant_id: str, user_id: str, request_id: str, original_text: str, *,
+        workspace_id: str = "", repository_root: str = "", baseline_commit: str = "",
     ) -> WorkItemRecord:
         with self._write_transaction() as connection:
             existing = connection.execute(
@@ -2012,7 +2015,7 @@ class SqliteRuntimeStore:
                 (tenant_id, user_id, request_id),
             ).fetchone()
             if existing is not None:
-                if existing["original_text"] != original_text:
+                if existing["original_text"] != original_text or (workspace_id and existing["workspace_id"] != workspace_id):
                     raise DurableStoreError(
                         StoreErrorCode.IDEMPOTENCY_CONFLICT,
                         "work item request was already used with different text",
@@ -2031,11 +2034,14 @@ class SqliteRuntimeStore:
             connection.execute(
                 """
                 INSERT INTO work_items
-                    (tenant_id, user_id, task_id, request_id, original_text, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (tenant_id, user_id, task_id, request_id, original_text, created_at, updated_at,
+                     repository_root, baseline_commit)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (tenant_id, user_id, task_id, request_id, original_text, now, now),
+                (tenant_id, user_id, task_id, request_id, original_text, now, now, repository_root, baseline_commit),
             )
+            if workspace_id:
+                self._assign_session_workspace_tx(connection, tenant_id, session_id, workspace_id)
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
     def list_work_items(
@@ -2075,9 +2081,81 @@ class SqliteRuntimeStore:
             self._ensure_open()
             return self._read_work_item(self._connection, tenant_id, user_id, task_id)
 
+    def prepare_work_item(
+        self, tenant_id: str, user_id: str, task_id: str, *, prompt: str, note: str,
+        workspace_id: str, repository_root: str, baseline_commit: str, rewind_base: str,
+        improve_run_id: str, rewind_draft: str | None,
+    ) -> WorkItemRecord:
+        """Edit the instruction before planning. Moving the adopted pointer never rewrites the user's checkout."""
+        with self._write_transaction() as connection:
+            item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            if item.repository_root and item.repository_root != repository_root:
+                raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "work item already belongs to a repository")
+            self._assign_session_workspace_tx(connection, tenant_id, item.session_id, workspace_id)
+            adopted = item.adopted_verification_run_id
+            working = item.working_commit
+            if improve_run_id:
+                receipt = self.get_work_item_verification(tenant_id, task_id, improve_run_id)
+                if receipt.exit_code:
+                    raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "choose a passing version to improve")
+                working = receipt.candidate_commit if improve_run_id != adopted else ""
+            elif rewind_draft is not None:
+                # Editing an optimization restores its draft base without adopting it.
+                working, adopted = rewind_base, rewind_draft or None
+            elif rewind_base:
+                working = ""
+                adopted = None
+                if rewind_base != item.baseline_commit:
+                    row = connection.execute(
+                        """SELECT run_id FROM work_item_verifications
+                           WHERE tenant_id=? AND task_id=? AND exit_code=0 AND candidate_commit=?""",
+                        (tenant_id, task_id, rewind_base),
+                    ).fetchone()
+                    if row is None:
+                        raise DurableStoreError(StoreErrorCode.INVALID_ARGUMENT, "missing verified start version")
+                    adopted = row["run_id"]
+            connection.execute("DELETE FROM work_item_plans WHERE tenant_id=? AND task_id=?", (tenant_id, task_id))
+            connection.execute(
+                """UPDATE work_items SET goal=?, next_step=?, repository_root=?, baseline_commit=?,
+                   adopted_verification_run_id=?, working_commit=?, allowed_paths_json='[]', verification_command='', aelia_managed=0,
+                   scope_requested=1, updated_at=? WHERE tenant_id=? AND task_id=?""",
+                (prompt, note, repository_root, item.baseline_commit or baseline_commit,
+                 adopted, working, _now(), tenant_id, task_id),
+            )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def work_item_plan_proposal(self, tenant_id: str, run_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._connection.execute(
+                """SELECT payload_json FROM run_events
+                   WHERE tenant_id=? AND run_id=? AND event_type='project.planned'""",
+                (tenant_id, run_id),
+            ).fetchone()
+            return json.loads(row["payload_json"]) if row else {}
+
+    def work_item_run_requests(self, tenant_id: str, task_id: str) -> dict[str, str]:
+        """Load the recorded prompts and bases in one query without materializing run snapshots."""
+        with self._lock:
+            rows = self._connection.execute(
+                _WORK_ITEM_TASKS + """
+                SELECT run.run_id, intent.external_reference FROM run_heads run
+                JOIN item_tasks t ON t.task_id=run.task_id
+                JOIN idempotency_ledger intent ON intent.tenant_id=run.tenant_id AND intent.run_id=run.run_id
+                WHERE run.tenant_id=:tenant_id AND run.store_generation=:generation
+                AND intent.operation_type='service.start_run'""",
+                {"tenant_id": tenant_id, "task_id": task_id, "generation": self.store_generation},
+            )
+            return {row["run_id"]:row["external_reference"] for row in rows}
+
     def begin_work_item_plan(self, tenant_id: str, user_id: str, task_id: str, run_id: str) -> WorkItemRecord:
         with self._write_transaction() as connection:
             item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            if item.repository_root and not item.verification_command:
+                connection.execute(
+                    """UPDATE work_items SET scope_requested=1, goal=CASE WHEN goal='' THEN original_text ELSE goal END
+                       WHERE tenant_id=? AND task_id=?""", (tenant_id, task_id),
+                )
+                item = self._read_work_item(connection, tenant_id, user_id, task_id)
             connection.execute(
                 """INSERT INTO work_item_plans (tenant_id, task_id, run_id) VALUES (?, ?, ?)
                    ON CONFLICT(tenant_id, task_id) DO UPDATE SET run_id = excluded.run_id""",
@@ -2315,6 +2393,8 @@ class SqliteRuntimeStore:
         )
 
     def work_item_base_commit(self, tenant_id: str, item: WorkItemRecord) -> str:
+        if item.working_commit:
+            return item.working_commit
         if item.adopted_verification_run_id is None:
             return item.baseline_commit
         return self.get_work_item_verification(
@@ -2369,7 +2449,7 @@ class SqliteRuntimeStore:
                     StoreErrorCode.INVALID_ARGUMENT,
                     "choose a verification that passed for this work item",
                 )
-            if current.adopted_verification_run_id == run_id:
+            if current.adopted_verification_run_id == run_id and not current.working_commit:
                 return current
             connection.execute(
                 """INSERT OR IGNORE INTO work_item_result_reviews (tenant_id, run_id)
@@ -2379,7 +2459,7 @@ class SqliteRuntimeStore:
             )
             connection.execute(
                 """
-                UPDATE work_items SET adopted_verification_run_id = ?, updated_at = ?
+                UPDATE work_items SET adopted_verification_run_id = ?, working_commit = '', updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
                 (run_id, _now(), tenant_id, user_id, task_id),
@@ -2460,6 +2540,7 @@ class SqliteRuntimeStore:
             allowed_paths=tuple(json.loads(row["allowed_paths_json"])),
             scope_requested=bool(row["scope_requested"]),
             aelia_managed=bool(row["aelia_managed"]),
+            working_commit=row["working_commit"],
             verification_command=row["verification_command"],
         )
 
@@ -3500,7 +3581,7 @@ class SqliteRuntimeStore:
         base_version_id: str = "",
     ) -> "PersonaDraftRecord":
         with self._write_transaction() as connection:
-            connection.execute(
+            row = connection.execute(
                 """
                 INSERT INTO persona_drafts
                     (tenant_id, user_id, core_json, expression_json,
@@ -3512,6 +3593,7 @@ class SqliteRuntimeStore:
                     base_version_id = excluded.base_version_id,
                     updated_at = excluded.updated_at,
                     store_generation = excluded.store_generation
+                RETURNING *
                 """,
                 (
                     _require_text(tenant_id, "tenant_id"),
@@ -3522,8 +3604,8 @@ class SqliteRuntimeStore:
                     _now(),
                     self.store_generation,
                 ),
-            )
-        return self.get_persona_draft(tenant_id, user_id)
+            ).fetchone()
+            return self._persona_draft_contract(row)
 
     def publish_persona_version(
         self,
@@ -4909,6 +4991,7 @@ class SqliteRuntimeStore:
         *,
         role: str = "member",
         planet: str = "",
+        initial_summary: str = "",
     ) -> "SessionHead":
         """Idempotent session registration; every scope-ful write path
         calls this so sessions exist as first-class entities. A non-empty
@@ -4943,9 +5026,18 @@ class SqliteRuntimeStore:
                         ).fetchone()
                     )
                 return self._session_contract(row)
-            return self._insert_session_tx(
+            head = self._insert_session_tx(
                 connection, tenant_id, session_id, str(user_id), role=str(role), planet=planet,
             )
+            if initial_summary:
+                # The fork inherits context only. It has no local Runs to skip.
+                connection.execute(
+                    """INSERT INTO session_summaries
+                       (tenant_id, session_id, through_updated_at, through_run_id, summary, created_at)
+                       VALUES (?, ?, '', '', ?, ?)""",
+                    (tenant_id, session_id, initial_summary, _now()),
+                )
+            return head
 
     def _insert_session_tx(
         self,
@@ -8272,6 +8364,7 @@ class SqliteRuntimeStore:
         limit: int = 50,
         after_updated_at: str | None = None,
         after_run_id: str | None = None,
+        before: tuple[str, str] | None = None,
     ) -> tuple[str, ...]:
         """Bounded conversation read, strictly inside the owning session."""
         cutoff = ""
@@ -8281,6 +8374,9 @@ class SqliteRuntimeStore:
                 "AND (updated_at > ? OR (updated_at = ? AND run_id > ?)) "
             )
             params.extend([after_updated_at, after_updated_at, after_run_id])
+        if before:
+            cutoff += "AND (updated_at, run_id) < (?, ?) "
+            params.extend(before)
         params.append(limit)
         with self._lock:
             self._ensure_open()

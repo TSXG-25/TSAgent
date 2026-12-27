@@ -92,6 +92,11 @@ class TestStore:
             "ha-tenant", "ha-user", '{"name":"霄"}', '{"verbosity":"brief"}'
         )
         assert json.loads(d.expression_json)["verbosity"] == "brief"
+        revised = store.upsert_persona_draft(
+            "ha-tenant", "ha-user", d.core_json, '{"verbosity":"detailed"}'
+        )
+        assert revised == store.get_persona_draft("ha-tenant", "ha-user")
+        assert json.loads(revised.expression_json)["verbosity"] == "detailed"
 
     def test_suggestion_dedupe_same_field(self, tmp_path):
         store = _store_at(tmp_path)

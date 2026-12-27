@@ -74,13 +74,17 @@ def encode_request_reference(
 
 def _request_record(read: RunReadSnapshot) -> dict[str, Any]:
     intent = read.start_intent
-    if intent is None or not intent.external_reference.startswith(_REQUEST_PREFIX):
+    return decode_request_reference(intent.external_reference if intent else "")
+
+
+def decode_request_reference(reference: str) -> dict[str, Any]:
+    if not reference.startswith(_REQUEST_PREFIX):
         raise AgentServiceError(
             ServiceErrorCode.RUN_NOT_FOUND,
             "Run has no public Service ownership record",
         )
     try:
-        record = json.loads(intent.external_reference[len(_REQUEST_PREFIX) :])
+        record = json.loads(reference[len(_REQUEST_PREFIX) :])
     except (TypeError, ValueError, json.JSONDecodeError) as error:
         raise AgentServiceError(
             getattr(

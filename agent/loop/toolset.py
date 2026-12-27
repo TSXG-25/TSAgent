@@ -197,6 +197,7 @@ def build_toolset(
     mcp_tools: Sequence[Any] = (),
     delegation_depth: int = 0,
     writing_revision: bool = False,
+    chat_only: bool = False,
     memory_scope: str = "",
 ) -> dict[str, LoopTool]:
     """Build the per-Run tool catalog under the intent-derived authorization."""
@@ -291,6 +292,12 @@ def build_toolset(
             )
     except ImportError:
         pass
+
+    if chat_only:
+        return {
+            name: tool for name, tool in tools.items()
+            if name in _WEB_TOOLS or tool.permission_scope == "network"
+        }
 
     for exposed in mcp_tools:
         writes = exposed.spec.name == "excel" and exposed.tool_name not in {

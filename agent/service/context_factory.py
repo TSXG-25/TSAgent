@@ -23,7 +23,7 @@ class ServiceContextFactory:
         store: SqliteRuntimeStore,
         *,
         workspace_root: Path | None = None,
-        workspace_for_run: Callable[[str, str, str], Path] | None = None,
+        workspace_for_run: Callable[[str, str, str], Path | None] | None = None,
         writer_id: str | None = None,
     ) -> None:
         self.workspace_root = workspace_root.resolve() if workspace_root else None
@@ -136,7 +136,16 @@ class ServiceContextFactory:
             context.model_configuration = request_model_configuration(admitted)
             context.animation = request_animation(admitted)
             context.writing = request_writing(admitted)
-        if isinstance(request, StartRunRequest) and request.origin_planet == "sun" and request.user_utterance:
+        # Resume requests have no start metadata. Reuse the original surface's
+        # tool permissions even after restarting the service.
+        if isinstance(request, StartRunRequest):
+            context.chat_only = request.metadata.get("chat_only") is True
+        elif admitted is not None:
+            from .run_projector import _request_record
+
+            context.chat_only = _request_record(admitted)["metadata"].get("chat_only") is True
+        if (isinstance(request, StartRunRequest) and request.origin_planet == "sun"
+                and request.user_utterance and not context.chat_only):
             from agent.work_item_chat import WorkItemChat
 
             context.work_item_chat = WorkItemChat(

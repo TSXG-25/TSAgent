@@ -167,6 +167,7 @@ def _orch(tmp_path):
         run_context=SimpleNamespace(
             writing=None,
             desktop_target=None,
+            chat_only=False,
             desktop=None,
             workspace=workspace,
             cancellation_view=None,

@@ -68,6 +68,7 @@ def test_workspace_context_contract_failure_is_not_silently_emptied() -> None:
         run_context=SimpleNamespace(
             writing=None,
             workspace=BrokenWorkspace(),
+            chat_only=False,
             durable_store_view=None,
             repository_indexer=None,
         ),

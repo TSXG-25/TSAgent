@@ -102,7 +102,7 @@ test("opening an internal run without a destination keeps its session when Omni 
   vi.spyOn(service, "listSessions").mockResolvedValue([ordinary]);
   const { container } = render(<MemoryRouter initialEntries={["/w/mars"]}><App /><RoutePath /></MemoryRouter>);
   fireEvent.click(await screen.findByTitle(t("app.open-run") + " · " + run.runId));
-  await waitFor(() => expect(container.querySelector(".task-run")?.textContent).toBe(run.runId.replace("run-", "#")));
+  await waitFor(() => expect(container.querySelector(".omni-chat .sess-run")?.getAttribute("data-run")).toBe(run.runId));
   expect(screen.getByLabelText("current route").textContent).toBe("/w/sun");
   expect(getWorkspaceRunId(service.identity.tenantId, internal, "sun")).toBe(run.runId);
 });

@@ -32,24 +32,17 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   const mounted = mount();
   await screen.findByRole("link", { name: /Another idea/ });
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "  Repair search  " } });
-  fireEvent.click(button(t("wi.capture")));
-  await screen.findByRole("region", { name: t("wi.detail") });
-  await waitFor(() => expect(document.querySelector("blockquote")?.textContent).toBe("  Repair search  "));
+  expect(button(t("wi.prepare")).hasAttribute("disabled")).toBe(true);
+  await screen.findByRole("option", { name: /Project A/ });
+  fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
   expect(pending("Another idea")).toBeUndefined();
   expect(dispatch).not.toHaveBeenCalled();
-  fireEvent.click(button(t("wi.begin")));
-  await screen.findByLabelText(t("wi.repo"));
-  fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
-  fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Fix the index" } });
+  fireEvent.click(screen.getByLabelText(t("wi.manage")));
   fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "src/index.py\ntests/test_index.py" } });
   fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "pytest -q" } });
-  fireEvent.click(button(t("wi.confirm")));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.dispatch") }));
-  expect(dispatch).not.toHaveBeenCalled();
-  fireEvent.click(button(t("common.cancel")));
-  expect(dispatch).not.toHaveBeenCalled();
-  fireEvent.click(button(t("wi.dispatch")));
-  fireEvent.click(button(t("wi.authorize")));
+  fireEvent.click(button(t("wi.confirmWork")));
   await screen.findByText(t("wi.passed"));
   const [item] = (await service.listWorkItems()).filter((i) => i.taskId !== first.taskId);
   expect(item!.allowedPaths).toEqual(["src/index.py", "tests/test_index.py"]);
@@ -68,8 +61,11 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   mounted.unmount();
   mount(workItemLink(item!.taskId));
   await screen.findByText(t("wi.adopted-base"));
-  fireEvent.click(button(t("wi.continue")));
-  fireEvent.click(button(t("wi.authorize")));
+  fireEvent.click(button(t("wi.improve")));
+  fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Index titles too" } });
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  fireEvent.click(button(t("wi.confirmWork")));
   await waitFor(async () => expect((await service.getWorkItem(item!)).runs).toHaveLength(2));
   const receipts = (await service.getWorkItem(item!)).verifications;
   expect(receipts[0]!.baseCommit).toBe(receipts[1]!.candidateCommit);
@@ -114,6 +110,7 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   await screen.findByText(t("wsthread.verification-file"));
   expect(screen.getByText("+ edited assertion")).toBeTruthy();
   expect(screen.getByText("one failure")).toBeTruthy();
+  fireEvent.click(document.querySelector(".omni-pending summary")!);
   fireEvent.click(within(pending("Fix result")!).getByRole("button", { name: t("wi.reviewed") }));
   await waitFor(() => expect(pending("Fix result")).toBeUndefined());
   fireEvent.click(document.querySelector<HTMLAnchorElement>(".wi-version a")!);
@@ -160,53 +157,71 @@ test("chat receipt opens the specific work item in the current window", async ()
   }
 });
 
-test("Omni plans locally and imports the result only into the editable scope", async () => {
-  const { service, ctx, mount } = await setup();
-  const item = await service.createWorkItem({ originalText: "Card adventure" });
-  const start = vi.fn();
-  ctx.controller.startRun = start;
-  const dispatch = vi.spyOn(service, "startWorkItem");
-  const read = service.getWorkItem.bind(service);
-  vi.spyOn(service, "getWorkItem").mockImplementation(async (request) => ({
-    ...await read(request),
-    plan: { runId: "plan-run", sessionId: "original-session", status: "completed", text: "Compare two builds" },
-  }));
+async function brief(mount: () => void) {
   mount();
-  fireEvent.click(await screen.findByRole("link", { name: /Card adventure/ }));
-  await screen.findByText("Compare two builds");
-  fireEvent.click(button(t("wi.planRun")));
-  expect(ctx.openRun).toHaveBeenCalledWith("plan-run", "original-session");
-  fireEvent.click(button(t("wi.planStart")));
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: "omni", originPlanet: "sun",
-    metadata: { project_plan: { task_id: item.taskId, public_topic: "", flash_design_review: false } },
-  }));
-  await waitFor(() => expect((button(t("wi.begin")) as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button(t("wi.begin")));
-  const goal = await screen.findByLabelText(t("wi.goal")) as HTMLTextAreaElement;
-  expect(goal.value).toBe("Card adventure");
-  fireEvent.click(button(t("wi.planApply")));
-  expect(goal.value).toBe("Card adventure\n\nCompare two builds");
-  expect(dispatch).not.toHaveBeenCalled();
+  await screen.findByRole("option", { name: /Project A/ });
+  fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "Repair index" } });
+}
+
+test("preparation is optional, planning is mandatory and starts inside Work", async () => {
+  const { service, mount } = await setup();
+  const plan = vi.spyOn(service, "startRun");
+  const run = vi.spyOn(service, "startWorkItem");
+  await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.researchOpt")));
+  fireEvent.click(screen.getByLabelText(t("wi.skillsOpt")));
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  const [item] = await service.listWorkItems();
+  expect(plan).toHaveBeenCalledWith(expect.objectContaining({ sessionId: item!.sessionId, requestText: "Repair index",
+    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false } } }));
+  expect(run).not.toHaveBeenCalled();
+  fireEvent.click(button(t("wi.confirmWork")));
+  await waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ approvedModel: "aelia" })));
 });
 
-test("a managed item hands the decision to Aelia without one-shot approval", async () => {
+test("improving a candidate uses its commit without adopting it", async () => {
   const { service, mount } = await setup();
-  const item = await service.createWorkItem({ originalText: "Lantern adventure" });
-  const dispatch = vi.spyOn(service, "startWorkItem");
-  mount();
-  fireEvent.click(await screen.findByRole("link", { name: /Lantern adventure/ }));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.begin") }));
-  fireEvent.change(await screen.findByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
-  fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "game.html" } });
-  fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "python verify.py" } });
-  fireEvent.click(screen.getByLabelText(t("wi.manage")));
-  fireEvent.click(button(t("wi.confirm")));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.delegate") }));
-  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
-    taskId: item.taskId, approvedModel: "aelia",
-  })));
-  expect(screen.queryByText(t("wi.authorize"))).toBeNull();
+  const adopt = vi.spyOn(service, "adoptWorkItemVersion");
+  await brief(mount);
+  fireEvent.click(button(t("wi.prepare")));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.improve") }));
+  fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Index titles too" } });
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  fireEvent.click(button(t("wi.confirmWork")));
+  const [item] = await service.listWorkItems();
+  await waitFor(async () => expect((await service.getWorkItem(item!)).runs).toHaveLength(2));
+  const result = await service.getWorkItem(item!);
+  expect(adopt).not.toHaveBeenCalled();
+  expect(result.item.adoptedVerificationRunId).toBeNull();
+  expect(result.runs[0]!.baseCommit).toBe(result.verifications[1]!.candidateCommit);
+});
+
+test("editing an older request rewinds to its own base and requires a fresh plan", async () => {
+  const { service, mount } = await setup();
+  const revise = vi.spyOn(service, "reviseWorkItemGoal");
+  await brief(mount);
+  fireEvent.click(button(t("wi.prepare")));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.adopt") }));
+  await screen.findByText(t("wi.adopted-base"));
+  const [item] = await service.listWorkItems();
+  const original = item!.adoptedVerificationRunId;
+  fireEvent.click(button(t("wi.redo")));
+  const goal = screen.getByLabelText(t("wi.goal")) as HTMLTextAreaElement;
+  expect(goal.value).toBe("Repair index");
+  fireEvent.change(goal, { target: { value: "Index only headings" } });
+  fireEvent.click(button(t("wi.rewindGo")));
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(revise).toHaveBeenCalledWith(expect.objectContaining({ rewindRunId: original, newGoal: "Index only headings" }));
+  const changed = await service.getWorkItem(item!);
+  expect(changed.item.adoptedVerificationRunId).toBeNull();
+  expect(changed.item.verificationCommand).toBe("");
+  expect(changed.runs).toHaveLength(1);
+  expect(changed.plan?.prompt).toBe("Index only headings");
 });
 
 test("a saved candidate resumes verification without buying a coding attempt", async () => {
@@ -228,53 +243,46 @@ test("a saved candidate resumes verification without buying a coding attempt", a
   expect(screen.queryByText(t("wi.quota"))).toBeNull();
 });
 
-test("cloud roles require fresh planning consent after changing vendor", async () => {
-  const { service, ctx, mount } = await setup();
-  const item = await service.createWorkItem({ originalText: "Shop contrast" });
-  const start = vi.fn();
-  ctx.controller.startRun = start;
-  mount();
-  fireEvent.click(await screen.findByRole("link", { name: /Shop contrast/ }));
-  fireEvent.change(await screen.findByLabelText(t("wi.planTopic")), { target: { value: "shop" } });
-  const consent = screen.getByRole("checkbox", {name: new RegExp(t("wi.planFlash").slice(0, 7))}) as HTMLInputElement;
-  fireEvent.click(consent);
-  fireEvent.change(screen.getByLabelText(t("wi.planner")), { target: { value: "kimi-k3" } });
-  expect(consent.checked).toBe(false);
-  fireEvent.change(screen.getByLabelText(t("wi.coordinator")), { target: { value: "qwen3.8-max" } });
-  fireEvent.click(consent);
-  fireEvent.click(button(t("wi.planStart")));
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({metadata: {project_plan: {
-    public_topic: "shop", task_id: item.taskId, planner: "kimi-k3", coordinator: "qwen3.8-max",
-    flash_design_review: true, allow_ogrouter: true,
-  }}}));
-});
-
-test("only the selected idea starts, and removing a requirement changes the handoff", async () => {
+test("cloud roles are explicitly enabled and require a public topic", async () => {
   const { service, mount } = await setup();
-  const ideas = await Promise.all(["旅行相册和公开分享", "露营清单", "咖啡日记"].map(originalText =>
-    service.createWorkItem({ originalText })));
-  mount(workItemLink(ideas[0]!.taskId));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.begin") }));
-  const field = await screen.findByLabelText(t("wi.goal")) as HTMLTextAreaElement;
-  fireEvent.change(field, { target: { value: "旅行相册" } });
-  fireEvent.click(button("+ " + t("wi.outOfScope")));
-  fireEvent.change(field, { target: { value: field.value + "不联网" } });
-  fireEvent.click(button("+ " + t("wi.success")));
-  fireEvent.change(field, { target: { value: field.value + "可离线打开" } });
-  const goal = field.value;
-  fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
-  fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "src" } });
-  fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "pytest" } });
-  fireEvent.click(button(t("wi.confirm")));
-  const card = await screen.findByRole("region", { name: t("wi.goalCard") });
-  expect(card.textContent).toContain(goal);
-  expect(card.textContent).not.toContain("公开分享");
-  const started = (await service.listWorkItems()).filter(item => item.scopeRequested);
-  expect(started.map(i => i.taskId)).toEqual([ideas[0]!.taskId]);
-  expect(started[0]!.goal).toBe(goal);
+  const plan = vi.spyOn(service, "startRun");
+  await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.planFlash")));
+  expect(button(t("wi.prepare")).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText(t("wi.planTopic")), { target: { value: "Index" } });
+  fireEvent.change(screen.getByLabelText(t("wi.planner")), { target: { value: "kimi-k3" } });
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(plan.mock.calls[0]![0].metadata?.project_plan).toMatchObject({
+    flash_design_review: true, public_topic: "Index", planner: "kimi-k3", allow_ogrouter: true,
+  });
 });
 
-test("G1 delivery card renders single card face, opens key outputs with folded gaps, and shows wave running state", async () => {
+test("saving an idea does not plan or dispatch it", async () => {
+  const { service, mount } = await setup();
+  const run = vi.spyOn(service, "startRun");
+  await brief(mount);
+  fireEvent.click(button(t("wi.keep")));
+  await screen.findByLabelText(t("wi.goal"));
+  expect(run).not.toHaveBeenCalled();
+  const [item] = await service.listWorkItems();
+  expect(item!.scopeRequested).toBe(false);
+  expect(item!.repositoryRoot).toBe("/projects/a");
+});
+
+test("a rejected submission keeps the draft and retry does not duplicate Work", async () => {
+  const { service, mount } = await setup();
+  vi.spyOn(service, "startRun").mockRejectedValueOnce(new Error("offline"));
+  await brief(mount);
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText("offline");
+  expect((screen.getByLabelText(t("wi.idea")) as HTMLTextAreaElement).value).toBe("Repair index");
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(await service.listWorkItems()).toHaveLength(1);
+});
+
+test("Research is folded under project information and opens the original Run", async () => {
   const { service, ctx, mount } = await setup();
   const created = await service.createWorkItem({ originalText: "调研个人知识库架构" });
   const baseGet = service.getWorkItem.bind(service);
@@ -303,71 +311,10 @@ test("G1 delivery card renders single card face, opens key outputs with folded g
     },
   });
   mount(workItemLink(created.taskId));
-  const card = await screen.findByRole("region", { name: t("wi.deliveryCard") });
-  // Collapsed card face shows only concise summary, gap count & cost
-  expect(card.textContent).toContain("已核验 4 条原文事实");
-  expect(card.textContent).toContain("¥0.0027");
-  expect(screen.queryByRole("button", { name: t("wi.deliveryOpen") })).toBeNull();
-  // Click card to expand key outputs only
-  fireEvent.click(within(card).getByRole("button", { expanded: false }));
-  expect(card.textContent).toContain("采用本地 Markdown 与 SQLite 索引分离架构");
-  // Deduplicated gaps are folded inside <details> by default
-  const gapsFold = card.querySelector<HTMLDetailsElement>(".wi-gaps-fold")!;
-  expect(gapsFold.open).toBe(false);
-  expect(gapsFold.querySelectorAll("li")).toHaveLength(1);
-  expect(gapsFold.textContent).toContain("多端同步冲突");
-  expect(gapsFold.textContent).not.toContain("建议下一轮查询");
-  fireEvent.click(screen.getByRole("button", { name: t("wi.deliveryOpen") }));
+  await screen.findByText(t("wi.projectInfo"));
+  expect(screen.queryByText(/已核验 4 条原文事实/)).toBeNull();
+  fireEvent.click(button(t("wi.deliveryReport")));
   expect(ctx.openRun).toHaveBeenCalledWith("run-research-1", "sess-sun-1");
-});
-
-test("Omni work item shows pulsing running badge while active and starts collaborative research", async () => {
-  const { service, ctx, mount } = await setup();
-  const run = { runId: "research-1", sessionId: "omni", status: "active" };
-  const startRun = vi.fn().mockImplementation(async () => {
-    Object.assign(ctx, { runs: [run] });
-    return run;
-  });
-  ctx.controller.startRun = startRun;
-  const created = await service.createWorkItem({ originalText: "调研个人 Agent 协调架构" });
-  mount(workItemLink(created.taskId));
-  fireEvent.change(await screen.findByLabelText(t("wi.researchTopic")), { target: { value: "个人 Agent 协调架构与 Skills" } });
-  fireEvent.change(screen.getByLabelText(t("wi.researchGoals")), { target: { value: "派工机制\n独立验收" } });
-  fireEvent.click(screen.getByLabelText(t("wi.researchFlash")));
-  fireEvent.click(screen.getByRole("button", { name: t("wi.researchStart") }));
-  await waitFor(() => expect(startRun).toHaveBeenCalledWith({
-    sessionId: "omni",
-    originPlanet: "sun",
-    requestText: t("wi.research"),
-    metadata: {
-      project_research: {
-        task_id: created.taskId,
-        public_topic: "个人 Agent 协调架构与 Skills",
-        collaborative: true,
-        allow_flash: true,
-        goal_items: ["派工机制", "独立验收"],
-      },
-    },
-  }));
-  // Wave-gradient running indicator appears immediately when launched
-  expect((await screen.findByRole("status")).textContent).toContain(t("wi.running"));
-  expect((button(t("wi.researchStart")) as HTMLButtonElement).disabled).toBe(true);
-});
-
-test("a failed research submission leaves no phantom run, and restart is explicit", async () => {
-  const { service, ctx, mount } = await setup();
-  const start = vi.fn().mockRejectedValue(new Error("Rejected research"));
-  ctx.controller.startRun = start;
-  const item = await service.createWorkItem({ originalText: "游戏测试" });
-  Object.assign(ctx, { runs: [{ runId: "unrelated", sessionId: "omni", status: "active" }] });
-  mount(workItemLink(item.taskId));
-  fireEvent.change(await screen.findByLabelText(t("wi.researchTopic")), { target: { value: "RPG" } });
-  fireEvent.click(screen.getByLabelText(t("wi.researchFresh")));
-  fireEvent.click(button(t("wi.researchStart")));
-  await screen.findByText("Rejected research");
-  expect(start.mock.calls[0]![0].metadata.project_research.fresh).toBe(true);
-  expect(screen.queryByText(t("wi.running"))).toBeNull();
-  expect((button(t("wi.researchStart")) as HTMLButtonElement).disabled).toBe(false);
 });
 
 test("morning brief collapsible bar renders summary and notifications", async () => {
@@ -431,28 +378,20 @@ test("a running item's stop button calls stopWorkItem", async () => {
   const stop = vi.spyOn(service, "stopWorkItem");
   vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
   mount(workItemLink(item.taskId));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.stop-item") }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.pause") }));
   await waitFor(() => expect(stop).toHaveBeenCalledWith({ taskId: item.taskId }));
 });
 
-test("delivery card submit of a one-line follow-up calls continueWorkItem", async () => {
-  const { service, mount } = await setup();
-  const item = await service.createWorkItem({ originalText: "research delivery" });
-  await service.confirmWorkItem({ taskId: item.taskId, goal: "Research", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
-  const detail = await service.getWorkItem(item);
-  detail.delivery = {
-    runId: "run-delivery", sessionId: item.sessionId, status: "completed",
-    summary: "公开调研「锁机制」：已核验 3 条原文事实", factsCount: 3, skillsCount: 0,
-    gaps: [], costMicroCny: 800, nextStep: "", reportText: "",
-  };
-  vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
-  const cont = vi.spyOn(service, "continueWorkItem");
-  mount(workItemLink(item.taskId));
-  fireEvent.click(await screen.findByText(/公开调研「锁机制」/));
-  const input = await screen.findByLabelText(t("wi.continue-placeholder"));
-  fireEvent.change(input, { target: { value: "再补一轮部署方式的调研" } });
-  fireEvent.click(button(t("wi.continue-send")));
-  await waitFor(() => expect(cont).toHaveBeenCalledWith(expect.objectContaining({
-    taskId: item.taskId, instruction: "再补一轮部署方式的调研",
-  })));
+test("Chat sends without a folder or a project plan", async () => {
+  const { ctx, service, mount } = await setup();
+  const start = vi.fn().mockResolvedValue({});
+  ctx.controller.startRun = start;
+  const list = vi.spyOn(service, "listWorkspaces");
+  mount("/w/sun?tab=chat");
+  fireEvent.change(screen.getByLabelText(t("sun.chat-hint")), { target: { value: "How is the weather?" } });
+  fireEvent.click(button(t("composer.send-enter")));
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ sessionId: "omni", requestText: "How is the weather?",
+    originPlanet: "sun", metadata: { chat_only: true } }));
+  expect(list).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText(t("wi.repo"))).toBeNull();
 });

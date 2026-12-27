@@ -462,6 +462,11 @@ class StartRunRequest:
         )
         if not isinstance(self.request_text, str) or not self.request_text.strip():
             raise ValueError("request_text must be a non-empty string")
+        if "chat_only" in self.metadata and (
+            self.metadata["chat_only"] is not True or len(self.metadata) != 1 or self.origin_planet != "sun"
+            or not self.user_utterance or self.task_id or self.view_ids or self.context_refs
+        ):
+            raise ValueError("Chat requires a direct Omni conversation without project actions")
         if "project_plan" in self.metadata:
             spec = self.metadata["project_plan"]
             if (self.origin_planet != "sun" or not self.user_utterance or self.task_id
@@ -471,6 +476,9 @@ class StartRunRequest:
             topic = spec.get("public_topic", "")
             if not isinstance(topic, str) or len(topic) > 120:
                 raise ValueError("Expected a public topic up to 120 characters")
+            for option in ("research", "skills", "examples"):
+                if not isinstance(spec.get(option, False), bool):
+                    raise ValueError(f"project_plan.{option} must be boolean")
             cloud = spec.get("flash_design_review", False)
             if not isinstance(cloud, bool) or (cloud and not topic.strip()):
                 raise ValueError("Flash requires an explicit public topic")
@@ -803,14 +811,19 @@ class _WorkItemRequest:
 @dataclass(frozen=True)
 class CreateWorkItemRequest(_WorkItemRequest):
     original_text: str
+    workspace_id: str = ""
+    initialize_git: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
         _required_identifier(self.original_text, "original_text")
+        if not isinstance(self.initialize_git, bool) or (self.initialize_git and not self.workspace_id):
+            raise ValueError("Git initialization requires an explicit folder")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "CreateWorkItemRequest":
-        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["original_text"])
+        return cls(value["tenant_id"], value["user_id"], value["request_id"], value["original_text"],
+                   value.get("workspace_id", ""), value.get("initialize_git", False))
 
 
 @dataclass(frozen=True)
@@ -933,6 +946,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
     allowed_paths: tuple[str, ...]
     verification_command: str
     aelia_managed: bool = False
+    plan_run_id: str = ""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -953,7 +967,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
             value["workspace_id"], value["goal"], value["allowed_paths"], value["verification_command"],
-            value.get("aelia_managed", False),
+            value.get("aelia_managed", False), value.get("plan_run_id", ""),
         )
 
 
@@ -974,6 +988,7 @@ class WorkItemSummary:
     scope_requested: bool
     verification_command: str
     aelia_managed: bool
+    working_commit: str = ""
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -990,6 +1005,7 @@ class WorkItemSummary:
             "workspace_id": self.workspace_id,
             "scope_requested": self.scope_requested,
             "aelia_managed": self.aelia_managed,
+            "working_commit": self.working_commit,
             "allowed_paths": list(self.allowed_paths),
             "verification_command": self.verification_command,
         }
@@ -1044,10 +1060,15 @@ class ReviseWorkItemGoalRequest(WorkItemLookupRequest):
     new_goal: str
     revision_note: str = ""
     cancelled_steps: tuple[str, ...] = ()
+    rewind_run_id: str = ""
+    workspace_id: str = ""
+    improve_run_id: str = ""
 
     def __post_init__(self) -> None:
         super().__post_init__()
         _required_identifier(self.new_goal, "new_goal")
+        if self.rewind_run_id and self.improve_run_id:
+            raise ValueError("Choose either rewind or improve")
         if not isinstance(self.revision_note, str):
             raise TypeError("revision_note must be a string")
         if not isinstance(self.cancelled_steps, (tuple, list)):
@@ -1059,6 +1080,7 @@ class ReviseWorkItemGoalRequest(WorkItemLookupRequest):
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
             value["new_goal"], value.get("revision_note", ""), tuple(value.get("cancelled_steps", ())),
+            value.get("rewind_run_id", ""), value.get("workspace_id", ""), value.get("improve_run_id", ""),
         )
 
 
@@ -1140,6 +1162,8 @@ class WorkItemRunSummary(_ToDictMixin):
     status: RunStatus
     updated_at: str
     progress: dict[str, JSONValue] | None = None
+    prompt: str = ""
+    base_commit: str = ""
 
 
 @dataclass(frozen=True)
@@ -1167,6 +1191,10 @@ class WorkItemDetail:
     plan_session_id: str = ""
     plan_status: str = ""
     plan_text: str = ""
+    plan_prompt: str = ""
+    plan_options: dict[str, bool] = field(default_factory=dict)
+    plan_paths: tuple[str, ...] = ()
+    plan_command: str = ""
     delivery: WorkItemDeliverySummary | None = None
 
     def to_dict(self) -> dict[str, JSONValue]:
@@ -1176,6 +1204,10 @@ class WorkItemDetail:
             "plan_session_id": self.plan_session_id,
             "plan_status": self.plan_status,
             "plan_text": self.plan_text,
+            "plan_prompt": self.plan_prompt,
+            "plan_options": dict(self.plan_options),
+            "plan_paths": list(self.plan_paths),
+            "plan_command": self.plan_command,
             "delivery": self.delivery.to_dict() if self.delivery is not None else None,
             "runs": [run.to_dict() for run in self.runs],
             "verifications": [receipt.to_dict() for receipt in self.verifications],
@@ -1184,13 +1216,14 @@ class WorkItemDetail:
 
 @dataclass(frozen=True)
 class CreateSessionRequest(_ValidatedMixin, _FromDictMixin):
-    """Request to register a session explicitly (auto-created on first run)."""
+    """Register a session, optionally branching a chat before a previous message."""
 
     tenant_id: str
     user_id: str
     session_id: str
     request_id: str
     planet: str = ""
+    fork_before_run_id: str = ""
 
     _required_fields = ('tenant_id', 'user_id', 'session_id', 'request_id')
 

@@ -310,6 +310,10 @@ class PlannerStage:
         # 构建 AgentState
         from agent.llm import llm
         now = datetime.now()
+        run_context = getattr(self._orch, "run_context", None)
+        chat_only = run_context is not None and run_context.chat_only
+        if chat_only:
+            repo_context = ""
         system_content = self._orch._context_builder.render_system_context(now)
         untrusted_context = {
             "long_term_memory": context.get("long_term", ""),
@@ -376,7 +380,6 @@ class PlannerStage:
         # Planner receives only ContextBuilder's narrow fields; it never sees
         # the raw checkpoint payload.
         context_state = runtime_state if runtime_state is not None else state
-        run_context = getattr(self._orch, "run_context", None)
         if run_context is not None and run_context.desktop_target is not None:
             # Explicit, window-scoped runs bypass general intent and cloud routing.
             return state, "LOOP", None
@@ -427,6 +430,14 @@ class PlannerStage:
                 run_context, intent.action.removeprefix("item."), intent.work_item_id, planner_context.work_items,
             )
             return state, "FINISH", answer
+        if chat_only:
+            # Chat delivers an answer. The model still decides when it needs
+            # web tools, but it cannot turn this turn into a project grant.
+            intent = replace(
+                intent, requested_outcomes=(RequestedOutcome.USER_VISIBLE_OUTPUT,),
+                artifact_required=False, delivery_requirements=(), acceptance_criteria=(),
+                write_targets=(), external_effects=(),
+            )
         revision_path = writing.output_path if writing is not None else ""
         revision = bool(revision_path)
         if revision:
@@ -472,12 +483,12 @@ class PlannerStage:
         planner_context.query = user_input
 
         needs = getattr(intent, "context_needs", None) or {}
-        workspace = getattr(run_context, "workspace", None)
+        workspace = None if chat_only else getattr(run_context, "workspace", None)
         # ② Private layer, unconditional: the workspace card (AGENTS.md)
         # declares this territory's rules and the workspace-scoped §〇
         # handoff is the resume anchor — both are tiny by contract and
         # injected regardless of whether the intent asked for memory.
-        card = await asyncio.to_thread(_read_workspace_card, workspace)
+        card = await asyncio.to_thread(_read_workspace_card, workspace) if workspace is not None else ""
         if card:
             untrusted_context["workspace_card"] = card
             state["workspace_card"] = card
@@ -540,7 +551,7 @@ class PlannerStage:
                     )
                 )
                 state["memory_context"] = planning_memory
-        if needs.get("repository"):
+        if not chat_only and needs.get("repository"):
             run_context = getattr(self._orch, "run_context", None)
             repository_indexer = (
                 getattr(run_context, "repository_indexer", None)

@@ -25,6 +25,7 @@ import {
   type ModelEntry,
   type PendingItem,
   type WorkItemDetail,
+  type WorkItemSummary,
   type WorkItemDispatch,
   type WorkItemLookup,
   type WorkItemScope,
@@ -178,6 +179,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
 
   private readonly snapshots = new Map<string, RunSnapshot>();
   private readonly workItems = new Map<string, WorkItemDetail>();
+  private readonly workOrigins = new Map<string, Pick<WorkItemSummary, "adoptedVerificationRunId" | "workingCommit">>();
   private readonly workItemRequests = new Map<string, string>();
   private readonly reviewedResults = new Set<string>();
   private readonly artifacts = new Map<string, ArtifactSummary[]>();
@@ -511,7 +513,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return detail;
   }
 
-  async createWorkItem({ originalText, requestId }: { originalText: string; requestId?: string }) {
+  async createWorkItem({ originalText, requestId, workspaceId }: { originalText: string; requestId?: string; workspaceId?: string; initializeGit?: boolean }) {
     const existing = requestId && this.workItemRequests.get(requestId);
     if (existing) {
       const { item } = this.workItem(existing);
@@ -522,9 +524,15 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const now = new Date().toISOString();
     const item = {
       taskId: `task-${id}`, sessionId: `item-${id}`, originalText, createdAt: now, updatedAt: now,
-      goal: "", nextStep: "", adoptedVerificationRunId: null, baselineCommit: "", repositoryRoot: "", workspaceId: "",
+      goal: "", nextStep: "", adoptedVerificationRunId: null, workingCommit: "", baselineCommit: "", repositoryRoot: "", workspaceId: "",
       allowedPaths: [], scopeRequested: false, aeliaManaged: false, verificationCommand: "",
     };
+    if (workspaceId) {
+      const repo = this.workspaces.find(w => w.workspaceId === workspaceId);
+      if (!repo) throw clientError("INVALID_REQUEST", "Select a project");
+      Object.assign(item, { workspaceId, repositoryRoot: repo.path, baselineCommit: "mock-baseline" });
+      this.sessionWorkspaces.set(item.sessionId, workspaceId);
+    }
     this.workItems.set(item.taskId, { item, runs: [], verifications: [] });
     if (requestId) this.workItemRequests.set(requestId, item.taskId);
     return clone(item);
@@ -573,7 +581,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const snapshot = this.snapshots.get(handle.runId)!;
     if (runs.some((r) => r.runId === handle.runId)) return toHandle(clone(snapshot));
     const now = new Date().toISOString();
-    const adopted = verifications.find((v) => v.runId === item.adoptedVerificationRunId);
+    const { workingCommit, adoptedVerificationRunId } = item;
+    this.workOrigins.set(handle.runId, { workingCommit, adoptedVerificationRunId });
+    const baseCommit = workingCommit || verifications.find(v => v.runId === adoptedVerificationRunId)?.candidateCommit || item.baselineCommit;
     const verify = source?.progress?.stage === "candidate";
     const candidateCommit = verify ? source.progress!.commit : `mock-${handle.runId}`;
     const output = "Mock verification";
@@ -583,9 +593,10 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     this.artifacts.set(handle.runId, []);
     this.events.set(handle.runId, [event(snapshot, 1, `${handle.runId}-checked`, "run_completed", output, "", "success")]);
     runs.unshift({ runId: handle.runId, sessionId: item.sessionId, status: snapshot.status, updatedAt: now,
+      prompt: this.workItem(taskId).plan?.prompt || item.goal, baseCommit,
       progress: source?.progress && { ...source.progress, stage: "candidate", commit: candidateCommit,
         calls: verify ? 0 : 1, parent: source.runId, error: "", detail: "", retryAt: "" } });
-    verifications.unshift({ runId: handle.runId, baseCommit: adopted?.candidateCommit ?? item.baselineCommit,
+    verifications.unshift({ runId: handle.runId, baseCommit,
       candidateCommit, command: item.verificationCommand, exitCode: 0, checkedAt: now });
     return toHandle(clone(snapshot));
   }
@@ -594,6 +605,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const { item, verifications } = this.workItem(taskId);
     if (!verifications.some((v) => v.runId === verificationRunId && v.exitCode === 0)) throw clientError("INVALID_REQUEST", "Choose a passing verification");
     item.adoptedVerificationRunId = verificationRunId;
+    item.workingCommit = "";
     item.updatedAt = new Date().toISOString();
     this.reviewedResults.add(verificationRunId);
     return clone(item);
@@ -629,8 +641,23 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return { primaryTaskId: primary.taskId, mergedTaskId: dup.taskId, item: clone(primary) };
   }
 
-  async reviseWorkItemGoal({ taskId, newGoal, revisionNote = "" }: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }) {
+  async reviseWorkItemGoal({ taskId, newGoal, revisionNote = "", rewindRunId, improveRunId, workspaceId }: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[]; rewindRunId?: string; improveRunId?: string; workspaceId?: string }) {
     const { item } = this.workItem(taskId);
+    const detail = this.workItem(taskId);
+    if (workspaceId) {
+      const repo = this.workspaces.find(w => w.workspaceId === workspaceId);
+      if (!repo) throw clientError("INVALID_REQUEST", "Select a project");
+      Object.assign(item, { workspaceId, repositoryRoot: repo.path, baselineCommit: "mock-baseline",
+        aeliaManaged: false, verificationCommand: "", scopeRequested: true });
+      delete detail.plan;
+    }
+    if (rewindRunId) {
+      Object.assign(item, this.workOrigins.get(rewindRunId));
+    } else if (improveRunId) {
+      const version = detail.verifications.find(v => v.runId === improveRunId && !v.exitCode);
+      if (!version) throw clientError("INVALID_REQUEST", "Choose a passing verification");
+      item.workingCommit = improveRunId === item.adoptedVerificationRunId ? "" : version.candidateCommit;
+    }
     Object.assign(item, { goal: newGoal.trim(), nextStep: revisionNote.trim(), updatedAt: new Date().toISOString() });
     return clone(item);
   }
@@ -1369,6 +1396,14 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       revision: 1,
     });
     snapshot.sessionId = request.sessionId;
+    const spec = request.metadata?.project_plan as Record<string, unknown> | undefined;
+    if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+      const detail = this.workItem(String(spec.task_id));
+      snapshot.status = "completed";
+      detail.plan = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
+        text: request.requestText + "\n\n演示方案 · 修改项目并独立核验", prompt: request.requestText,
+        paths: ["src"], command: "npm test", options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
+    }
     snapshot.taskId = request.taskId || `task-${snapshot.runId}`;
     snapshot.originPlanet = request.originPlanet ?? "";
     if (snapshot.originPlanet === "venus") {

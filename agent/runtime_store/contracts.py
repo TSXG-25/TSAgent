@@ -61,6 +61,7 @@ class WorkItemRecord:
     scope_requested: bool
     verification_command: str
     aelia_managed: bool = False
+    working_commit: str = ""
 
 
 @dataclass(frozen=True)

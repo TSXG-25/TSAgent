@@ -1,7 +1,7 @@
 """Omni chat through the real planner and service with scripted intent decisions."""
 import asyncio
 
-from agent.service.contracts import EventStreamRequest, StartRunRequest
+from agent.service.contracts import CreateSessionRequest, EventStreamRequest, StartRunRequest
 from tests.test_ha_r1_harness import intent, service_at, setup_provider
 
 
@@ -282,3 +282,55 @@ def test_rpg_research_resumes_on_punctuation_and_supplies_planning_context(tmp_p
 
     with closing(SqliteRuntimeStore.open(tmp_path / "runtime.db")) as store:
         asyncio.run(scenario(store))
+
+
+def test_chat_has_no_workspace_or_work_item_commands(monkeypatch, tmp_path):
+    """Even a session with an old project binding must open a workspace-free chat."""
+    from agent.service.run_projector import request_workspace_root
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        try:
+            (tmp_path / "AGENTS.md").write_text("PRIVATE_PROJECT_NOTE")
+            store.create_work_item("t", "u", "idea", "PRIVATE_ITEM")
+            provider = setup_provider(monkeypatch, [
+                ("第一问", intent("第一问", domain="聊天", action="chat")),
+                ("第一问", "答复一"),
+                ("第二问", intent("第二问", domain="聊天", action="chat", context_needs={"repository": True})),
+                ("第二问", "答复二"),
+                ("第三问", intent("第三问", domain="聊天", action="chat")),
+                ("第三问", "答复三"),
+            ])
+            for key, text, expected in [("one", "第一问", "答复一"), ("two", "第二问", "答复二"), ("three", "第三问", "答复三")]:
+                request = StartRunRequest(tenant_id="t", user_id="u", session_id="light", request_id=key,
+                                          origin_planet="sun", metadata={"chat_only": True}, request_text=text)
+                run = await service.start_run(request)
+                async for _ in service.stream_events(EventStreamRequest(
+                    tenant_id="t", user_id="u", session_id="light", run_id=run.run_id, request_id="events-" + key,
+                )):
+                    pass
+                snapshot = store.read_run_snapshot("t", run.run_id, session_id="light")
+                assert snapshot.head.run_status == "COMPLETED" and snapshot.output.text == expected, snapshot
+                assert request_workspace_root(snapshot) == ""
+                if key == "two":
+                    edit_id = run.run_id
+                if key == "one":
+                    assert not store.session_workspace_id("t", "light")
+                    store.upsert_workspace("t", "old-project", path=str(tmp_path))
+                    store.assign_session_workspace("t", "light", "old-project")
+            assert store.session_workspace_id("t", "light") == "old-project"
+            assert "当前是 Chat" in provider.calls[-1]
+            assert all("PRIVATE_ITEM" not in prompt and "PRIVATE_PROJECT_NOTE" not in prompt for prompt in provider.calls)
+            # Editing the middle message must not import its answer or any later history,
+            # even if the original conversation was compacted after that turn.
+            store.write_session_summary("t", "light", through_run_id=run.run_id,
+                                        through_updated_at=snapshot.head.updated_at, summary="包含后续信息")
+            branch = CreateSessionRequest("t", "u", "edited", "fork", planet="sun", fork_before_run_id=edit_id)
+            await service.create_session(branch)
+            assert store.read_session_summary("t", "edited")["summary"] == "用户: 第一问\n助手: 答复一"
+            assert not store.session_workspace_id("t", "edited")
+            assert len(store.list_run_heads("t", "light")) == 3
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())

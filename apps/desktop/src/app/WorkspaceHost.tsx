@@ -39,7 +39,9 @@ export default function WorkspaceHost({ ctx }: { ctx: RunCtx }) {
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
   const refreshWsPath = useCallback(() => {
-    if (!sessionId) return;
+    // Chat needs no directory. Work binds a folder to the selected item,
+    // never to the shared Sun session.
+    if (!sessionId || planet === "sun") return;
     const target = sessionId;
     void ctx.service.resolveSessionWorkspace({
       sessionId: target,
@@ -52,7 +54,7 @@ export default function WorkspaceHost({ ctx }: { ctx: RunCtx }) {
     }).catch(() => {
       if (sessionRef.current === target) setWs(null);
     });
-  }, [ctx.service, sessionId]);
+  }, [ctx.service, sessionId, planet]);
   useEffect(() => {
     setWs((cur) => (cur && cur.sessionId === sessionId ? cur : null));
     refreshWsPath();

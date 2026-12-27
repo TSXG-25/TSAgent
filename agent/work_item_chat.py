@@ -1,8 +1,13 @@
 """Omni's work-item turn. The classifier selects a reference, never execution parameters."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Awaitable, Callable, Mapping
+
+import httpx
 
 from agent.runtime_store import SqliteRuntimeStore
 from agent.security import redact_sensitive_text
@@ -38,9 +43,9 @@ class WorkItemChat:
         collaborative: bool = False,
         max_collab_rounds: int = 3,
         fresh: bool = False,
+        query_kinds: tuple[str, ...] = (),
     ) -> str:
         from datetime import datetime, timezone
-        from pathlib import Path
         from agent.interruption import await_interruptibly
         from agent.project_research import (
             collaborative_research,
@@ -51,9 +56,13 @@ class WorkItemChat:
         )
 
         goal = "\n".join([public_topic.strip(), *(g.strip() for g in goal_items if g.strip())])
-        item = self.store.update_work_item(
-            self.tenant, self.user, task_id, goal=goal, next_step="", draft_if_empty=True,
-        )
+        if query_kinds:
+            # Work already owns the private prompt. A public search topic cannot replace it.
+            item = self.store.get_work_item(self.tenant, self.user, task_id)
+        else:
+            item = self.store.update_work_item(
+                self.tenant, self.user, task_id, goal=goal, next_step="", draft_if_empty=True,
+            )
         checkpoint_path = (
             Path(self.store.path).resolve().parent
             / "research-checkpoints"
@@ -70,6 +79,7 @@ class WorkItemChat:
                     max_rounds=max_collab_rounds,
                     checkpoint_path=checkpoint_path,
                     fresh=fresh,
+                    query_kinds=query_kinds,
                 ),
                 view=ctx.cancellation_view,
             )
@@ -116,36 +126,78 @@ class WorkItemChat:
         from datetime import datetime, timezone
         from agent.interruption import await_interruptibly
         from agent.project_planning import make_plan, prior_research_for_item
+        from agent.project_research import ModelOutputError, network_error
 
         item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
-        prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+        base = self.store.work_item_base_commit(self.tenant, item)
 
         def persist(kind: str, record: dict) -> None:
             self.store.append_event(
                 self.tenant, ctx.session_id, self.run_id, event_id=f"{kind}:{self.run_id}",
                 event_type=f"project.{kind}", timestamp=datetime.now(timezone.utc).isoformat(),
-                payload=dict(record, task_id=task_id, baseline=item.baseline_commit),
+                payload=dict(record, task_id=task_id, baseline=base),
             )
 
-        roles = {}
+        spec = self.plan_request or {}
+        options = {"research": "mechanism", "skills": "skill", "examples": "project"}
+        kinds = tuple(kind for flag, kind in options.items() if spec.get(flag))
+        preparation_note = ""
+        if kinds:
+            persist("preparing", {"sources": list(kinds)})
+            topic = public_topic.strip() or redact_sensitive_text(item.goal.strip() or item.original_text)
+            try:
+                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds)
+            except (ModelOutputError, httpx.HTTPError) as exc:
+                # Optional material may fail. Tell the planner what is missing and why.
+                reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+                preparation_note = f"准备资料未完成。{reason} 请在方案中安排补查或原型验证，不得声称已核实。"
+
+        selected = any(key in spec for key in options)
+        prior_research = {}
+        if not selected or (kinds and not preparation_note):
+            prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+        roles: dict[str, Any] = {}
         if allow_flash:
             assert self.plan_request is not None
             roles = {k: self.plan_request[k] for k in ("planner", "coordinator") if k in self.plan_request}
             roles["on_review"] = lambda record: persist("review", record)
             roles["on_decision"] = lambda record: persist("decision", record)
+        scope: dict[str, Any] = {}
+        if self.plan_request is not None:
+            def on_plan(text: str, result: dict) -> None:
+                scope.update(allowed_paths=result["allowed_paths"], verification_command=result["verification_command"])
+
+            roles.update(use_skills=spec.get("skills", True), use_examples=spec.get("examples", True), on_plan=on_plan)
+            if selected:
+                roles["compact"] = True
+                persist("designing", {"preparation_note": preparation_note})
+
         from agent.identity_context import load_cross_model_identity_context, render_identity_constraint
         identity_ctx = await load_cross_model_identity_context(self.store, self.tenant, self.user, task_id=task_id)
-        plan, calls = await await_interruptibly(
-            make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
-                      prior_research=prior_research,
-                      instruction=self.text if self.plan_request is None else "",
-                      identity_context=render_identity_constraint(identity_ctx), **roles),
-            view=ctx.cancellation_view,
-        )
+        try:
+            async with AsyncExitStack() as stack:
+                if base:
+                    # Plan on the exact version selected for execution. A candidate can
+                    # exist only on its Git branch while the user's checkout stays dirty.
+                    from agent.service.codex_work_item import _add_worktree
+
+                    root = Path(stack.enter_context(TemporaryDirectory(prefix="work-plan-"))) / "project"
+                    await _add_worktree(stack, Path(item.repository_root), root, base)
+                    item = replace(item, repository_root=str(root))
+                plan, calls = await await_interruptibly(
+                    make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
+                              prior_research=prior_research,
+                              instruction=self.text if self.plan_request is None else preparation_note,
+                              identity_context=render_identity_constraint(identity_ctx), **roles),
+                    view=ctx.cancellation_view,
+                )
+        except httpx.HTTPError as exc:
+            raise ValueError(f"规划服务未完成请求（{network_error(exc)}）。请检查模型连接后重试，已完成的调研会复用。") from exc
         self.store.append_event(
             self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
             event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
-            payload={"task_id": task_id, "calls": calls, "prior_research": prior_research},
+            payload={"task_id": task_id, "baseline": base, "calls": calls, "prior_research": prior_research,
+                     "preparation_note": preparation_note, **scope},
         )
         return plan
 

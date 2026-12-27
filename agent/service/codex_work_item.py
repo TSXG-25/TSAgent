@@ -79,7 +79,7 @@ async def verify_baseline_check(
     from agent.sandbox import verification_shell_argv
 
     async with AsyncExitStack() as stack:
-        tmp_dir = Path(stack.enter_context(TemporaryDirectory(prefix="tsagent-baseline-")))
+        tmp_dir = Path(stack.enter_context(TemporaryDirectory(prefix="tsagent-baseline-"))).resolve()
         check_root = tmp_dir / "base"
         await _add_worktree(stack, repository, check_root, base_commit)
         if cancellation is not None:
@@ -187,6 +187,8 @@ async def _codex(
         f"确认的目标：{attempt.goal}\n"
         f"允许修改的路径：{', '.join(attempt.allowed_paths)}\n"
         f"验收命令：{attempt.verification_command}\n"
+        "当前目录是隔离的 Git 工作树，提交与回退由宿主负责。不要直接修改用户仓库、执行 git reset 或自行推送。\n"
+        "在关键节点面向用户简述当前操作、可观察的依据和下一步，无需输出思维过程。\n"
         "交付当前副本中的修改及检查结果，说明如何打开和使用样例；没有样例时如实说明。交付后停止，遇到超出范围或需新增授权时停止并说明原因。候选提交和最终核验由 TSAgent 执行。"
     )
     if attempt.managed_user:
@@ -447,6 +449,8 @@ async def validate_recovery(item, base, prior, progress, model):
         if when.tzinfo is None or when > datetime.now(timezone.utc):
             raise WorkItemExecutionError("CODEX_QUOTA", f"额度尚未恢复或缺少时区：{retry}")
     stage = progress["stage"]
+    if progress.get("followup"):
+        raise WorkItemExecutionError("NOT_RESUMABLE", "该候选已完成核验，请按核验结果返工或修改要求")
     if stage not in ("trial", "trial_paused", "planned", "draft", "interrupted", "candidate"):
         raise WorkItemExecutionError("NOT_RESUMABLE", "没有可用的恢复点")
     if stage in ("candidate", "draft"):
@@ -572,12 +576,12 @@ async def _execute_attempt(
                 await _git(edit, "add", "--all", "--", ".")
                 files = _changed_files(await _git(edit, "diff", "--cached", "--no-renames", "--name-status", "-z", attempt.base_commit, "--"))
                 if attempt.source_commit and not attempt.resume_run_id and not await _git(edit, "diff", "--cached", "--name-only", attempt.source_commit, "--"):
-                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", "Reviewed candidate was unchanged")
+                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", f"候选没有新修改。{answer}")
                 outside = [path for path in files if not _in_scope(path, attempt.allowed_paths, managed=bool(attempt.managed_user))]
                 if outside:
                     raise WorkItemExecutionError("WORK_ITEM_SCOPE_VIOLATION", ", ".join(outside))
                 if not files:
-                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", "Codex produced no Git changes")
+                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", f"未产生可核验的 Git 修改。{answer}")
                 await _git(edit, "-c", "user.name=TSAgent", "-c", "user.email=tsagent@localhost",
                            "-c", "commit.gpgsign=false", "commit", "-m", f"Work item {attempt.task_id} Run {view.run_id}")
                 candidate = (await _git(edit, "rev-parse", "HEAD")).decode().strip()
@@ -683,9 +687,13 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             code = error.code if isinstance(error, WorkItemExecutionError) else "EXECUTION_ENVIRONMENT_UNAVAILABLE"
             detail = redact_sensitive_text(str(error))[:4000]
             state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id, {"stage":"blocked","calls":0})
-            state.update(error=code, detail=detail)
             if code in ("DRAFT_SAVE_FAILED", "WORK_ITEM_SCOPE_VIOLATION", "AELIA_NEEDS_DECISION"):
                 state["stage"] = "blocked"
+            if state["stage"] == "candidate":
+                detail += "\n候选提交已保留。可只重新核验，无需再次派工。"
+            elif state["stage"] in ("draft", "planned", "interrupted"):
+                detail += "\n进度已保留。解除阻碍后可继续，也可以修改要求重新执行。"
+            state.update(error=code, detail=detail)
             view.store.save_work_item_progress(view.tenant_id, attempt.task_id, view.run_id, state,
                                                writer_id=view.writer_id, fence_token=view.fence_epoch)
             view.transition_run_with_event(
@@ -697,7 +705,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             return
 
         passed = receipt.exit_code == 0
-        baseline_state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id) or {}
+        baseline_state = view.store.work_item_progress(view.tenant_id, attempt.task_id)[view.run_id]
         baseline_exit = baseline_state.get("baseline_exit_code")
         payload = {
             "model": "gpt-6-luna", "reasoning_effort": "max",
@@ -715,31 +723,24 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         }
         summary = f"独立核验{'通过' if passed else '失败'}（退出码 {receipt.exit_code}）。候选提交 {receipt.candidate_commit}。"
         if not passed:
-            # F7: separate environment/network/dependency faults from real code defects
-            origin = classify_failure_origin(exit_code=receipt.exit_code, output=output)
+            # Managed attempts return the actual log to the assignment model. A test
+            # can mention a network exception without the network being at fault.
+            origin = ({"origin": "pending_review"} if attempt.managed_user
+                      else classify_failure_origin(exit_code=receipt.exit_code, output=output))
+            if baseline_exit is not None:
+                origin["baseline_exit_code"] = baseline_exit
             if baseline_exit:
-                # an already-red baseline is decisive context for judging this failure —
-                # surface it instead of silently treating the defect as agent-caused
-                origin = dict(origin, baseline_exit_code=baseline_exit)
                 summary += (
-                    f"\n⚠️ 基线核验退出码 {baseline_exit}：approved base 本就未通过核验命令，"
-                    "本次失败可能为既有问题而非本次改动引入，返工前请先人工核对基线。"
+                    f"\n⚠️ 基线核验退出码 {baseline_exit}。基础版本已有失败，本次失败需结合两次核验结果判断。"
                 )
-            if not origin["send_to_programmer"]:
-                payload.update(
-                    failure_code="WORK_ITEM_VERIFICATION_FAILED",
-                    failure_class="environment",
-                    failure_origin=origin,
-                    failure_detail=output,
-                )
-                summary += "\n故障分流：属于环境故障（依赖缺失、断网或运行环境异常），不向开发者派发返工。"
+            payload.update(failure_code="WORK_ITEM_VERIFICATION_FAILED", failure_origin=origin, failure_detail=output)
+            if origin["origin"] == "environment_fault":
+                payload["failure_class"] = "environment"
+                issue = "核验环境不可用，不向开发者派发返工。请检查依赖和网络，恢复后可只重新核验。"
+                summary += "\n" + issue
+                baseline_state.update(error=payload["failure_code"], detail=issue)
             else:
-                payload.update(
-                    failure_code="WORK_ITEM_VERIFICATION_FAILED",
-                    failure_class="verification",
-                    failure_origin=origin,
-                    failure_detail=output,
-                )
+                payload["failure_class"] = "verification"
                 # F2/F3/F4/F6: decide scoped rework vs recheck vs stop, with a hard rework ceiling
                 from agent.project_decision import decide_verification_followup
                 receipts = view.store.list_work_item_verifications(view.tenant_id, attempt.task_id)
@@ -765,17 +766,15 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                     last_usable_commit=usable.candidate_commit if usable else "",
                 )
                 payload["followup"] = followup.model_dump(mode="json")
-                state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id)
-                if state is not None:
-                    state["followup"] = payload["followup"]
-                    view.store.save_work_item_progress(
-                        view.tenant_id, attempt.task_id, view.run_id, state,
-                        writer_id=view.writer_id, fence_token=view.fence_epoch,
-                    )
+                baseline_state["followup"] = payload["followup"]
                 if followup.action == "rework" and followup.rework_ticket is not None:
                     summary += f"\n返工决策：{followup.reason}\n{followup.rework_ticket.render_feedback()}"
                 else:
                     summary += f"\n返工决策：{followup.reason}"
+            view.store.save_work_item_progress(
+                view.tenant_id, attempt.task_id, view.run_id, baseline_state,
+                writer_id=view.writer_id, fence_token=view.fence_epoch,
+            )
         else:
             if attempt.feedback_run_id and not attempt.review_run_id:
                 prior = view.store.get_work_item_verification(view.tenant_id, attempt.task_id, attempt.feedback_run_id)
@@ -812,9 +811,15 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         interruption = cancellation.current()
         if interruption is None:
             raise
+        # Stopping during baseline checks or the first assignment predates
+        # the coding draft. Record that we can resume from the approved base.
+        state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id)
+        if not state or state["stage"] == "prepared":
+            _record(view, attempt, state or {"calls": 0}, "interrupted")
         CancellationCoordinator(view.store).mark_safe_to_interrupt(
             tenant_id=view.tenant_id, session_id=view.session_id, run_id=view.run_id,
             request_id=interruption.intent.request_id, writer_id=view.writer_id, fence_token=view.fence_epoch,
+            run_output={"text": "已暂停。可以从保存的进度继续，或修改要求后重做。", "evidence_ids": [], "artifact_ids": []},
         )
 
 

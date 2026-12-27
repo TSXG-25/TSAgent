@@ -251,6 +251,7 @@ class AgentLoop:
         )
         budget = self._orch.run_budget
 
+        chat_only = run_context is not None and run_context.chat_only
         authorization = EffectAuthorization.from_state(state, user_input)
         # Baseline the bound workspace before any tool can mutate it — only
         # for runs authorized to change files or execute commands; read-only
@@ -301,7 +302,7 @@ class AgentLoop:
         ) else []
         from agent.skills import merged_skills
 
-        skills = merged_skills(getattr(run_context, "workspace", None))
+        skills = {} if chat_only else merged_skills(getattr(run_context, "workspace", None))
         _skill_refs = set(str(s) for s in (_profile.get("skill_refs") or ()))
         if _skill_refs:
             skills = {k: v for k, v in skills.items() if k in _skill_refs}
@@ -309,7 +310,7 @@ class AgentLoop:
 
         writing = run_context.writing if run_context is not None else None
         revision = writing is not None and bool(writing.output_path)
-        mcp_tools = [] if revision else await discover_exposed_tools()
+        mcp_tools = [] if revision or chat_only else await discover_exposed_tools()
         tools = build_toolset(
             authorization,
             workflows=workflows,
@@ -319,6 +320,7 @@ class AgentLoop:
                 getattr(run_context, "delegation_depth", 0) or 0
             ),
             writing_revision=revision,
+            chat_only=chat_only,
             memory_scope=getattr(getattr(run_context, "session", None), "memory_scope", ""),
         )
         tool_specs = [tool.spec for tool in tools.values()]
@@ -333,6 +335,7 @@ class AgentLoop:
             source_grounding_required=bool(state.get("source_grounding_required")),
             workspace_card=str(state.get("workspace_card") or ""),
             persona_text=ensure_persona_prompt(run_context),
+            chat_only=chat_only,
         )
         bound = getattr(run_context, "browser_windows", None) or {}
         if bound:

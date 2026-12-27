@@ -1,8 +1,10 @@
-"""Single local llama.cpp endpoint for Aelia's text and image turns."""
+"""Local Qwen connections for project planning and research."""
 import json
 import logging
 import os
 from time import monotonic
+
+import httpx
 
 
 MODEL = "sc117-qwen4-35b"
@@ -32,6 +34,10 @@ def response_format(schema: dict) -> dict:
 metrics = logging.getLogger("aelia.inference")
 
 
+class IncompleteResponse(ValueError):
+    """The model ran out of output tokens before completing its response."""
+
+
 def record_response(result: dict, stage: str, limit: int, started: float) -> dict:
     """Record metadata before parsing so truncated calls leave evidence too."""
     reason = result["choices"][0]["finish_reason"]
@@ -42,5 +48,40 @@ def record_response(result: dict, stage: str, limit: int, started: float) -> dic
     }
     metrics.info(json.dumps(receipt))
     if reason != "stop":
-        raise ValueError(f"{stage} response incomplete: {reason} (limit={limit})")
+        error = IncompleteResponse if reason == "length" else ValueError
+        raise error(f"{stage} response incomplete: {reason} (limit={limit})")
     return receipt
+
+
+async def ask_ollama(system: str, user_content: str, json_schema: dict, *, stage: str, max_tokens: int) -> tuple[str, dict]:
+    """Use the same local Ollama instance for Work as for research when no Mini port is configured."""
+    started = monotonic()
+    base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+    chat_url = base_url.removesuffix("/v1") + "/api/chat"
+    model = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "format": json_schema,
+        "options": {"temperature": 0, "num_predict": max_tokens},
+        "messages": [
+            {"role": "system", "content": system + "\n严格按给定 JSON Schema 输出纯 JSON。"},
+            {"role": "user", "content": user_content},
+        ],
+    }
+    async with httpx.AsyncClient(trust_env=False, timeout=180) as client:
+        response = await client.post(chat_url, json=payload)
+        result = response.raise_for_status().json()
+    raw = str((result.get("message") or {}).get("content") or "")
+    receipt = {
+        "stage": stage,
+        "provider": "ollama",
+        "model": model,
+        "seconds": round(monotonic() - started, 3),
+        "prompt_tokens": int(result.get("prompt_eval_count") or 0),
+        "completion_tokens": int(result.get("eval_count") or 0),
+    }
+    if result.get("done_reason") == "length":
+        raise IncompleteResponse(f"{stage} response incomplete: length (limit={max_tokens})")
+    return raw, receipt

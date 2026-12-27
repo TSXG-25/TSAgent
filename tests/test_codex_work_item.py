@@ -74,6 +74,7 @@ assert Path(shell_env['TMPDIR']).parent == Path.cwd().parent
 prompt = sys.stdin.read()
 assert "Fix the fixture" not in prompt
 assert "允许修改的路径" in prompt and "交付后停止" in prompt
+assert "隔离的 Git 工作树" in prompt and "下一步" in prompt
 if "produce v4" in prompt:
     assert "核验失败的提交" in prompt
 emit(type='thread.started', thread_id='offline-thread')
@@ -867,6 +868,134 @@ def test_code_defect_verification_produces_scoped_rework_followup(tmp_path, proj
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("case", ["fixed", "still_broken", "needs_scope", "quota", "environment", "quoted_error"])
+async def test_managed_verification_returns_evidence_for_one_repair(tmp_path, project, monkeypatch, case):
+    (project / "app.txt").write_text("v2\n")
+    verify = project / "tests/verify.py"
+    if case == "environment":
+        verify.write_text("raise ConnectionError('offline: test server unavailable')\n")
+    elif case == "quoted_error":
+        # The baseline passes. An assertion mentioning a network error is still a version defect.
+        verify.write_text(verify.read_text().replace("bad candidate", "expected ConnectError: bad candidate"))
+    git(project, "commit", "-qam", "passing base")
+    if case == "still_broken":
+        stub = tmp_path / "bin/codex"
+        stub.write_text(stub.read_text().replace("value = 'v4'", "value = 'v5'"))
+    decisions = []
+
+    async def ask(system, data, *, stage, schema):
+        assert stage == "assignment"
+        decisions.append(data["核验失败反馈"])
+        if len(decisions) == 2 and case == "needs_scope":
+            return '{"action":"hold","reason":"需要额外授权"}', {}
+        if len(decisions) == 2 and case == "environment":
+            return '{"action":"hold","reason":"测试服务离线，请恢复服务后重新核验"}', {}
+        if case == "quota":
+            (tmp_path / "quota.json").write_text(
+                '{"sampled_at":"2026-12-26T00:00:00Z","windows":[{"name":"5h","remaining_pct":1}]}'
+            )
+        return '{"action":"dispatch","reason":"可在授权内修复"}', {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        key = (await rpc(dispatcher, "create_work_item", original_text="修改应用"))["result"]["task_id"]
+        approved = await rpc(dispatcher, "confirm_work_item", task_id=key, workspace_id="project",
+                             goal="produce v3", allowed_paths=["app.txt", "tests"],
+                             verification_command="python tests/verify.py", aelia_managed=True)
+        assert approved["ok"]
+        first = (await rpc(dispatcher, "start_work_item", task_id=key, approved_model="aelia"))["result"]
+        async with asyncio.timeout(25):
+            while service._runs:
+                await asyncio.sleep(.03)
+        detail = (await rpc(dispatcher, "get_work_item", task_id=key))["result"]
+        latest = detail["runs"][0]
+        action = (await rpc(dispatcher, "work_item_next_action", task_id=key))["result"]
+        assert git(project, "show", "HEAD:app.txt") == "v2"
+        assert detail["item"]["adopted_verification_run_id"] is None
+        if case == "quota":
+            assert len(decisions) == len(detail["runs"]) == 1
+            assert "额度" in latest["progress"]["detail"]
+            assert action["waiting_decision"]
+            return
+        assert len(decisions) == len(detail["runs"]) == 2
+        prior = store.get_work_item_verification(TENANT, key, first["run_id"])
+        assert prior.exit_code and prior.candidate_commit in decisions[1]
+        if case == "environment":
+            assert "基线核验退出码 1" in decisions[1] and "test server unavailable" in decisions[1]
+            assert latest["progress"]["calls"] == 0 and len(detail["verifications"]) == 1
+            assert "恢复服务后重新核验" in action["next_action"]
+            return
+        assert "基线核验退出码 0" in decisions[1] and "bad candidate: v3" in decisions[1]
+        if case == "quoted_error":
+            assert "expected ConnectError" in decisions[1]
+        assert latest["progress"]["source"] == prior.candidate_commit
+        assert latest["progress"]["command"] == prior.command
+        if case == "needs_scope":
+            assert latest["progress"]["calls"] == 0
+            assert "需要额外授权" in action["next_action"]
+            return
+        assert len(detail["verifications"]) == 2
+        if case in ("fixed", "quoted_error"):
+            assert latest["status"] == "COMPLETED" and "adopt" in action["options"]
+            assert git(project, "show", latest["progress"]["commit"] + ":app.txt") == "v4"
+        else:
+            assert latest["progress"]["followup"]["action"] == "stop_limit_reached"
+            assert action["waiting_decision"] and "上限" in action["next_action"]
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+async def test_baseline_matches_process_cwd_when_temp_directory_is_a_symlink(tmp_path, project, monkeypatch):
+    import tempfile
+    from agent.service.codex_work_item import verify_baseline_check
+
+    alias = tmp_path / "tmp-alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    (project / "app.txt").write_text("v2\n")
+    git(project, "commit", "-qam", "passing base")
+    result = await verify_baseline_check(project, "HEAD", "python tests/verify.py")
+    assert result.exit_code == 0, result.output
+
+
+async def test_stop_during_baseline_keeps_a_resumable_point(tmp_path, project, monkeypatch):
+    from agent.service import codex_work_item as executor
+    from agent.interruption.view import await_interruptibly
+
+    entered = asyncio.Event()
+
+    async def wait_for_stop(*args, cancellation):
+        entered.set()
+        await await_interruptibly(asyncio.sleep(30), view=cancellation)
+
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="pause"))["result"]
+        await confirm(dispatcher, item, "produce v2")
+        with monkeypatch.context() as patch:
+            patch.setattr(executor, "verify_baseline_check", wait_for_stop)
+            run = await start(dispatcher, item, "early")
+            await asyncio.wait_for(entered.wait(), 5)
+            stop = await rpc(dispatcher, "stop_work_item", task_id=item["task_id"])
+            assert stop["ok"] and stop["result"]["cancelled_run_ids"] == [run["run_id"]]
+            stopped = await stopped_run(dispatcher, run)
+            assert stopped["status"] == "CANCELLED" and "已暂停" in stopped["output"]["text"]
+        progress = store.work_item_progress(TENANT, item["task_id"])[run["run_id"]]
+        assert progress["stage"] == "interrupted" and progress["calls"] == 0
+        resumed = await rpc(dispatcher, "start_work_item", task_id=item["task_id"],
+                            approved_model="gpt-6-luna/max", resume_run_id=run["run_id"])
+        assert (await stopped_run(dispatcher, resumed["result"]))["status"] == "COMPLETED"
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
 def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path, project):
     """E6 live path: passing verification appends open/rollback instructions incl. git checkout."""
     async def scenario():
@@ -926,3 +1055,114 @@ def test_failure_lessons_do_not_cross_items(tmp_path, project, monkeypatch):
             await dispatcher.close()
             store.close()
     asyncio.run(scenario())
+
+
+async def test_work_requires_git_and_preserves_local_files(tmp_path, project):
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    store.upsert_workspace(TENANT, "new", path=str(folder))
+    try:
+        args = dict(workspace_id="new", original_text="Make a timer")
+        rejected = await rpc(dispatcher, "create_work_item", **args)
+        assert not rejected["ok"] and "Git" in rejected["error"]["message"]
+        note = folder / "personal.txt"
+        note.write_text("untracked")
+        rejected = await rpc(dispatcher, "create_work_item", initialize_git=True, **args)
+        assert not rejected["ok"] and not (folder / ".git").exists()
+        assert note.read_text() == "untracked"
+        note.rename(tmp_path / "personal.txt")
+        item = (await rpc(dispatcher, "create_work_item", initialize_git=True, **args))["result"]
+        assert item["baseline_commit"] == git(folder, "rev-parse", "HEAD")
+        assert not item["scope_requested"]
+        assert store.session_workspace_id(TENANT, item["session_id"]) == "new"
+        rejected = await rpc(dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="new",
+                             goal="skip planning", allowed_paths=["src"], verification_command="python -V")
+        assert not rejected["ok"] and not store.list_work_item_runs(TENANT, item["task_id"])
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("adopt_first", [False, True])
+async def test_work_edit_rewinds_git_from_earlier_prompt_without_touching_checkout(tmp_path, project, monkeypatch, adopt_first):
+    from tests.test_ha_r1_harness import setup_provider
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    store.upsert_workspace(TENANT, "project", path=str(project))
+    calls = []
+
+    async def ask(system, data, *, stage, schema):
+        assert stage == "plan"
+        assert not data.get("已有调研") and not data["技能"]
+        calls.append(data)
+        if len(calls) == 1:
+            return '{"applications":{}}', {}
+        return ('{"applications":{},"steps":[{"task":"更新文本","check":"内容正确"}],"trial":"查看文本",'
+                '"allowed_paths":["app.txt","tests"],"verification_command":"python tests/verify.py"}'), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    planned_versions = []
+
+    def project_context(root, goal):
+        planned_versions.append((Path(root) / "app.txt").read_text().strip())
+        return {}
+
+    monkeypatch.setattr("agent.project_planning.project_context", project_context)
+    baseline = git(project, "rev-parse", "HEAD")
+    (project / "app.txt").write_text("my dirty checkout")
+    try:
+        item = (await rpc(dispatcher, "create_work_item", original_text="produce v2", workspace_id="project"))["result"]
+        tid = item["task_id"]
+        spec = dict(task_id=tid, research=False, skills=False, examples=False)
+        async def planned(text, key, adopt=True):
+            response = await rpc(dispatcher, "start_run", request_id=key, request_text=text,
+                                 session_id=item["session_id"], origin_planet="sun", metadata={"project_plan":spec})
+            assert response["ok"], response
+            final = await stopped_run(dispatcher, response["result"])
+            assert final["status"] == "COMPLETED", final
+            detail = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+            assert detail["plan_prompt"] == text and detail["plan_paths"] == ["app.txt","tests"]
+            assert not detail["item"]["verification_command"]
+            confirmed = await rpc(dispatcher, "confirm_work_item", task_id=tid, workspace_id="project",
+                                  goal=detail["plan_text"], allowed_paths=detail["plan_paths"],
+                                  verification_command=detail["plan_command"], plan_run_id=detail["plan_run_id"])
+            assert confirmed["ok"], confirmed
+            handle = await start(dispatcher, item, key + "-execute")
+            result = await stopped_run(dispatcher, handle)
+            assert result["status"] == "COMPLETED", result
+            if adopt:
+                adoption = await rpc(dispatcher, "adopt_work_item_version", task_id=tid, verification_run_id=handle["run_id"])
+                assert adoption["ok"] and not adoption["result"]["working_commit"], adoption
+            return handle["run_id"]
+
+        first = await planned("produce v2", "first", adopt_first)
+        assert "上次失败" in calls[1] and len(calls) == 2
+        first_commit = store.get_work_item_verification(TENANT, tid, first).candidate_commit
+        revised = await rpc(dispatcher, "revise_work_item_goal", task_id=tid, workspace_id="project",
+                            new_goal="improve it", improve_run_id=first)
+        assert revised["ok"], revised
+        assert revised["result"]["adopted_verification_run_id"] == (first if adopt_first else None)
+        assert revised["result"]["working_commit"] == ("" if adopt_first else first_commit)
+        second = await planned("improve it", "second")
+        assert planned_versions == ["v1", "v2"]
+        before = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        assert [(r["run_id"], r["prompt"]) for r in before["runs"]] == [(second, "improve it"), (first, "produce v2")]
+        assert before["runs"][0]["base_commit"] == first_commit
+        for run_id, expected in [(second, first if adopt_first else None), (first, None)]:
+            edited = await rpc(dispatcher, "revise_work_item_goal", task_id=tid, workspace_id="project",
+                               new_goal="revised prompt", rewind_run_id=run_id)
+            assert edited["ok"], edited
+            assert edited["result"]["adopted_verification_run_id"] == expected
+            assert edited["result"]["working_commit"] == (first_commit if run_id == second and not adopt_first else "")
+        current = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        assert not current["plan_run_id"] and not current["item"]["verification_command"]
+        assert current["item"]["baseline_commit"] == baseline
+        assert len(current["verifications"]) == 2
+        assert (project / "app.txt").read_text() == "my dirty checkout"
+        assert git(project, "rev-parse", "HEAD") == baseline
+    finally:
+        await dispatcher.close()
+        store.close()

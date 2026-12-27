@@ -384,6 +384,7 @@ export interface WireConfirmWorkItemRequest {
   allowed_paths: string[];
   verification_command: string;
   aelia_managed?: boolean;
+  plan_run_id?: string;
 }
 
 export interface WireContinueWorkItemRequest {
@@ -426,6 +427,7 @@ export interface WireCreateSessionRequest {
   session_id: string;
   request_id: string;
   planet?: string;
+  fork_before_run_id?: string;
 }
 
 export interface WireCreateTaskRequest {
@@ -444,6 +446,8 @@ export interface WireCreateWorkItemRequest {
   user_id: string;
   request_id: string;
   original_text: string;
+  workspace_id?: string;
+  initialize_git?: boolean;
 }
 
 export interface WireDecideApprovalRequest {
@@ -1148,6 +1152,9 @@ export interface WireReviseWorkItemGoalRequest {
   new_goal: string;
   revision_note?: string;
   cancelled_steps?: string[];
+  rewind_run_id?: string;
+  workspace_id?: string;
+  improve_run_id?: string;
 }
 
 export interface WireRollbackPersonaRequest {
@@ -1576,6 +1583,10 @@ export interface WireWorkItemDetail {
   plan_session_id: string;
   plan_status: string;
   plan_text: string;
+  plan_prompt: string;
+  plan_options: Record<string, boolean>;
+  plan_paths: string[];
+  plan_command: string;
   delivery: WireWorkItemDeliverySummary | null;
 }
 
@@ -1600,6 +1611,8 @@ export interface WireWorkItemRunSummary {
   status: "CREATED" | "RUNNING" | "CANCELLING" | "SUSPENDED" | "WAITING_USER" | "FAILED_RECOVERABLE" | "FAILED_TERMINAL" | "BLOCKED" | "COMPLETED" | "CANCELLED" | "TIMED_OUT";
   updated_at: string;
   progress: Record<string, unknown> | null;
+  prompt: string;
+  base_commit: string;
 }
 
 export interface WireWorkItemSummary {
@@ -1618,6 +1631,7 @@ export interface WireWorkItemSummary {
   scope_requested: boolean;
   verification_command: string;
   aelia_managed: boolean;
+  working_commit: string;
 }
 
 export interface WireWorkItemVerificationSummary {

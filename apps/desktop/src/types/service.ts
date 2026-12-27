@@ -289,6 +289,7 @@ export type ServiceErrorCode =
   | "INVALID_REQUEST"
   | "IDENTITY_MISMATCH"
   | "RUN_NOT_FOUND"
+  | "WORK_ITEM_GIT_REQUIRED"
   | "WORK_ITEM_NOT_FOUND"
   | "RUN_ALREADY_ACTIVE"
   | "RUN_ALREADY_CANCELLING"
@@ -468,6 +469,7 @@ export interface SessionSummary {
 
 export interface CreateSessionRequest {
   sessionId: string;
+  forkBeforeRunId?: string;
   requestId?: string;
   /** Claim the session for a workstation — explicit adoption/creation. */
   planet?: string;
@@ -1278,6 +1280,7 @@ export interface WorkItemSummary {
   goal: string;
   nextStep: string;
   adoptedVerificationRunId: string | null;
+  workingCommit: string;
   createdAt: string;
   updatedAt: string;
   baselineCommit: string;
@@ -1299,6 +1302,8 @@ export interface WorkItemVerification {
 }
 
 export interface WorkItemAttempt {
+  prompt?: string;
+  baseCommit?: string;
   progress?: {
     canRework?: boolean; trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
     commit: string; files: string[]; error: string; detail: string; retryAt: string;
@@ -1323,7 +1328,10 @@ export interface WorkItemDelivery {
 }
 
 export interface WorkItemDetail {
-  plan?: { runId: string; sessionId: string; status: RunStatus; text: string };
+  plan?: {
+    runId: string; sessionId: string; status: RunStatus; text: string;
+    prompt?: string; options?: Record<string, boolean>; paths?: string[]; command?: string;
+  };
   delivery?: WorkItemDelivery;
   item: WorkItemSummary;
   runs: WorkItemAttempt[];
@@ -1339,6 +1347,7 @@ export interface WorkItemDispatch extends WorkItemLookup {
   feedbackRunId?: string;
 }
 export interface WorkItemScope extends WorkItemLookup {
+  planRunId?: string;
   aeliaManaged?: boolean;
   workspaceId: string;
   goal: string;
@@ -1393,7 +1402,7 @@ export interface MorningBrief {
 }
 
 export interface WorkItemClient {
-  createWorkItem(request: { originalText: string; requestId?: string }): Promise<WorkItemSummary>;
+  createWorkItem(request: { originalText: string; requestId?: string; workspaceId?: string; initializeGit?: boolean }): Promise<WorkItemSummary>;
   listWorkItems(request?: { limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
   getWorkItem(request: WorkItemLookup): Promise<WorkItemDetail>;
   updateWorkItem(request: WorkItemLookup & { goal: string; nextStep: string }): Promise<WorkItemSummary>;
@@ -1404,7 +1413,7 @@ export interface WorkItemClient {
   reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
   searchWorkItems(request: { query: string; limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
   mergeWorkItems(request: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }): Promise<MergeWorkItemsResult>;
-  reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[] }): Promise<WorkItemSummary>;
+  reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[]; rewindRunId?: string; improveRunId?: string; workspaceId?: string }): Promise<WorkItemSummary>;
   workItemNextAction(request: WorkItemLookup): Promise<WorkItemNextAction>;
   continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: string }): Promise<RunHandle>;
   stopWorkItem(request: WorkItemLookup): Promise<StopWorkItemResult>;

@@ -181,14 +181,14 @@ def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path):
     monkeypatch.setattr(project_planning,"_ask",local)
     monkeypatch.setattr(project_cloud,"ask",cloud)
     events=[]
-    item=SimpleNamespace(goal="shop",repository_root="",next_step="",baseline_commit="abc",
+    item=SimpleNamespace(goal="shop",repository_root="",next_step="",baseline_commit="",
                          task_id="item",original_text="shop",adopted_verification_run_id="")
     from agent.memory import long_term
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
     store=SimpleNamespace(path=tmp_path / "runtime.db", latest_work_item_research=lambda *args:None,
                           begin_work_item_plan=lambda *args:item,append_event=lambda *args,**kw:events.append(kw),
                           get_current_persona=lambda *args:None,get_work_item=lambda *args:item,
-                          work_item_base_commit=lambda *args:"abc")
+                          work_item_base_commit=lambda tenant, item: item.baseline_commit)
     chat=WorkItemChat(store,"t","u","run","",dict(planner="kimi-k3",coordinator="qwen3.8-max"))
     ctx=SimpleNamespace(cancellation_view=None,session_id="s")
     assert "prototype" in asyncio.run(chat.plan(ctx,"item","shop",True))

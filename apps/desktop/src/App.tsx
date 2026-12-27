@@ -75,6 +75,11 @@ function App() {
   const [modal, setModal] = useState<"settings" | "task" | "launcher" | null>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   function openModal(kind: "settings" | "task" | "launcher") {
+    if (kind === "task" && target === "sun") {
+      setModal(null);
+      navigate("/w/sun?new=work");
+      return;
+    }
     previousFocus.current = document.activeElement as HTMLElement;
     setModal(kind);
   }
@@ -111,8 +116,11 @@ function App() {
         openModal("task");
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "l") {
         event.preventDefault();
-        setChatInstant(true);
-        setIsChatOpen((v) => !v);
+        if (target === "sun") navigate("/w/sun?tab=chat");
+        else {
+          setChatInstant(true);
+          setIsChatOpen((v) => !v);
+        }
       } else if (event.key === "Escape") {
         setIsChatOpen(false);
         setIsTaskTrayOpen(false);
@@ -120,7 +128,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [modal]);
+  }, [modal, target, navigate]);
 
   function selectSessionFor(planet: string, id: string) {
     // Claims an unclaimed session; a foreign-owned one keeps its owner

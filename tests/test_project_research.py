@@ -789,7 +789,7 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
         cost_micro_cny=900,
     )
 
-    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None, fresh=False):
+    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None, fresh=False, query_kinds=()):
         assert fresh
         assert topic == "个人知识库架构对比" and allow_flash is True and list(goal_items) == ["存储格式", "多端同步冲突"]
         return fake_draft
@@ -1017,7 +1017,7 @@ def test_h3_collaborative_research_resumes_from_step3_checkpoint(monkeypatch, tm
     crash_once = {"armed": True}
 
     async def fake_collect(topic, *, max_retry_rounds=2, max_repos=4, max_web_docs=3,
-                           exclude_urls=None, focus_gaps=None, previous_queries=None):
+                           exclude_urls=None, focus_gaps=None, previous_queries=None, query_kinds=()):
         round_no = 1 if not focus_gaps else 2
         collect_calls.append(round_no)
         if round_no == 2 and crash_once["armed"]:

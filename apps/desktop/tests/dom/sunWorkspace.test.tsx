@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { t } from "../../src/app/i18n";
 import SessionRail from "../../src/workspaces/sun/SessionRail";
 import RunThread from "../../src/workspaces/sun/RunThread";
 import ApprovalCards from "../../src/workspaces/sun/ApprovalCards";
@@ -46,19 +47,13 @@ function railProps(service: MockAgentServiceClient, sessions: SessionSummary[]) 
     ctx: ctxFor(service, "s-omni"),
     sessions,
     titleOf: (sid: string) => `title-${sid}`,
-    wsList: [],
     onNewSession: vi.fn().mockResolvedValue(session("s-new")),
-    onSetFolder: vi.fn(),
     onSessionsChanged: vi.fn(),
-    openPrompt: vi.fn(),
-    openConfirm: vi.fn(),
-    onEditWorkspace: vi.fn(),
-    onRemoveWorkspace: vi.fn(),
   };
 }
 
 describe("SessionRail", () => {
-  test("omni view lists unclaimed sessions and hides workstation-owned ones until opted in", async () => {
+  test("Chat hides workstations and searches only conversation titles", async () => {
     const service = new MockAgentServiceClient([], { tenantId: "t", userId: "u", sessionId: "s-omni" });
     const props = railProps(service, [session("s-omni"), session("s-mars", "mars")]);
     render(<SessionRail {...props} />);
@@ -66,8 +61,8 @@ describe("SessionRail", () => {
     expect(screen.getByText("title-s-omni")).toBeTruthy();
     expect(screen.queryByText("title-s-mars")).toBeNull();
 
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "all" } });
-    await waitFor(() => expect(screen.getByText("title-s-mars")).toBeTruthy());
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "mars" } });
+    expect(screen.queryByText("title-s-mars")).toBeNull();
   });
 
   test("clicking a session row selects it", () => {
@@ -79,16 +74,15 @@ describe("SessionRail", () => {
     expect(props.ctx.selectSession).toHaveBeenCalledWith("s-omni");
   });
 
-  test("deleting a session goes through the confirm callback, not directly", () => {
+  test("deleting a session requires explicit inline confirmation", () => {
     const service = new MockAgentServiceClient([], { tenantId: "t", userId: "u", sessionId: "s-omni" });
     const props = railProps(service, [session("s-omni")]);
     const { container } = render(<SessionRail {...props} />);
 
     fireEvent.click(container.querySelector(".omni-sess-del")!);
-    expect(props.openConfirm).toHaveBeenCalledTimes(1);
-    const [, onOk] = props.openConfirm.mock.calls[0] as unknown as [string, () => void];
     const deleteSession = vi.spyOn(service, "deleteSession");
-    onOk();
+    expect(deleteSession).not.toHaveBeenCalled();
+    fireEvent.click(container.querySelector(".chat-remove button:last-child")!);
     expect(deleteSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s-omni" }));
   });
 });
@@ -110,11 +104,31 @@ const runView = (over: Partial<RunView>): RunView => ({
 } as RunView);
 
 describe("RunThread", () => {
+  test("retrying a previous Chat message edits its text and leaves the original conversation intact", async () => {
+    const service = new MockAgentServiceClient([]);
+    const ctx = ctxFor(service, "s-omni", { runs: [runView({}), runView({ runId: "run-2", request: "later" })] });
+    const branch = vi.spyOn(service, "createSession");
+    const send = vi.fn().mockResolvedValue({});
+    ctx.controller.startRun = send;
+    render(<RunThread ctx={ctx} viewRun={ctx.runs[1]} />);
+    fireEvent.click(screen.getAllByRole("button", { name: t("sun.retry-edit") })[0]!);
+    const text = screen.getByRole("textbox", { name: t("sun.retry-edit") }) as HTMLTextAreaElement;
+    expect(text.value).toBe("fix the parser");
+    fireEvent.change(text, { target: { value: "explain the parser" } });
+    fireEvent.click(screen.getByRole("button", { name: t("sun.retry-send") }));
+    await waitFor(() => expect(ctx.selectSession).toHaveBeenCalled());
+    const next = send.mock.calls[0]![0];
+    expect(branch).toHaveBeenCalledWith(expect.objectContaining({ forkBeforeRunId: "run-1" }));
+    expect(next.sessionId).not.toBe(ctx.sessionId);
+    expect(next.requestText).toBe("explain the parser");
+    expect(next.metadata).toEqual({ chat_only: true });
+    expect(ctx.runs[0]!.request).toBe("fix the parser");
+  });
   test("renders the run request and attachments the composer sent", () => {
     const service = new MockAgentServiceClient([], { tenantId: "t", userId: "u", sessionId: "s-omni" });
     rememberRunAttachments("run-1", ["/tmp/spec.py"]);
     const ctx = ctxFor(service, "s-omni", { runs: [runView({})] });
-    render(<RunThread approvals={[]} ctx={ctx} curPhase="" viewRun={ctx.runs[0]} wfSteps={[]} />);
+    render(<RunThread ctx={ctx} viewRun={ctx.runs[0]} />);
 
     expect(screen.getByText("fix the parser")).toBeTruthy();
     expect(screen.getByText("📎 spec.py")).toBeTruthy();
@@ -151,7 +165,7 @@ test("a delayed preview cannot replace the more recently selected document", asy
   const gate = new Promise<void>(resolve => { release = resolve; });
   vi.spyOn(service, "readArtifact").mockImplementationOnce(async () => { await gate; return content("a"); })
     .mockResolvedValueOnce(content("b"));
-  const { container } = render(<RunThread approvals={[]} ctx={ctx} curPhase="" viewRun={run} wfSteps={[]} />);
+  const { container } = render(<RunThread ctx={ctx} viewRun={run} />);
   const buttons = container.querySelectorAll(".artifact-acts button[aria-expanded]");
   fireEvent.click(buttons[0]);
   fireEvent.click(buttons[1]);

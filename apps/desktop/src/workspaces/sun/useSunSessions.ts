@@ -2,18 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../app/i18n";
 import { usePoll } from "../../app/usePoll";
 import type { RunCtx } from "../../app/runCtx";
-import type { ParticipantSummary, SessionSummary } from "../../types/service";
+import type { SessionSummary } from "../../types/service";
 import type { RunView } from "../../types";
 import { fetchSessionSnapshot, RefreshGate } from "./sessionSnapshot";
 
-/** Sun/Omni session data: the tenant-wide session list, its participants,
- *  and the run the main column is viewing. Owns the 8s list poll, the
- *  per-session run hydration, and the blocked-run view poll — the rail and
- *  thread only render what this returns. */
+/** Only mounted on Chat. Work owns its item sessions and pending inbox. */
 export function useSunSessions(ctx: RunCtx) {
   const { service, sessionId, runs, selectSession } = ctx;
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [participants, setParticipants] = useState<ParticipantSummary[]>([]);
 
   const sessionIdRef = useRef(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -38,9 +34,6 @@ export function useSunSessions(ctx: RunCtx) {
       // 会话已切换、有更新的刷新或实例已被 cleanup 替换 — 统一提交。
       if (refreshGate.current !== gate || !gate.isCurrent(seq) || sessionIdRef.current !== snap.sessionId) return;
       setSessions(snap.sessions);
-      // Internal work-item and delegation sessions can be opened by ID
-      // without appearing in the ordinary chat list.
-      setParticipants(snap.participants);
       snap.sessions.slice(0, 20).forEach((x) => {
         if (x.latestRunId && !runsRef.current.find((r) => r.runId === x.latestRunId)) {
           void ctx.controller.refreshRun(x.latestRunId, x.sessionId).catch(() => {});
@@ -69,7 +62,7 @@ export function useSunSessions(ctx: RunCtx) {
 
   const newSession = useCallback(async () => {
     const s = await service.createSession({
-      sessionId: `session-${Date.now().toString(36)}`, });
+      sessionId: `session-sun-${crypto.randomUUID()}`, planet: "sun" });
     await refresh(); selectSession(s.sessionId);
     return s;
   }, [service, refresh, selectSession]);
@@ -96,5 +89,5 @@ export function useSunSessions(ctx: RunCtx) {
     [viewRun?.runId, viewRun?.status, sessionId, ctx.controller],
   );
 
-  return { sessions, participants, refresh, newSession, titleOf, viewRun };
+  return { sessions, refresh, newSession, titleOf, viewRun };
 }

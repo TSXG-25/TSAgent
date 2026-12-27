@@ -14,6 +14,7 @@ def build_system_prompt(
     source_grounding_required: bool,
     workspace_card: str = "",
     persona_text: str = "",
+    chat_only: bool = False,
 ) -> str:
     outcomes = [str(item) for item in authorization.requested_outcomes]
     scopes = list(authorization.write_scopes)
@@ -41,7 +42,7 @@ def build_system_prompt(
         "- 授权结果: " + (", ".join(outcomes) or "仅文字回答"),
         "- 可写范围: " + (", ".join(scopes) if scopes else "不允许写文件"),
         "- 允许执行命令/代码: " + (
-            "是" if authorization.requires_execution else "否"
+            "是" if not chat_only and authorization.requires_execution else "否"
         ),
     ]
     if prohibited:
@@ -56,6 +57,11 @@ def build_system_prompt(
             " web_search 等检索工具；已给出具体 URL 的，直接 web_fetch 读取"
             "其正文，不必先搜索。答复中须标注来源（标题 + URL）。"
         )
+    if chat_only:
+        from agent.product_context import CHAT_SCOPE
+
+        parts.append(CHAT_SCOPE)
+        return "\n".join(parts)
     parts += [
         "",
         "## 规则",

@@ -17,7 +17,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from agent import local_qwen
 from agent.desktop import local_vision
@@ -162,18 +162,23 @@ def local_images(root):
             break
 
 
-async def read_sources(topic, public_skill):
+async def read_sources(topic, public_skill, *, skills=True, examples=True):
     sources, notes = [], []
     async with httpx.AsyncClient(timeout=15, trust_env=False, proxy=public_proxy(), headers={
         "User-Agent":"TSAgent-Aelia/4D (local project research)"
     }) as client:
-        if public_skill:
+        if public_skill and skills:
             pointer = dict(type="技能线索", url=PUBLIC_SKILLS[public_skill], title=public_skill)
             await _skills(client, [pointer], notes)
             sources.append(pointer)
         search = DuckDuckGoSearchProvider()
         if search.available():
-            for kind, query in (("案例摘要",topic+" 案例"), ("技能线索",topic+" site:github.com SKILL.md")):
+            searches = []
+            if examples:
+                searches.append(("案例摘要", topic+" 案例"))
+            if skills:
+                searches.append(("技能线索", topic+" site:github.com SKILL.md"))
+            for kind, query in searches:
                 try:
                     result = await search.search(query, max_results=5)
                 except (RuntimeError, TimeoutError) as exc:
@@ -189,7 +194,8 @@ async def read_sources(topic, public_skill):
                 sources.extend(group)
         else:
             notes.append("案例与技能检索不可用")
-    notes.append("在线材料只读，未安装外部技能")
+    if skills:
+        notes.append("在线材料只读，未安装外部技能")
     return sources, notes
 
 
@@ -328,12 +334,13 @@ async def _search_jobs(get_browser, jobs, root):
     return rows
 
 
-async def research(topic: str, *, public_skill: str = "", brief: ResearchBrief | None = None):
+async def research(topic: str, *, public_skill: str = "", brief: ResearchBrief | None = None,
+                   skills: bool = True, examples: bool = True):
     from agent.visual_browser import search_terms
 
-    sources, notes = await read_sources(topic, public_skill) if topic else ([], ["仅使用本地资料"])
+    sources, notes = await read_sources(topic, public_skill, skills=skills, examples=examples) if topic and (skills or examples) else ([], [])
     board, calls = [], []
-    if topic:
+    if topic and examples:
         if os.environ.get("TSAGENT_REFERENCE_BROWSER") == "chrome":
             jobs = ([(t.query, t.criteria()) for t in brief.tasks] if brief else
                     [(q, topic) for q in search_terms([topic])])
@@ -452,7 +459,44 @@ def _strip_json_fences(raw: str) -> str:
     return text
 
 
+class ModelOutputError(ValueError):
+    """The answer violates the current request's output contract."""
+
+
+async def correct_local_output(request, data):
+    """Give the local model a single correction turn, without repeating tool effects."""
+    for attempt in (1, 2):
+        try:
+            answer, receipt = await request(data)
+        except (ValidationError, local_qwen.IncompleteResponse, ModelOutputError, json.JSONDecodeError) as error:
+            if isinstance(error, ValidationError):
+                detail = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
+                                   for e in error.errors(include_input=False)[:3])
+            else:
+                detail = str(error)
+            if attempt == 2:
+                raise ModelOutputError(f"已自动修正一次，仍未取得可用结果。请精简本次要求后重试。原因：{detail}") from error
+            data = {**data, "上次失败": detail, "修正要求": "针对该错误重新作答，保留所有必要字段，精简内容并完整结束。"}
+        else:
+            if attempt == 2:
+                receipt = dict(receipt, corrected_after=data["上次失败"])
+            return answer, receipt
+
+
 async def _ask_local_research(
+    system: str,
+    data: dict[str, Any],
+    schema: type[BaseModel],
+    *,
+    stage: str,
+    max_tokens: int = 2048,
+) -> tuple[Any, dict[str, Any]]:
+    return await correct_local_output(
+        lambda payload: _research_response(system, payload, schema, stage=stage, max_tokens=max_tokens), data,
+    )
+
+
+async def _research_response(
     system: str,
     data: dict[str, Any],
     schema: type[BaseModel],
@@ -486,32 +530,7 @@ async def _ask_local_research(
         receipt = local_qwen.record_response(result, stage, max_tokens, started)
         return schema.model_validate_json(_strip_json_fences(raw)), receipt
 
-    base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
-    chat_url = base_url.removesuffix("/v1") + "/api/chat"
-    model = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
-    payload = {
-        "model": model,
-        "stream": False,
-        "think": False,
-        "format": json_schema,
-        "options": {"temperature": 0, "num_predict": max_tokens},
-        "messages": [
-            {"role": "system", "content": system + "\n严格按给定 JSON Schema 输出纯 JSON。"},
-            {"role": "user", "content": user_content},
-        ],
-    }
-    async with httpx.AsyncClient(trust_env=False, timeout=180) as client:
-        response = await client.post(chat_url, json=payload)
-        result = response.raise_for_status().json()
-    raw = str((result.get("message") or {}).get("content") or "")
-    receipt = {
-        "stage": stage,
-        "provider": "ollama",
-        "model": model,
-        "seconds": round(monotonic() - started, 3),
-        "prompt_tokens": int(result.get("prompt_eval_count") or 0),
-        "completion_tokens": int(result.get("eval_count") or 0),
-    }
+    raw, receipt = await local_qwen.ask_ollama(system, user_content, json_schema, stage=stage, max_tokens=max_tokens)
     return schema.model_validate_json(_strip_json_fences(raw)), receipt
 
 
@@ -777,6 +796,7 @@ async def _fetch_repo_documents(
     notes: list[str],
     *,
     include_skills: bool,
+    include_docs: bool = True,
     exclude_urls: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read real README/docs and non-template SKILL.md files from a GitHub repo."""
@@ -806,10 +826,10 @@ async def _fetch_repo_documents(
         if base == "SKILL.md":
             if include_skills and not _SKILL_TEMPLATE_PATH_RE.search(path):
                 skill_paths.append(path)
-        elif path.lower() == "readme.md" or (
+        elif include_docs and (path.lower() == "readme.md" or (
             path.lower().endswith(".md")
             and re.search(r"architect|design|orchestrat|delegat|agent|workflow|guide", path, re.I)
-        ):
+        )):
             doc_paths.append(path)
 
     doc_paths.sort(key=lambda p: (p.lower() != "readme.md", len(p)))
@@ -885,6 +905,7 @@ async def collect_topic_evidence(
     exclude_urls: set[str] | None = None,
     focus_gaps: list[str] | None = None,
     previous_queries: list[dict[str, Any]] | None = None,
+    query_kinds: tuple[str, ...] = (),
 ) -> ResearchPacket:
     """Batch 3 (C1–C4): Autonomous local-Qwen public-topic research pipeline.
 
@@ -918,10 +939,16 @@ async def collect_topic_evidence(
         headers={"User-Agent": "TSAgent-Aelia/Batch3 (read-only research)"},
     ) as client:
         for round_index in range(1, max(1, max_retry_rounds) + 1):
+            scope = (
+                "只查所选类别，每类至少一条。mechanism 查机制和技术资料，project 查开源案例，skill 查已有 SKILL.md。"
+                "本轮所选类别：" + "、".join(query_kinds) + "。先把本地需求提炼为通用公开词，不得照抄需求、项目私名、路径、个人信息、密钥或代码。"
+                if query_kinds else
+                "按课题需要自由组合 mechanism（核心机制/架构）、project（开源实现）。"
+                "仅当课题本身涉及 Agent 技能或 SKILL.md 时才包含 skill 查询。"
+            )
             plan_instruction = (
                 "你是霄的公开课题研究员。只依据公开课题拆解检索查询，不要臆造结果。只返回 JSON 对象，queries 数组的每项只填 kind（类型）、terms（搜索词）、strategy（简短理由）三个字段，不复述历史。"
-                "按课题需要自由组合 mechanism（核心机制/架构）、project（开源实现），共 1 到 4 条。"
-                "仅当课题本身涉及 Agent 技能或 SKILL.md 时才包含 skill 查询。"
+                + scope + "共 1 到 4 条。"
                 "GitHub 仓库检索会对全部词取逻辑与，每条 terms 必须精炼控制在 2 到 4 个核心关键词，切忌堆砌长词串。"
                 "若 previous_attempts 中出现 hits=0 的空结果，必须调整策略：大幅缩短关键词至 2 到 3 个核心词、切换中英文或换检索角度，并在 strategy 字段写明调整原因。"
                 + ("若 focus_gaps 非空，只针对缺口设计新的简洁短查询，不要重复 previous_queries。" if gap_hints else "")
@@ -942,10 +969,16 @@ async def collect_topic_evidence(
                 max_tokens=1024,
             )
             calls.append(receipt)
-            new_queries = [
-                q for q in plan.queries
-                if q.terms.strip().casefold() not in {p["terms"].casefold() for p in seen_queries}
-            ]
+            seen_terms = {p["terms"].casefold() for p in seen_queries}
+            new_queries = [q for q in plan.queries if q.terms.strip().casefold() not in seen_terms]
+            if query_kinds:
+                new_queries = [
+                    q for q in new_queries if q.kind in query_kinds
+                    and q.terms.strip() != clean_topic and redact_sensitive_text(q.terms) == q.terms
+                ]
+                if not new_queries:
+                    gap_hints.append("上一轮没有可公开的新查询，请换用通用技术短语并严格遵守已选类别。")
+                    continue
             if not new_queries:
                 break
             include_skills |= any(q.kind == "skill" for q in new_queries)
@@ -968,10 +1001,16 @@ async def collect_topic_evidence(
         fetched_docs: list[dict[str, Any]] = []
         raw_skills: list[dict[str, Any]] = []
 
-        selected_repos = list(all_repos.values())[:max_repos]
+        # A single query can fill all four slots. Keep room for each selected kind.
+        first_by_kind: dict[str, dict[str, Any]] = {}
+        for repo in all_repos.values():
+            first_by_kind.setdefault(repo["kind"], repo)
+        ordered = {r["repo"]: r for r in first_by_kind.values()} if query_kinds else {}
+        selected_repos = list((ordered | all_repos).values())[:max_repos]
         repo_results = await asyncio.gather(
             *(
-                _fetch_repo_documents(client, repo, notes, include_skills=include_skills, exclude_urls=excluded)
+                _fetch_repo_documents(client, repo, notes, include_skills=include_skills, exclude_urls=excluded,
+                                      include_docs=query_kinds != ("skill",))
                 for repo in selected_repos
             ),
             return_exceptions=True,
@@ -1607,6 +1646,7 @@ def _load_research_checkpoint(
     goal_items: list[str],
     *,
     fresh: bool = False,
+    query_kinds: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     # Each review consumes the full topic and goal list. The underlying sources
     # remain useful across edits, but judgements about the old goals do not.
@@ -1621,12 +1661,15 @@ def _load_research_checkpoint(
         version = saved["research_version"]
         if fresh:
             version += 1
+        elif saved.get("query_kinds", []) != list(query_kinds):
+            # A change to the user's selected sources needs a new collection.
+            steps = {}
         elif all(saved[k] == v for k, v in target.items()):
             return saved
         else:
             steps = {k: v for k, v in saved["steps"].items() if k.endswith(":research")}
     checkpoint = {
-        **target, "research_version": version, "steps": steps, "completed_steps": list(steps),
+        **target, "query_kinds": list(query_kinds), "research_version": version, "steps": steps, "completed_steps": list(steps),
         "next_step": "r1:review" if steps else "r1:research",
     }
     # Persist a reset before the first network call, even if that call fails.
@@ -1653,6 +1696,7 @@ async def collaborative_research(
     max_web_docs: int = 3,
     checkpoint_path: Path | None = None,
     fresh: bool = False,
+    query_kinds: tuple[str, ...] = (),
 ) -> CollaborativeResearchDraft:
     """Batch 4/5 (C5–C6, D1, D3, D5, H3, H4): Multi-round Qwen + Flash collaborative research.
 
@@ -1674,7 +1718,7 @@ async def collaborative_research(
 
     bounded_rounds = max(1, min(int(max_rounds), 3))
     clean_goals = [str(g).strip() for g in goal_items if str(g).strip()]
-    checkpoint = _load_research_checkpoint(checkpoint_path, clean_topic, clean_goals, fresh=fresh)
+    checkpoint = _load_research_checkpoint(checkpoint_path, clean_topic, clean_goals, fresh=fresh, query_kinds=query_kinds)
     saved_steps: dict[str, Any] = checkpoint["steps"]
     completed_steps: list[str] = checkpoint["completed_steps"]
     resumed_from_checkpoint = bool(completed_steps)
@@ -1718,6 +1762,7 @@ async def collaborative_research(
                 exclude_urls=set(read_urls),
                 focus_gaps=focus_gaps or None,
                 previous_queries=seen_queries or None,
+                query_kinds=query_kinds,
             )
             new_credits += sum(a.get("credits", 0) for a in packet.attempts)
             saved_steps[res_step] = packet.model_dump(mode="json")

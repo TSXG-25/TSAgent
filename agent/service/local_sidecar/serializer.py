@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
+
+from agent.security import redact_sensitive_text
 
 from ..errors import AgentServiceError
 from ..local_protocol import (
@@ -12,6 +15,7 @@ from ..local_protocol import (
     LocalRpcFailure,
     LocalRpcRequest,
     LocalRpcSuccess,
+    LocalTransportMethod,
 )
 
 
@@ -40,8 +44,29 @@ _SAFE_ERROR_MESSAGES = {
 }
 
 
-def _safe_service_message(code: str) -> str:
-    return _SAFE_ERROR_MESSAGES.get(code, "service request failed")
+def _safe_service_message(request: LocalRpcRequest, error: AgentServiceError) -> str:
+    code = error.code.value
+    fallback = _SAFE_ERROR_MESSAGES.get(code, "service request failed")
+    # INVALID_REQUEST elsewhere can include raw browser errors or user input.
+    work_gate = code == "INVALID_REQUEST" and request.method in {
+        LocalTransportMethod.CREATE_WORK_ITEM,
+        LocalTransportMethod.CONFIRM_WORK_ITEM,
+        LocalTransportMethod.START_WORK_ITEM,
+        LocalTransportMethod.CONTINUE_WORK_ITEM,
+        LocalTransportMethod.REVISE_WORK_ITEM_GOAL,
+    }
+    if not work_gate and code not in {"PROVIDER_UNAVAILABLE", "WORK_ITEM_GIT_REQUIRED"}:
+        return fallback
+
+    # Keep the leading explanation, not a diagnostic dump, credential field,
+    # signed URL or local path. RPC names and plain localhost URLs are useful.
+    reason = re.split(
+        r"(?i)[\r\n]|traceback|file://|https?://\S*[?@]"
+        r"""|\b(?:bearer|token)\s+|\b(?:[\w-]*(?:api[_-]?key|token)|secret|password)['"]?\s*[:=]"""
+        r"""|[（('"]?(?<![a-z0-9_/])(?:~|\.{1,2}|[a-z]:)?[/\\](?!/)""",
+        redact_sensitive_text(error.message), maxsplit=1,
+    )[0].rstrip(" \t：:")
+    return reason or fallback
 
 
 def dto_to_wire(value: Any) -> Any:
@@ -74,7 +99,7 @@ def service_error_response(
         request.id,
         LocalRpcError(
             code=code,
-            message=_safe_service_message(code),
+            message=_safe_service_message(request, error),
             retryable=error.retryable,
             run_id=error.run_id,
             request_id=error.request_id or None,

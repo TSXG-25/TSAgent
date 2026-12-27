@@ -3,6 +3,8 @@
 import asyncio
 import io
 import json
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +25,39 @@ async def rpc(dispatcher, method, **params):
         "params": {"tenant_id": TENANT, "user_id": USER, "request_id": method, **params},
     })
     return json.loads(encode_response(await dispatcher.dispatch(request)))
+
+
+def test_slow_folder_picker_does_not_block_health(tmp_path, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    folder = tmp_path / "picker"
+    (folder / "Example").mkdir(parents=True)
+    iterdir = Path.iterdir
+
+    def slow_read(path):
+        if path == folder:
+            entered.set()
+            release.wait(2)
+        return iterdir(path)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        monkeypatch.setattr(Path, "iterdir", slow_read)
+        listing = asyncio.create_task(rpc(dispatcher, "list_directory", path=str(folder)))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            health = await dispatcher.dispatch(LocalRpcRequest.from_dict({"id": "check", "method": "health", "params": {}}))
+            assert health.to_dict()["result"]["service"] == "ready"
+            assert not listing.done(), "health had to wait for the directory scan"
+            release.set()
+            assert (await listing)["result"]["dirs"] == ["Example/"]
+        finally:
+            release.set()
+            await listing
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
 
 
 def test_capture_creates_one_task_and_session_per_item(tmp_path):

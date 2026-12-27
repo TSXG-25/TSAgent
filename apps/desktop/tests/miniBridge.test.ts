@@ -60,6 +60,26 @@ test("Mini bridge uses the SSH socket, checks IDs and keeps shutdown local", asy
   }
 });
 
+test("Mini startup reports a stuck health RPC even when SSH accepted the socket", async () => {
+  const dir = await mkdtemp("/tmp/tsmini-test-");
+  const socket = join(dir, "rpc");
+  const server = createServer(() => { /* Simulate a blocked backend event loop. */ });
+  try {
+    server.listen(socket);
+    await once(server, "listening");
+    const bridge = spawn(process.execPath, ["scripts/mini-bridge.mjs", "--check"], {
+      env: { TSAGENT_MINI_SOCKET: socket }, timeout: 8000,
+    });
+    let error = "";
+    bridge.stderr.setEncoding("utf8").on("data", chunk => { error += chunk; });
+    assert.equal((await once(bridge, "close"))[0], 1);
+    assert.match(error, /health.*超时/);
+  } finally {
+    server.close();
+    await rmdir(dir);
+  }
+}, 10000);
+
 test("Mini bridge queues workspace bursts without dropping or replaying RPCs", async () => {
   const dir = await mkdtemp("/tmp/tsmini-test-");
   const socket = join(dir, "rpc");

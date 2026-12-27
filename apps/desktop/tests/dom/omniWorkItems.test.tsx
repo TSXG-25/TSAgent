@@ -8,6 +8,7 @@ import { t } from "../../src/app/i18n";
 import type { RunCtx } from "../../src/app/runCtx";
 import { workItemLink } from "../../src/app/artifactLinks";
 import { MockAgentServiceClient } from "../../src/service/mockAgentService";
+import { rpcErrorToClientError } from "../../src/service/localTransport";
 import type { WorkItemDetail } from "../../src/types/service";
 
 afterEach(cleanup);
@@ -70,6 +71,22 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   const receipts = (await service.getWorkItem(item!)).verifications;
   expect(receipts[0]!.baseCommit).toBe(receipts[1]!.candidateCommit);
   expect((await service.getWorkItem(first)).runs).toEqual([]);
+});
+
+test("Work displays the provider's actual quota gate on dispatch", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Fix result" });
+  await service.confirmWorkItem({
+    taskId: item.taskId, goal: "Fix", workspaceId: "repo-a", allowedPaths: ["src"],
+    verificationCommand: "pytest", aeliaManaged: true,
+  });
+  const message = "Codex 剩余额度不足（窗口 primary 剩余 29.0%，保留阈值 50%），已暂停新派工";
+  vi.spyOn(service, "startWorkItem").mockRejectedValue(
+    rpcErrorToClientError({ code: "PROVIDER_UNAVAILABLE", message, retryable: false }),
+  );
+  mount(workItemLink(item.taskId));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.delegate") }));
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
 });
 
 test("a failed latest check cannot be adopted and viewing a previous commit loads that Run's evidence", async () => {

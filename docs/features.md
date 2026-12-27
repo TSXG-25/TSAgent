@@ -129,3 +129,12 @@ Omni 的 Chat 与 Work 见[操作和验收记录](quality/omni-chat-work-2026-12
 - 多用户鉴权（本地后端没有鉴权，只依靠"仅监听本机"来保证安全）；
 - Dify 风格的条件和循环工作流引擎；
 - 远程或 REST 部署。
+
+## 6. 主力机与 Mac mini 协作
+
+- `./TSAgent-Local.command` 在主力机启动桌面（4175）和本地后端，用 Finder 选本机项目。只通过 SSH 借用 Mini 的千问（18084），项目文件无需同步。`--check` 检查 Node 和 Codex 是否可执行，用临时库探活，不派工。
+- `./TSAgent-Mini.command` 在 4174 打开桌面，连接 Mini 常驻后端，Work 选择 Mini 上的目录。两种模式可同时打开。`--check` 先连 SSH，再检查后端，后端探活限时 5 秒。
+- `scripts/mini_git.sh push <本机仓库根目录> [远端项目名]` 只发送已提交内容，打印可在 Mini 选择的绝对路径。Mini 有未提交改动或已有分支无法快进时会停止。
+- `scripts/mini_git.sh status <本机仓库根目录> [远端项目名]` 只读对比同名分支，列出 Mini 的 `item/*` 候选。
+- `scripts/mini_git.sh pull <本机仓库根目录> [远端项目名]` 抓取到 `mini/*`，不合并、不改工作区。按输出的 `git diff` 或 `git worktree add` 命令查看或试用候选。
+- Git 同步直连 SSH，不经过 GitHub。主机默认 `aelia-mini`，可用 `TSAGENT_MINI_SSH_HOST` 指定。项目默认在 Mini 的 `$HOME/Projects/<仓库名>`，可用 `TSAGENT_MINI_PROJECTS_DIR` 指定父目录。

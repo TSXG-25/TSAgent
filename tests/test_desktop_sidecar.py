@@ -30,6 +30,7 @@ from agent.service.local_protocol import (
     decode_response,
 )
 from agent.service.local_sidecar.dispatcher import SidecarDispatcher
+from agent.service.local_sidecar.serializer import service_error_response
 from agent.service.run_projector import encode_request_reference
 from agent.runtime_store import SqliteRuntimeStore
 
@@ -202,6 +203,46 @@ def test_dispatcher_maps_service_errors_without_internal_details() -> None:
         await dispatcher.close()
 
     _run(scenario())
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("PROVIDER_UNAVAILABLE", "Codex 剩余额度不足（窗口 primary 剩余 29.0%，保留阈值 50%），已暂停新派工"),
+    ("PROVIDER_UNAVAILABLE", "Codex 额度快照不可读，已暂停新派工：[Errno 2] No such file or directory: 'codex'"),
+    ("PROVIDER_UNAVAILABLE", "Codex 额度快照不可读，已暂停新派工：account/rateLimits/read failed (-1)"),
+    ("PROVIDER_UNAVAILABLE", "本机千问 http://127.0.0.1:18084 不可达"),
+    ("INVALID_REQUEST", "请先生成并确认当前方案。"),
+    ("WORK_ITEM_GIT_REQUIRED", "仅能在独立空目录初始化 Git。"),
+])
+def test_work_gate_reason_reaches_desktop(code: str, reason: str) -> None:
+    request = LocalRpcRequest("work", LocalTransportMethod.START_WORK_ITEM)
+    error = AgentServiceError(code, reason, retryable=True, request_id="attempt-1")
+    failure = service_error_response(request, error)
+    assert failure.error.message == reason
+    assert failure.error.retryable and failure.error.request_id == "attempt-1"
+
+
+@pytest.mark.parametrize(("diagnostic", "expected"), [
+    ("api_key=secret-value（/Users/private name/.codex/quota.json）", ""),
+    ('api_key="secret-value"', ""),
+    ("Bearer short-token", ""),
+    ("file:///Users/private/quota.json", ""),
+    ("https://example.invalid/?token=private", ""),
+    ("https://user:password@example.invalid/v1", ""),
+    ("Bearer abcdefghijklmnop", "[REDACTED]"),
+    ("sk-1234567890abcdef", "[REDACTED]"),
+    ("位置/Users/用户/私人文件/额度.json", "位置"),
+    ("未连接\nTraceback (most recent call last):\n  File '/private/service.py'", "未连接"),
+])
+def test_provider_reason_excludes_secrets_paths_and_tracebacks(diagnostic: str, expected: str) -> None:
+    request = LocalRpcRequest("work", LocalTransportMethod.START_WORK_ITEM)
+    error = AgentServiceError(
+        ServiceErrorCode.PROVIDER_UNAVAILABLE,
+        "Codex 额度快照不可读 " + diagnostic,
+        details={"secret": "raw details"},
+    )
+    failure = service_error_response(request, error)
+    assert failure.error.message == ("Codex 额度快照不可读 " + expected).rstrip()
+    assert not failure.error.details
 
 
 def test_cancel_projection_remains_cancelling() -> None:

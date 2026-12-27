@@ -9,7 +9,7 @@ if (!socketPath) throw new Error("Missing TSAGENT_MINI_SOCKET");
 // before opening SSH channels, without replaying any RPC after a reset.
 const agent = new Agent({ maxSockets: 4 });
 
-async function rpc(message) {
+async function rpc(message, signal) {
   // Studio owns the bridge, never the resident service.
   if (message.method === "shutdown") {
     return { id: message.id, ok: true, result: { status: "shutting_down" } };
@@ -17,7 +17,7 @@ async function rpc(message) {
   const body = JSON.stringify(message);
   const response = await new Promise((resolve, reject) => {
     const req = request({
-      socketPath, path: "/rpc", method: "POST", agent,
+      socketPath, path: "/rpc", method: "POST", agent, signal,
       headers: {
         Host: "127.0.0.1:8765",
         "Content-Type": "application/json",
@@ -37,12 +37,22 @@ async function rpc(message) {
   return result;
 }
 
-if (process.argv[2] === "--check") {
-  const health = await rpc({ id: "check", method: "health", params: {} });
+async function checkBackend() {
+  // One deadline for startup only. Normal work RPCs retain their long timeout.
+  const signal = AbortSignal.timeout(5000);
+  const check = async (message) => {
+    try {
+      return await rpc(message, signal);
+    } catch (error) {
+      const reason = signal.aborted ? "超时（5 秒），请检查 Mini 后端是否阻塞" : error.code ?? error.message;
+      throw new Error(`Mini 后端 ${message.method} 检查失败，${reason}`);
+    }
+  };
+  const health = await check({ id: "check", method: "health", params: {} });
   if (!health.ok || health.result.status !== "ok" || health.result.service !== "ready") {
-    throw new Error("Mini not ready");
+    throw new Error("Mini 后端 health 未就绪");
   }
-  const settings = await rpc({
+  const settings = await check({
     id: "model", method: "get_settings",
     params: {
       tenant_id: process.env.VITE_TSAGENT_TENANT_ID,
@@ -50,8 +60,17 @@ if (process.argv[2] === "--check") {
       session_id: "check", request_id: "check",
     },
   });
-  if (!settings.ok) throw new Error("Cannot read Mini settings");
+  if (!settings.ok) throw new Error("Mini 后端 get_settings 读取失败");
   console.log(`Mac mini · ready · ${settings.result.active_model}`);
+}
+
+if (process.argv[2] === "--check") {
+  try {
+    await checkBackend();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 } else {
   const pending = new Set(["health", "get_settings", "list_runs"]);
   createInterface({ input: process.stdin }).on("line", async (line) => {

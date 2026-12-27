@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "vitest";
+import { rpcErrorToClientError } from "../src/service/localTransport";
 import {
   AgentServiceClientError,
 } from "../src/types/service";
@@ -187,6 +188,25 @@ const deterministicClientOptions: LocalAgentServiceClientOptions = {
   },
   requestIdFactory: (operation, sequence) => `${operation}-lookup-${sequence}`,
 };
+
+test("Work keeps actionable provider errors and protects raw diagnostics", () => {
+  const display = (message: string) => rpcErrorToClientError({ code: "PROVIDER_UNAVAILABLE", message, retryable: false }).message;
+  for (const message of [
+    "Codex 剩余额度不足（窗口 primary 剩余 29.0%，保留阈值 50%），已暂停新派工",
+    "Codex 额度快照不可读：account/rateLimits/read failed",
+    "找不到 codex", "本机千问 http://127.0.0.1:18084 不可达",
+  ]) assert.equal(display(message), message);
+  for (const unsafe of ["Traceback (most recent call last)", "file: /Users/private/key", "api_key=secret"]) {
+    assert.equal(display(unsafe), "provider is unavailable");
+  }
+});
+
+test("folder picker surfaces access errors rather than offering an empty directory", async () => {
+  const transport = new StubTransport();
+  transport.enqueue("list_directory", { path: "/demo", parent: "/", dirs: [], error: "目录读取超时" });
+  const client = new LocalAgentServiceClient(transport, deterministicClientOptions);
+  await assert.rejects(client.listDirectory("/demo"), /目录读取超时/);
+});
 
 function snapshot(status = "CANCELLING"): Record<string, unknown> {
   return {

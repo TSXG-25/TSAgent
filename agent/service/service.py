@@ -2141,17 +2141,28 @@ class AgentService:
     async def list_directory(self, path: str) -> Any:
         """List subdirectories for the in-page folder picker — the desktop
         is a local user, no tenant scoping on fs."""
-        import os
-        from pathlib import Path
+        import asyncio
+
         raw = path.strip()
         base = Path(raw).expanduser() if raw else Path.home()
-        if not base.is_dir():
-            return {"path": str(base), "parent": str(base.parent), "dirs": [], "error": "not a directory"}
-        dirs = sorted(
-            (d.name + "/" for d in base.iterdir() if d.is_dir() and not d.name.startswith(".")),
-            key=str.lower,
-        )[:200]
-        return {"path": str(base), "parent": str(base.parent), "dirs": dirs, "home": os.path.expanduser("~")}
+
+        def scan() -> list[str]:
+            return sorted(
+                (d.name + "/" for d in base.iterdir() if not d.name.startswith(".") and d.is_dir()),
+                key=str.lower,
+            )[:200]
+
+        # A filesystem or macOS permission wait must never stall the shared RPC loop.
+        result: dict[str, Any] = {"path": str(base), "parent": str(base.parent), "dirs": [], "home": str(Path.home())}
+        try:
+            result["dirs"] = await asyncio.wait_for(asyncio.to_thread(scan), timeout=8)
+        except asyncio.TimeoutError:
+            result["error"] = "目录读取超时，请检查该目录是否可访问。"
+        except PermissionError:
+            result["error"] = "没有读取此目录的权限。"
+        except OSError:
+            result["error"] = "无法打开此目录，请检查目录是否存在。"
+        return result
 
     async def list_sessions(self, request: Any) -> list[Any]:
         self._ensure_open()

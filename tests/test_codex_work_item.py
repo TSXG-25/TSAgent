@@ -154,6 +154,31 @@ async def stopped_run(dispatcher, handle):
     return await asyncio.wait_for(wait(), timeout=15)
 
 
+def test_quota_gate_explains_rejection_before_reserving_a_run(tmp_path, project):
+    (tmp_path / "quota.json").write_text(
+        '{"sampled_at":"2026-12-26T00:00:00Z","windows":['
+        '{"name":"primary","remaining_pct":29},{"name":"secondary","remaining_pct":41}]}'
+    )
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max")
+            assert result["error"]["code"] == "PROVIDER_UNAVAILABLE"
+            assert "primary 剩余 29.0%" in result["error"]["message"]
+            assert "保留阈值 50%" in result["error"]["message"]
+            assert not store.list_work_item_runs(TENANT, item["task_id"])
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_path, project):
     async def scenario():
         service, store = service_at(tmp_path)

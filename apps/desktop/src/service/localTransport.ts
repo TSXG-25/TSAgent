@@ -118,7 +118,8 @@ function serviceCode(value: string): ServiceErrorCode {
 }
 
 function stableMessage(code: ServiceErrorCode, message?: string): string {
-  if (!message || /traceback|sqlite|database|workspace|api[_ -]?key|bearer|\/[A-Za-z]/i.test(message)) {
+  // A slash inside a model or RPC name (account/rateLimits/read) is not a local path.
+  if (!message || /traceback|sqlite|database|workspace|api[_ -]?key|bearer|(?:^|[^a-z0-9_/])[/\\][^/\s]/i.test(message)) {
     return SAFE_MESSAGES[code] ?? SAFE_MESSAGES.INTERNAL_ERROR!;
   }
   return message;

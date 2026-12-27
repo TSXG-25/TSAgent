@@ -1523,7 +1523,8 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
 
   async listDirectory(path: string): Promise<DirectoryListing> {
     const raw = await this.call("list_directory", { path });
-    return { path: raw.path, parent: raw.parent, dirs: raw.dirs, ...(raw.home !== undefined ? { home: raw.home } : {}) };
+    if (raw.error) throw new Error(raw.error);
+    return raw;
   }
 
   async revealPath(path: string): Promise<{ revealed: boolean }> {

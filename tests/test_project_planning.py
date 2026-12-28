@@ -396,3 +396,17 @@ async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_plan
         assert "视觉参考板" not in detail.plan_text and not detail.runs
     finally:
         await service.close()
+
+
+def test_plan_question_limits_and_recommendation():
+    from agent.project_planning import Proposal
+
+    plan = dict(applications={}, steps=[dict(task="导入模块", check="验证逻辑")], trial="试用")
+    q = dict(question="主题？", options=["明亮", "暗色"], default="明亮")
+    assert not Proposal(**plan).questions
+    for count in range(6):
+        assert len(Proposal(**plan, questions=[q] * count).questions) == count
+    for invalid in ([q] * 6, [dict(q, question=" ")], [dict(q, default="其他")],
+                    [dict(q, options=["明亮"])], [dict(q, options=["明亮"] * 5)]):
+        with pytest.raises(ValueError):
+            Proposal(**plan, questions=invalid)

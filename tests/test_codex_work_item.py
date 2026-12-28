@@ -82,6 +82,9 @@ assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
 assert Path(shell_env['TSAGENT_RUNTIME_DB']).parent == Path(shell_env['TMPDIR'])
 assert Path(shell_env['TMPDIR']).parent == Path.cwd().parent
 assert "Fix the fixture" not in prompt
+assert "禁止绑定本地监听端口" in prompt and "离线 Node 自动化测试" in prompt
+if os.getenv("EXPECTED_CLARIFICATION"):
+    assert os.environ["EXPECTED_CLARIFICATION"] in prompt
 assert "允许修改的路径" in prompt and "交付后停止" in prompt
 assert "隔离的 Git 工作树" in prompt and "下一步" in prompt
 if "produce v4" in prompt:
@@ -1414,3 +1417,80 @@ def test_work_recovers_when_old_lease_expires_after_restart(tmp_path, project, s
             store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("installed", "bundled", "override", "expected"), [
+    ("0.146.0", "0.180.0-alpha.5.1", "", "bundle"),
+    ("mock", "0.180.0", "", "path"),
+    (None, "0.180.0", "", "bundle"),
+    ("0.146.0", "0.180.0", "/custom/codex", "override"),
+    ("0.180.0", "0.180.0-alpha.5.1", "", "path"),
+    (None, None, "", "missing"),
+])
+def test_codex_binary(tmp_path, monkeypatch, installed, bundled, override, expected):
+    from agent.service import codex_quota
+
+    cli, app = tmp_path / "codex", tmp_path / "bundled"
+    for binary, version in ((cli, installed), (app, bundled)):
+        if version:
+            output = "mock" if version == "mock" else f"codex-cli {version}"
+            binary.write_text(f"#!/bin/sh\necho {output}\necho hit >> {binary.name}.hits\n")
+            binary.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TSAGENT_CODEX_BIN", override)
+    monkeypatch.setattr(codex_quota, "_BUNDLED_CODEX", (str(app),))
+    choice = {"path": str(cli), "bundle": str(app), "override": override, "missing": "codex"}[expected]
+    assert codex_quota.codex_binary() == codex_quota.codex_binary() == choice
+    if installed == "mock" or override:
+        assert not (tmp_path / "bundled.hits").exists()
+    if installed and not override:
+        assert (tmp_path / "codex.hits").read_text().splitlines() == ["hit"]
+
+
+async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, project, monkeypatch):
+    import json
+    from tests.test_ha_r1_harness import setup_provider
+
+    setup_provider(monkeypatch, [])
+    question = dict(question="保留哪些记录？", options=["最近一周", "全部"], default="最近一周")
+    answers = "- 保留哪些记录？ 全部"
+    monkeypatch.setenv("EXPECTED_CLARIFICATION", "### 用户开工前确认\n" + answers)
+    stages = []
+
+    async def ask(system, data, *, stage, schema):
+        stages.append(stage)
+        assert "离线 Node" in system and "questions" in schema["required"]
+        return json.dumps(dict(applications={}, steps=[dict(task="更新文本", check="检查值")],
+                               trial="读取文本", questions=[question], allowed_paths=["app.txt", "tests"],
+                               verification_command="python tests/verify.py")), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="produce v2", workspace_id="project"))["result"]
+        tid = item["task_id"]
+        spec = dict(task_id=tid, research=False, skills=False, examples=False)
+        plan = await rpc(dispatcher, "start_run", request_text="produce v2", session_id=item["session_id"],
+                         origin_planet="sun", metadata={"project_plan": spec})
+        final = await stopped_run(dispatcher, plan["result"])
+        assert final["status"] == "COMPLETED", final
+        detail = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        assert detail["plan_questions"] == [question]
+        assert question["question"] not in detail["plan_text"]
+        scope = dict(task_id=tid, workspace_id="project", allowed_paths=detail["plan_paths"],
+                     verification_command=detail["plan_command"], plan_run_id=detail["plan_run_id"],
+                     aelia_managed=True, clarifications="  " + answers + "  ")
+        rejected = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"] + " changed", **scope)
+        assert not rejected["ok"] and "确认当前方案" in rejected["error"]["message"]
+        confirmed = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"], **scope)
+        assert confirmed["result"]["goal"] == detail["plan_text"] + "\n\n### 用户开工前确认\n" + answers
+        started = await rpc(dispatcher, "start_work_item", task_id=tid, approved_model="aelia")
+        result = await stopped_run(dispatcher, started["result"])
+        assert result["status"] == "COMPLETED", result
+        assert stages == ["plan"]
+    finally:
+        await dispatcher.close()
+        store.close()

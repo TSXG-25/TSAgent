@@ -585,3 +585,12 @@
 .wi-compose small { flex-basis: 100%; line-height: 1.5; color: var(--text-muted); }
 .wi-compose { flex: none; }
 .wi-folders .wi-project-picker input { min-width: 0; flex: 1; }
+
+.wi-questions { display: grid; gap: 16px; border-top: 1px solid var(--border-base); padding-top: 16px; }
+.wi-questions h4 { margin: 0; font-size: .95rem; }
+.wi-questions legend { padding: 0 0 8px; font-size: .9rem; }
+.wi-questions .wi-options { gap: 8px; }
+.wi-questions .wi-option { cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-base); border-radius: 10px; }
+.wi-questions .wi-option:has(:checked) { border-color: var(--planet-accent); background: var(--accent-fill); }
+.wi-questions .wi-option small { color: var(--planet-accent); }
+.wi-questions input[name^="note-"], .wi-direction { min-width: 0; width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid var(--border-base); border-radius: 10px; background: transparent; color: var(--text-main); }

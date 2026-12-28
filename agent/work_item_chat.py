@@ -165,7 +165,8 @@ class WorkItemChat:
         scope: dict[str, Any] = {}
         if self.plan_request is not None:
             def on_plan(text: str, result: dict) -> None:
-                scope.update(allowed_paths=result["allowed_paths"], verification_command=result["verification_command"])
+                scope.update(allowed_paths=result["allowed_paths"], verification_command=result["verification_command"],
+                             questions=result["questions"])
 
             roles.update(use_skills=spec.get("skills", True), use_examples=spec.get("examples", True), on_plan=on_plan)
             if selected:

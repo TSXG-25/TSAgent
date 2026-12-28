@@ -1346,6 +1346,7 @@ export interface WorkItemDetail {
   plan?: {
     runId: string; sessionId: string; status: RunStatus; text: string;
     prompt?: string; options?: Record<string, boolean>; paths?: string[]; command?: string;
+    questions?: { question: string; options: string[]; default: string }[];
   };
   delivery?: WorkItemDelivery;
   item: WorkItemSummary;
@@ -1363,6 +1364,7 @@ export interface WorkItemDispatch extends WorkItemLookup {
 }
 export interface WorkItemScope extends WorkItemLookup {
   planRunId?: string;
+  clarifications?: string;
   aeliaManaged?: boolean;
   workspaceId: string;
   goal: string;

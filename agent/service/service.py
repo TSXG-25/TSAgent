@@ -43,6 +43,7 @@ from .contracts import (
     StopWorkItemResult,
     WorkItemDeliverySummary,
     WorkItemDetail,
+    WorkItemPlanQuestion,
     WorkItemLookupRequest, StartWorkItemRequest,
     WorkItemNextActionResult,
     WorkItemRunSummary,
@@ -1095,6 +1096,10 @@ class AgentService:
             plan_options={k: spec[k] for k in ("research", "skills", "examples") if k in spec},
             plan_paths=tuple(proposal.get("allowed_paths", ())),
             plan_command=proposal.get("verification_command", ""),
+            plan_questions=tuple(
+                WorkItemPlanQuestion(q["question"], tuple(q["options"]), q["default"])
+                for q in proposal.get("questions", ())
+            ),
             delivery=delivery,
             item=WorkItemSummary(**asdict(item)),
             runs=tuple(attempts),
@@ -1186,10 +1191,13 @@ class AgentService:
             if not registered_path:
                 raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "choose a registered workspace")
             root, commit = await inspect_repository(registered_path)
+            goal = request.goal
+            if answers := request.clarifications.strip():
+                goal += "\n\n### 用户开工前确认\n" + answers
             item = self._store.confirm_work_item(
                 request.tenant_id, request.user_id, request.task_id,
                 workspace_id=request.workspace_id, registered_path=registered_path,
-                repository_root=root, baseline_commit=commit, goal=request.goal,
+                repository_root=root, baseline_commit=commit, goal=goal,
                 allowed_paths=request.allowed_paths, verification_command=request.verification_command,
                 aelia_managed=request.aelia_managed,
             )

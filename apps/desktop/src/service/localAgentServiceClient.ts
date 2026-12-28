@@ -887,7 +887,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       plan: raw.plan_run_id ? {
         runId: raw.plan_run_id, sessionId: raw.plan_session_id,
         status: mapStatus(raw.plan_status), text: raw.plan_text,
-        prompt: raw.plan_prompt, options: raw.plan_options, paths: raw.plan_paths, command: raw.plan_command,
+        prompt: raw.plan_prompt, options: raw.plan_options, paths: raw.plan_paths, command: raw.plan_command, questions: raw.plan_questions,
       } : undefined,
       delivery: raw.delivery ? {
         runId: raw.delivery.run_id,
@@ -935,7 +935,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   async confirmWorkItem(request: WorkItemScope) {
     return mapWorkItem(await this.call("confirm_work_item", {
       ...this.userIds(request, "confirm_work_item"), task_id: request.taskId, workspace_id: request.workspaceId,
-      aelia_managed: request.aeliaManaged ?? false, plan_run_id: request.planRunId,
+      aelia_managed: request.aeliaManaged ?? false, plan_run_id: request.planRunId, clarifications: request.clarifications ?? "",
       goal: request.goal, allowed_paths: request.allowedPaths, verification_command: request.verificationCommand,
     }));
   }

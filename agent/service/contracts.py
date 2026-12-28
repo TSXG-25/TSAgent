@@ -950,9 +950,12 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
     verification_command: str
     aelia_managed: bool = False
     plan_run_id: str = ""
+    clarifications: str = ""
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if not isinstance(self.clarifications, str):
+            raise ValueError("clarifications must be a string")
         if not isinstance(self.aelia_managed, bool):
             raise ValueError("aelia_managed must be a boolean")
         object.__setattr__(self, "workspace_id", _required_identifier(self.workspace_id, "workspace_id"))
@@ -970,7 +973,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
             value["workspace_id"], value["goal"], value["allowed_paths"], value["verification_command"],
-            value.get("aelia_managed", False), value.get("plan_run_id", ""),
+            value.get("aelia_managed", False), value.get("plan_run_id", ""), value.get("clarifications", ""),
         )
 
 
@@ -1186,6 +1189,13 @@ class WorkItemDeliverySummary(_ToDictMixin):
 
 
 @dataclass(frozen=True)
+class WorkItemPlanQuestion(_ToDictMixin):
+    question: str
+    options: tuple[str, ...]
+    default: str
+
+
+@dataclass(frozen=True)
 class WorkItemDetail:
     item: WorkItemSummary
     runs: tuple[WorkItemRunSummary, ...]
@@ -1198,6 +1208,7 @@ class WorkItemDetail:
     plan_options: dict[str, bool] = field(default_factory=dict)
     plan_paths: tuple[str, ...] = ()
     plan_command: str = ""
+    plan_questions: tuple[WorkItemPlanQuestion, ...] = ()
     delivery: WorkItemDeliverySummary | None = None
 
     def to_dict(self) -> dict[str, JSONValue]:
@@ -1211,6 +1222,7 @@ class WorkItemDetail:
             "plan_options": dict(self.plan_options),
             "plan_paths": list(self.plan_paths),
             "plan_command": self.plan_command,
+            "plan_questions": [q.to_dict() for q in self.plan_questions],
             "delivery": self.delivery.to_dict() if self.delivery is not None else None,
             "runs": [run.to_dict() for run in self.runs],
             "verifications": [receipt.to_dict() for receipt in self.verifications],

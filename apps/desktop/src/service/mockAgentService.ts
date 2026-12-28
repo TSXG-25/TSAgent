@@ -568,7 +568,8 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     if (!path || (item.repositoryRoot && item.repositoryRoot !== path)) throw clientError("INVALID_REQUEST", "Choose the item's repository");
     this.sessionWorkspaces.set(item.sessionId, request.workspaceId);
     Object.assign(item, {
-      scopeRequested: true, aeliaManaged: request.aeliaManaged ?? false, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline", goal: request.goal,
+      scopeRequested: true, aeliaManaged: request.aeliaManaged ?? false, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline",
+      goal: request.goal + (request.clarifications?.trim() ? "\n\n### 用户开工前确认\n" + request.clarifications.trim() : ""),
       allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand, updatedAt: new Date().toISOString(),
     });
     return clone(item);
@@ -1425,7 +1426,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       snapshot.status = "completed";
       detail.plan = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
         text: request.requestText + "\n\n演示方案 · 修改项目并独立核验", prompt: request.requestText,
-        paths: ["src"], command: "npm test", options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
+        paths: ["src"], command: "npm test", questions: [], options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
     }
     snapshot.taskId = request.taskId || `task-${snapshot.runId}`;
     snapshot.originPlanet = request.originPlanet ?? "";

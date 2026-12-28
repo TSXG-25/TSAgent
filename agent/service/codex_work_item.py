@@ -21,6 +21,7 @@ from agent.interruption.view import CancellationView, RunInterruptionRequested, 
 from agent.runtime_store.contracts import ArtifactCommitFact, WorkItemVerificationRecord
 from agent.runtime_store.errors import DurableStoreError, StoreErrorCode
 from agent.security import is_sensitive_path, redact_sensitive_text
+from . import codex_quota
 
 if TYPE_CHECKING:
     from agent.runtime_store.view import DurableRuntimeStoreView
@@ -217,6 +218,8 @@ async def _codex(
         f"允许修改的路径：{', '.join(attempt.allowed_paths)}\n"
         f"验收命令：{attempt.verification_command}\n"
         "当前目录是隔离的 Git 工作树，提交与回退由宿主负责。不要直接修改用户仓库、执行 git reset 或自行推送。\n"
+        "当前执行沙箱断网，禁止绑定本地监听端口、启动桌面浏览器或无头 Chrome。不要尝试 http.server、open -a 或无头 Chrome。\n"
+        "网页和前端项目用离线 Node 自动化测试导入并执行核心模块，断言状态流转与关键交互，不能只检查文件或匹配源码。交付时说明浏览器打开方式和外部资源限制。\n"
         "完成关键里程碑时用简明中文汇报进展、可观察的依据和下一步，避免罗列命令和绝对路径，无需输出思维过程。\n"
         "最终用 Markdown 分节说明完成了什么、如何打开或运行、如何测试验证、已知限制。\n"
         "交付当前副本中的修改及检查结果，说明如何打开和使用样例；没有样例时如实说明。交付后停止，遇到超出范围或需新增授权时停止并说明原因。候选提交和最终核验由 TSAgent 执行。"
@@ -230,7 +233,7 @@ async def _codex(
     shell_env = {**_offline_environment(root, scratch / "runtime.db"), "TMPDIR": str(scratch)}
     settings = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in shell_env.items())
     async with _process(
-        "codex", "--ask-for-approval", "never",
+        await asyncio.to_thread(codex_quota.codex_binary), "--ask-for-approval", "never",
         "-c", f"sandbox_workspace_write.writable_roots=[{json.dumps(str(scratch), ensure_ascii=False)}]",
         "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
         "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
@@ -535,8 +538,11 @@ async def _managed_assignment(
             if (snapshot.head.run_status == "COMPLETED" and snapshot.output and snapshot.output.text
                     and snapshot.output.text in item.goal):
                 approved_plan = snapshot.output.text
+                if not attempt.feedback and item.goal.startswith(approved_plan):
+                    approved_plan = item.goal
+                    approved_decision = {"reason": "按用户已确认的方案执行"}
                 _record(view, attempt, progress, "planned", plan=approved_plan, proposal={"plan_run_id": plan_id})
-                if not attempt.feedback and item.goal.rstrip().endswith(approved_plan):
+                if not approved_decision and not attempt.feedback and item.goal.rstrip().endswith(approved_plan):
                     events = view.store.read_events(view.tenant_id, plan_id, session_id=snapshot.head.session_id)
                     approved_decision = next((json.loads(e.payload_json)["decision"] for e in events
                                               if e.event_type == "project.decision"), None)

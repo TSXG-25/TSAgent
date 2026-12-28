@@ -288,10 +288,19 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
   const [paths, setPaths] = useState((plan!.paths?.length ? plan!.paths : item.allowedPaths).join("\n"));
   const [command, setCommand] = useState(plan!.command || item.verificationCommand);
   const [managed, setManaged] = useState(true);
+  const questions = plan!.questions ?? [];
   const allowedPaths = paths.split("\n").map(s => s.trim()).filter(Boolean);
   return <form className="wi-work-card" onSubmit={e => {
     e.preventDefault();
-    submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId,
+    const form = new FormData(e.currentTarget);
+    const answers = questions.map((q, i) => {
+      const note = String(form.get("note-" + i)).trim();
+      const choice = form.get("choice-" + i);
+      return "- " + q.question + " " + choice + (note ? " — " + note : "");
+    });
+    const extra = String(form.get("direction")).trim();
+    if (extra) answers.push("- " + t("wi.extra") + " — " + extra);
+    submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: answers.join("\n"),
       allowedPaths, verificationCommand: command.trim(), aeliaManaged: managed, planRunId: plan!.runId });
   }}>
     <fieldset disabled={busy}>
@@ -299,6 +308,20 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
       <div className="wi-plan-body"><MarkdownText text={plan!.text} /></div>
       {item.workingCommit && <small>{t("wi.draftBase")} · <code>{item.workingCommit.slice(0, 10)}</code></small>}
       <WorkLocation path={item.repositoryRoot} />
+      {questions.length > 0 && <section className="wi-questions">
+        <h4>{t("wi.questions")}</h4>
+        {questions.map((q, i) => <fieldset key={i}>
+          <legend>{i + 1}. {q.question}</legend>
+          <div className="wi-options">
+            {q.options.map(option => <label key={option} className="wi-option">
+              <input type="radio" name={"choice-" + i} value={option} defaultChecked={option === q.default} />
+              {option}{option === q.default && <small>{t("wi.recommend")}</small>}
+            </label>)}
+          </div>
+          <input name={"note-" + i} placeholder={t("wi.answerNote")} aria-label={q.question + " " + t("wi.answerNote")} />
+        </fieldset>)}
+      </section>}
+      <input className="wi-direction" name="direction" placeholder={t("wi.direction")} aria-label={t("wi.direction")} />
       <details className="wi-scope" open={!allowedPaths.length || !command.trim() || undefined}>
         <summary>{t("wi.scopeSettings")}</summary>
         <label>{t("wi.paths")}<textarea rows={2} required value={paths} onChange={e => setPaths(e.target.value)} /></label>

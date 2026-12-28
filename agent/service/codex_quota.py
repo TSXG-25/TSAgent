@@ -1,11 +1,59 @@
 """Read Codex account windows without starting a thread or consuming a reset credit."""
 import asyncio
 import json
+import os
+import re
+import shutil
+import subprocess
+from functools import lru_cache
 import time
 from typing import Any
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+_BUNDLED_CODEX = (
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+)
+
+
+def codex_binary() -> str:
+    return _select_codex(os.getenv("TSAGENT_CODEX_BIN", ""), os.getenv("PATH", ""))
+
+
+@lru_cache(maxsize=8)
+def _select_codex(override: str, path: str) -> str:
+    if override:
+        return override
+    installed = shutil.which("codex", path=path)
+    seen: set[Path] = set()
+    versions = {}
+    for candidate in (installed, *_BUNDLED_CODEX):
+        if not candidate or not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
+            continue
+        resolved = Path(candidate).resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            output = subprocess.run(
+                [candidate, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=2, text=True, errors="replace",
+            ).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            output = ""
+        match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?", output)
+        if not match:
+            # A PATH wrapper (including an offline test double) takes precedence.
+            if candidate == installed:
+                return candidate
+            continue
+        pre = match[4]
+        suffix = tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split(".")) if pre else ()
+        versions[candidate] = (int(match[1]), int(match[2]), int(match[3]), not pre, suffix)
+    return max(versions, key=versions.__getitem__, default="codex")
 
 
 @dataclass(frozen=True)
@@ -120,7 +168,7 @@ def account_snapshot(response: dict, now: int) -> CodexQuotaSnapshot:
 
 async def _query(method: str, timeout: int) -> list[dict[str, Any]]:
     process = await asyncio.create_subprocess_exec(
-        "codex", "app-server", "--listen", "stdio://", stdin=asyncio.subprocess.PIPE,
+        await asyncio.to_thread(codex_binary), "app-server", "--listen", "stdio://", stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
     assert process.stdin and process.stdout
     writer, reader = process.stdin, process.stdout

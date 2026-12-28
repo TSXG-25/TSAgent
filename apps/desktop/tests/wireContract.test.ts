@@ -46,7 +46,9 @@ test("Omni scopes work item requests to their owner and selects a verification b
   const item = { task_id: "item", session_id: "private", original_text: "idea", goal: "goal", next_step: "",
     adopted_verification_run_id: "v2", created_at: "a", updated_at: "b", baseline_commit: "base",
     repository_root: "/repo", workspace_id: "project", allowed_paths: ["src"], verification_command: "make test" };
+  const questions = [{ question: "Layout?", options: ["One", "Two"], default: "One" }];
   transport.responses.get_work_item = {
+    plan_run_id: "plan", plan_status: "COMPLETED", plan_text: "goal", plan_questions: questions,
     item, runs: [{ run_id: "v3", session_id: "attempt", status: "FAILED_TERMINAL", updated_at: "c" }],
     verifications: [{ run_id: "v2", base_commit: "base", candidate_commit: "passed-sha", command: "make test", exit_code: 0, checked_at: "b" }],
   };
@@ -54,6 +56,10 @@ test("Omni scopes work item requests to their owner and selects a verification b
   transport.responses.review_work_item_result = item;
   const scope = { taskId: "item", requestId: "request" };
   const detail = await service.getWorkItem(scope);
+  assert.deepEqual(detail.plan?.questions, questions);
+  transport.responses.confirm_work_item = item;
+  await service.confirmWorkItem({ ...scope, workspaceId: "project", goal: "goal", planRunId: "plan",
+    allowedPaths: ["src"], verificationCommand: "make test", clarifications: "- Layout? Two" });
   assert.equal(detail.item.workspaceId, "project");
   assert.equal(detail.runs[0].status, "failed");
   assert.equal(detail.runs[0].sessionId, "attempt");
@@ -67,6 +73,8 @@ test("Omni scopes work item requests to their owner and selects a verification b
   const common = { tenant_id: "t", user_id: "u", request_id: "request", task_id: "item" };
   assert.deepEqual(transport.calls, [
     { method: "get_work_item", params: common },
+    { method: "confirm_work_item", params: { ...common, workspace_id: "project", goal: "goal", plan_run_id: "plan",
+      allowed_paths: ["src"], verification_command: "make test", aelia_managed: false, clarifications: "- Layout? Two" } },
     { method: "review_work_item_result", params: { ...common, run_id: "v3" } },
     { method: "adopt_work_item_version", params: { ...common, verification_run_id: "v2", apply_to_workspace: true } },
     { method: "preview_work_item_version", params: { ...common, run_id: "v2" } },

@@ -403,6 +403,7 @@ export interface WireConfirmWorkItemRequest {
   verification_command: string;
   aelia_managed?: boolean;
   plan_run_id?: string;
+  clarifications?: string;
 }
 
 export interface WireContinueWorkItemRequest {
@@ -1620,6 +1621,7 @@ export interface WireWorkItemDetail {
   plan_options: Record<string, boolean>;
   plan_paths: string[];
   plan_command: string;
+  plan_questions: WireWorkItemPlanQuestion[];
   delivery: WireWorkItemDeliverySummary | null;
 }
 
@@ -1636,6 +1638,12 @@ export interface WireWorkItemNextActionResult {
   next_action: string;
   waiting_decision: boolean;
   options: string[];
+}
+
+export interface WireWorkItemPlanQuestion {
+  question: string;
+  options: string[];
+  default: string;
 }
 
 export interface WireWorkItemPreview {

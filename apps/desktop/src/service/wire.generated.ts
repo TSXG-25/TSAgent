@@ -20,6 +20,7 @@ export const LOCAL_TRANSPORT_METHODS = [
   "list_work_items",
   "get_work_item",
   "update_work_item",
+  "preview_work_item_version",
   "adopt_work_item_version",
   "request_work_item_scope",
   "confirm_work_item",
@@ -90,6 +91,7 @@ export const LOCAL_TRANSPORT_METHODS = [
   "record_evaluation",
   "list_evaluations",
   "list_workspace_files",
+  "create_directory",
   "list_directory",
   "pick_folder",
   "pick_files",
@@ -131,6 +133,7 @@ export interface WireMethods {
   list_work_items: { params: WireListWorkItemsRequest; result: WireWorkItemSummary[] };
   get_work_item: { params: WireWorkItemLookupRequest; result: WireWorkItemDetail };
   update_work_item: { params: WireUpdateWorkItemRequest; result: WireWorkItemSummary };
+  preview_work_item_version: { params: WireReviewWorkItemResultRequest; result: WireWorkItemPreview };
   adopt_work_item_version: { params: WireAdoptWorkItemVersionRequest; result: WireWorkItemSummary };
   request_work_item_scope: { params: WireWorkItemLookupRequest; result: WireWorkItemSummary };
   confirm_work_item: { params: WireConfirmWorkItemRequest; result: WireWorkItemSummary };
@@ -201,6 +204,7 @@ export interface WireMethods {
   record_evaluation: { params: WireRecordEvaluationRequest; result: WireEvaluationSummary };
   list_evaluations: { params: WireListEvaluationsRequest; result: WireEvaluationSummary[] };
   list_workspace_files: { params: WireListWorkspaceFilesRequest; result: WireWorkspaceFileSummary[] };
+  create_directory: { params: WireCreateDirectoryParams; result: WireCreatedDirectory };
   list_directory: { params: WirePathParams; result: WireDirectoryListing };
   pick_folder: { params: WireEmptyParams; result: WirePickFolderResult };
   pick_files: { params: WireEmptyParams; result: WirePickFilesResult };
@@ -239,6 +243,7 @@ export interface WireAdoptWorkItemVersionRequest {
   request_id: string;
   task_id: string;
   verification_run_id: string;
+  apply_to_workspace?: boolean;
 }
 
 export interface WireAnimationRenderStatus {
@@ -409,6 +414,11 @@ export interface WireContinueWorkItemRequest {
   approved_model?: string;
 }
 
+export interface WireCreateDirectoryParams {
+  parent: string;
+  name: string;
+}
+
 export interface WireCreateMotifRequest {
   tenant_id: string;
   user_id: string;
@@ -461,6 +471,10 @@ export interface WireCreateWorkItemRequest {
   original_text: string;
   workspace_id?: string;
   initialize_git?: boolean;
+}
+
+export interface WireCreatedDirectory {
+  path: string;
 }
 
 export interface WireDecideApprovalRequest {
@@ -1622,6 +1636,11 @@ export interface WireWorkItemNextActionResult {
   next_action: string;
   waiting_decision: boolean;
   options: string[];
+}
+
+export interface WireWorkItemPreview {
+  path: string;
+  commit: string;
 }
 
 export interface WireWorkItemRunSummary {

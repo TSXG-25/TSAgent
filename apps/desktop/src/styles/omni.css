@@ -558,3 +558,30 @@
 .wi-advanced-fold { margin-top: 22px; border-top: 1px solid var(--border-base); padding-top: 12px; }
 .wi-advanced-fold > summary { cursor: pointer; font-size: 0.8rem; color: var(--text-muted); user-select: none; margin-bottom: 12px; }
 .wi-advanced-inner { display: grid; gap: 12px; }
+
+.wi-rail .omni-rail-top { display: grid; gap: 8px; }
+.wi-rail .chat-new { box-sizing: border-box; text-decoration: none; }
+.wi-rail .wi-list-tools { margin: 0; }
+.wi-rail input { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-panel); color: var(--text-main); }
+.wi-rail .wi-cards { margin: 0; }
+.wi-rail .wi-cards a { border: 0; border-radius: 9px; padding: 11px 9px; font-size: .85rem; }
+.wi-rail .wi-cards a[aria-current] { background: var(--accent-fill); box-shadow: inset 2px 0 var(--planet-accent); }
+.wi-rail .wi-cards :is(strong, small), .wi-round summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wi-rail .wi-cards em { font-style: normal; font-size: .72rem; }
+.wi-round { border-bottom: 1px solid var(--line); }
+.wi-round > summary { cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 10px 0; font-size: .86rem; }
+.wi-round > summary::before { content: "▸"; color: var(--text-muted); }
+.wi-round[open] > summary::before { transform: rotate(90deg); }
+.wi-round summary > span:first-child { flex: 1; }
+.wi-round small { color: var(--st-ok); }
+.wi-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wi-machine { padding: 3px 8px; border-radius: 7px; background: var(--accent-fill); color: var(--text-main); white-space: nowrap; font-size: .76rem; }
+.wi-scope { border-top: 1px solid var(--line); padding-top: 12px; }
+.wi-scope summary { cursor: pointer; font-size: .84rem; color: var(--text-muted); }
+.wi-scope[open] { display: grid; gap: 10px; }
+.wi-scope label:not(.wi-option) { display: block; margin-block: 10px; }
+.wi-delivery-actions:not(:empty) { padding: 12px 18px; border-top: 1px solid var(--line); }
+.wi-running-wave time { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.wi-compose small { flex-basis: 100%; line-height: 1.5; color: var(--text-muted); }
+.wi-compose { flex: none; }
+.wi-folders .wi-project-picker input { min-width: 0; flex: 1; }

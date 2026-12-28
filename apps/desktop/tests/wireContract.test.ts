@@ -59,12 +59,18 @@ test("Omni scopes work item requests to their owner and selects a verification b
   assert.equal(detail.runs[0].sessionId, "attempt");
   assert.equal(detail.verifications[0].candidateCommit, "passed-sha");
   await service.reviewWorkItemResult({ ...scope, runId: "v3" });
-  await service.adoptWorkItemVersion({ ...scope, verificationRunId: "v2" });
+  await service.adoptWorkItemVersion({ ...scope, verificationRunId: "v2", applyToWorkspace: true });
+  transport.responses.preview_work_item_version = { path: "/preview", commit: "passed-sha" };
+  transport.responses.create_directory = { path: "/home/project" };
+  assert.equal((await service.previewWorkItemVersion({ ...scope, runId: "v2" })).commit, "passed-sha");
+  assert.equal((await service.createDirectory("/home", "project")).path, "/home/project");
   const common = { tenant_id: "t", user_id: "u", request_id: "request", task_id: "item" };
   assert.deepEqual(transport.calls, [
     { method: "get_work_item", params: common },
     { method: "review_work_item_result", params: { ...common, run_id: "v3" } },
-    { method: "adopt_work_item_version", params: { ...common, verification_run_id: "v2" } },
+    { method: "adopt_work_item_version", params: { ...common, verification_run_id: "v2", apply_to_workspace: true } },
+    { method: "preview_work_item_version", params: { ...common, run_id: "v2" } },
+    { method: "create_directory", params: { parent: "/home", name: "project" } },
   ]);
 });
 

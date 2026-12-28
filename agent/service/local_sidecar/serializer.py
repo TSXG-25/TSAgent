@@ -50,6 +50,9 @@ def _safe_service_message(request: LocalRpcRequest, error: AgentServiceError) ->
     # INVALID_REQUEST elsewhere can include raw browser errors or user input.
     work_gate = code == "INVALID_REQUEST" and request.method in {
         LocalTransportMethod.CREATE_WORK_ITEM,
+        LocalTransportMethod.CREATE_DIRECTORY,
+        LocalTransportMethod.ADOPT_WORK_ITEM_VERSION,
+        LocalTransportMethod.PREVIEW_WORK_ITEM_VERSION,
         LocalTransportMethod.CONFIRM_WORK_ITEM,
         LocalTransportMethod.START_WORK_ITEM,
         LocalTransportMethod.CONTINUE_WORK_ITEM,

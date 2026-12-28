@@ -42,6 +42,9 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   await screen.findByText(t("wi.codex-default") + " · max");
   expect(pending("Another idea")).toBeUndefined();
   expect(dispatch).not.toHaveBeenCalled();
+  const scope = screen.getByText(t("wi.scopeSettings"));
+  expect(scope.closest("details")?.open).toBe(false);
+  fireEvent.click(scope);
   fireEvent.click(screen.getByLabelText(t("wi.manage")));
   fireEvent.change(screen.getByLabelText(t("wi.paths")), { target: { value: "src/index.py\ntests/test_index.py" } });
   fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: "pytest -q" } });
@@ -56,7 +59,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   expect(ctx.openRun).toHaveBeenCalledWith(runId, item!.sessionId, { planet: "mars" });
   fireEvent.click(button(t("wi.adopt")));
   await screen.findByText(t("wi.adopted-base"));
-  expect(adopt).toHaveBeenCalledWith({ taskId: item!.taskId, verificationRunId: runId });
+  expect(adopt).toHaveBeenCalledWith({ taskId: item!.taskId, verificationRunId: runId, applyToWorkspace: true });
   fireEvent.click(button(t("wi.edit")));
   fireEvent.change(screen.getByLabelText(t("wi.next")), { target: { value: "Review indexing" } });
   fireEvent.click(button(t("wi.save")));
@@ -64,7 +67,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   mounted.unmount();
   mount(workItemLink(item!.taskId));
   await screen.findByText(t("wi.adopted-base"));
-  fireEvent.click(button(t("wi.improve")));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.replan") }));
   fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Index titles too" } });
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.reviewPlan"));
@@ -129,9 +132,7 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   await screen.findByText(t("wsthread.verification-file"));
   expect(screen.getByText("+ edited assertion")).toBeTruthy();
   expect(screen.getByText("one failure")).toBeTruthy();
-  fireEvent.click(document.querySelector(".omni-pending summary")!);
-  fireEvent.click(within(pending("Fix result")!).getByRole("button", { name: t("wi.reviewed") }));
-  await waitFor(() => expect(pending("Fix result")).toBeUndefined());
+  expect(pending("Fix result")).toBeUndefined();
   fireEvent.click(document.querySelector<HTMLAnchorElement>(".wi-version a")!);
   await screen.findByText(t("wi.passed"));
   expect(screen.queryByText("one failure")).toBeNull();
@@ -213,7 +214,7 @@ test("improving a candidate uses its commit without adopting it", async () => {
   await brief(mount);
   fireEvent.click(button(t("wi.prepare")));
   fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.improve") }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.replan") }));
   fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Index titles too" } });
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.reviewPlan"));
@@ -408,9 +409,17 @@ test("a running item's stop button calls stopWorkItem", async () => {
   const detail = await service.getWorkItem(item);
   detail.runs = detail.runs.map((r, i) => i === 0 ? { ...r, status: "active" as never } : r);
   const stop = vi.spyOn(service, "stopWorkItem");
+  const snapshot = await service.getRun(detail.runs[0]!);
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...snapshot, createdAt: "invalid" });
   vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
   mount(workItemLink(item.taskId));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.pause") }));
+  const pause = await screen.findByRole("button", { name: t("wi.pause") });
+  await waitFor(() => expect(document.querySelector(".wi-rail [aria-current=page] em")?.textContent).toBe(t("wi.running")));
+  const time = document.querySelector(".wi-running-wave time")!;
+  expect(time.textContent).toMatch(/^\d+:\d{2}$/);
+  const initial = time.textContent;
+  await waitFor(() => expect(time.textContent).not.toBe(initial), { timeout: 2500 });
+  fireEvent.click(pause);
   await waitFor(() => expect(stop).toHaveBeenCalledWith({ taskId: item.taskId }));
 });
 
@@ -452,6 +461,7 @@ test("Work shows all milestones, compact command groups, delivery and folded evi
     ["codex_event", { ...message("Unfinished draft"), type: "item.started" }],
     ["codex_event", message("  - **Done**\n")],
     ["project.progress", { stage: "candidate" }],
+    ["codex_event", { type: "process.exited", exit_code: 0 }],
     ["run_completed", { continuation: {
       observations: [{ tool: "shell", result: { ok: true, content: log } }],
       workspace_changes: { agent_files: [path, "Assets/Scripts/box.ts", "old.txt"], added: [path],
@@ -465,6 +475,8 @@ test("Work shows all milestones, compact command groups, delivery and folded evi
   const { container } = render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} exitCode={0} />);
   const card = await screen.findByLabelText(t("wi.deliveryCard"));
   expect(card.closest("details")).toBeNull();
+  expect(screen.queryByText(t("wi.executor-exit", { code: "0" }))).toBeNull();
+  expect(card.compareDocumentPosition(container.querySelector(".run-evidence")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(card.textContent).toContain(t("wi.ended"));
   expect(card.querySelector(".md-h4")?.textContent).toBe("Delivery");
   expect(card.querySelector("li strong")?.textContent).toBe("Done");
@@ -507,4 +519,68 @@ test.each(["failed", "cancelled", "timed_out"] as const)("Work shows %s without 
   expect(card.textContent).toContain(t(status === "failed" ? "wi.failed" : status === "cancelled" ? "wi.stopped" : "status.timed_out"));
   expect(screen.getByText("Next step").tagName).toBe("STRONG");
   expect(screen.getByText("Next step").closest("details")).toBeNull();
+});
+
+test("Work rail switches projects and creates a Git subfolder without entering Chat", async () => {
+  const { service, ctx, mount } = await setup();
+  await service.createWorkItem({ originalText: "First project" });
+  await service.createWorkItem({ originalText: "Second project" });
+  const create = vi.spyOn(service, "createDirectory");
+  const createWork = vi.spyOn(service, "createWorkItem");
+  mount();
+  const rail = screen.getByRole("complementary", { name: t("wi.items") });
+  for (const name of ["First project", "Second project"]) {
+    fireEvent.click(await within(rail).findByRole("link", { name: new RegExp(name) }));
+    await waitFor(() => expect((screen.getByLabelText(t("wi.goal")) as HTMLTextAreaElement).value).toBe(name));
+  }
+  fireEvent.click(within(rail).getByText(/新建工作|New work/));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.browse") }));
+  fireEvent.change(await screen.findByLabelText(t("wi.folderName")), { target: { value: "New project" } });
+  fireEvent.click(screen.getByText(new RegExp(t("wi.createFolder"))));
+  expect((await screen.findByLabelText(t("wi.initGit")) as HTMLInputElement).checked).toBe(true);
+  expect(create).toHaveBeenCalledWith("/mock", "New project");
+  fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "Build" } });
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(createWork).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "/mock/New project", initializeGit: true }));
+  expect(ctx.selectSession).not.toHaveBeenCalled();
+});
+
+test("Work continues directly, preserves drafts, lazily opens history and reveals the preview", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Draft version" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: "Draft version", workspaceId: "repo-a",
+    allowedPaths: ["src"], verificationCommand: "npm test", aeliaManaged: true });
+  const first = await service.startWorkItem({ taskId: item.taskId, approvedModel: "aelia" });
+  const send = vi.spyOn(service, "continueWorkItem");
+  const start = vi.spyOn(service, "startRun");
+  const preview = vi.spyOn(service, "previewWorkItemVersion");
+  const reveal = vi.spyOn(service, "revealPath").mockResolvedValue({ revealed: true });
+  const mounted = mount(workItemLink(item.taskId));
+  await screen.findByText(t("wi.passed"));
+  const input = await screen.findByLabelText(t("wi.followUp"));
+  fireEvent.change(input, { target: { value: "Improve the title" } });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  expect(send).not.toHaveBeenCalled();
+  mounted.unmount();
+  mount(workItemLink(item.taskId));
+  const restored = await screen.findByLabelText(t("wi.followUp")) as HTMLTextAreaElement;
+  expect(restored.value).toBe("Improve the title");
+  fireEvent.keyDown(restored, { key: "Enter" });
+  await waitFor(() => expect(document.querySelector(".wi-attempt blockquote")?.textContent).toBe("Improve the title"));
+  expect(send).toHaveBeenCalledWith({ taskId: item.taskId, requestId: expect.any(String), instruction: "Improve the title", approvedModel: "aelia" });
+  expect(start.mock.calls.some(([req]) => req.metadata?.project_plan)).toBe(false);
+  expect(restored.value).toBe("");
+  const history = document.querySelector<HTMLDetailsElement>(".wi-round")!;
+  expect(history.open).toBe(false);
+  expect(history.querySelector(".wi-evidence")).toBeNull();
+  const detail = await service.getWorkItem(item);
+  expect(detail.runs[1]!.runId).toBe(first.runId);
+  expect(detail.runs[0]!.baseCommit).toBe(detail.verifications[1]!.candidateCommit);
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.preview") }));
+  await waitFor(() => expect(reveal).toHaveBeenCalledWith("/projects/a-preview-" + detail.verifications[0]!.candidateCommit.slice(0, 8)));
+  expect(preview).toHaveBeenCalledWith({ taskId: item.taskId, runId: detail.runs[0]!.runId });
+  fireEvent.click(history.querySelector("summary")!);
+  await waitFor(() => expect(history.querySelector(".wi-delivery-card")).toBeTruthy());
 });

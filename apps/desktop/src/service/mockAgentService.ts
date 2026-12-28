@@ -480,6 +480,10 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     };
   }
 
+  async createDirectory(parent: string, name: string) {
+    return { path: parent + "/" + name };
+  }
+
   async listDirectory(path: string): Promise<DirectoryListing> {
     const current = path || "/mock";
     return { path: current, parent: "/", dirs: ["docs/", "src/", "output/"], home: "/mock" };
@@ -601,7 +605,14 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return toHandle(clone(snapshot));
   }
 
-  async adoptWorkItemVersion({ taskId, verificationRunId }: WorkItemLookup & { verificationRunId: string }) {
+  async previewWorkItemVersion({ taskId, runId }: WorkItemLookup & { runId: string }) {
+    const { item, verifications } = this.workItem(taskId);
+    const receipt = verifications.find(v => v.runId === runId);
+    if (!receipt) throw clientError("INVALID_REQUEST", "No candidate");
+    return { path: item.repositoryRoot + "-preview-" + receipt.candidateCommit.slice(0, 8), commit: receipt.candidateCommit };
+  }
+
+  async adoptWorkItemVersion({ taskId, verificationRunId }: WorkItemLookup & { verificationRunId: string; applyToWorkspace?: boolean }) {
     const { item, verifications } = this.workItem(taskId);
     if (!verifications.some((v) => v.runId === verificationRunId && v.exitCode === 0)) throw clientError("INVALID_REQUEST", "Choose a passing verification");
     item.adoptedVerificationRunId = verificationRunId;
@@ -675,11 +686,15 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return { taskId, status: "working", nextAction: item.nextStep || "等待派发下一步", waitingDecision: false, options: [] };
   }
 
-  async continueWorkItem({ taskId, requestId, instruction }: WorkItemLookup & { instruction: string; approvedModel?: string }) {
-    const { item } = this.workItem(taskId);
+  async continueWorkItem({ taskId, requestId, instruction, approvedModel }: WorkItemLookup & { instruction: string; approvedModel?: "aelia" | "codex" }) {
+    const { item, runs, verifications } = this.workItem(taskId);
+    const passed = verifications.find(v => v.exitCode === 0);
+    if (passed) item.workingCommit = passed.runId === item.adoptedVerificationRunId ? "" : passed.candidateCommit;
     item.nextStep = instruction.trim();
     item.updatedAt = new Date().toISOString();
-    return this.startWorkItem({ taskId, requestId, approvedModel: "codex" });
+    const handle = await this.startWorkItem({ taskId, requestId, approvedModel: approvedModel || (item.aeliaManaged ? "aelia" : "codex") });
+    runs[0].prompt = item.nextStep;
+    return handle;
   }
 
   async stopWorkItem({ taskId }: WorkItemLookup) {
@@ -1428,7 +1443,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       };
     }
     snapshot.updatedAt = "刚刚";
-    snapshot.createdAt = "刚刚";
+    snapshot.createdAt = new Date().toISOString();
     const serviceEvents = run.events.map((item, index) => toServiceEvent(item, snapshot, snapshot.revision, index + 1));
 
     this.snapshots.set(snapshot.runId, snapshot);

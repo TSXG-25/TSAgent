@@ -1096,14 +1096,38 @@ class AgentService:
         return WorkItemSummary(**asdict(item))
 
     async def adopt_work_item_version(self, request: AdoptWorkItemVersionRequest) -> WorkItemSummary:
+        from .codex_work_item import WorkItemExecutionError, apply_candidate
+
+        self._ensure_open()
+        ids = request.tenant_id, request.user_id, request.task_id
+        async with self._operation_lock:
+            try:
+                if request.apply_to_workspace:
+                    item = self._store.get_work_item(*ids)
+                    receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.verification_run_id)
+                    if receipt.exit_code:
+                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "只能写入独立核验通过的版本。")
+                    await apply_candidate(Path(item.repository_root), receipt.candidate_commit)
+                item = self._store.adopt_work_item_version(*ids, request.verification_run_id)
+            except DurableStoreError as error:
+                raise self._store_error(error, request_id=request.request_id) from error
+            except (WorkItemExecutionError, OSError) as error:
+                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
+        return WorkItemSummary(**asdict(item))
+
+    async def preview_work_item_version(self, request: ReviewWorkItemResultRequest) -> dict[str, str]:
+        from .codex_work_item import WorkItemExecutionError, preview_candidate
+
         self._ensure_open()
         try:
-            item = self._store.adopt_work_item_version(
-                request.tenant_id, request.user_id, request.task_id, request.verification_run_id,
-            )
+            item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
+            receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.run_id)
+            path = await preview_candidate(Path(item.repository_root), receipt.candidate_commit)
+            return {"path": str(path), "commit": receipt.candidate_commit}
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
-        return WorkItemSummary(**asdict(item))
+        except (WorkItemExecutionError, OSError) as error:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
 
     async def review_work_item_result(self, request: ReviewWorkItemResultRequest) -> WorkItemSummary:
         self._ensure_open()
@@ -1574,26 +1598,19 @@ class AgentService:
     async def continue_work_item_instruction(
         self, request: ContinueWorkItemRequest,
     ) -> RunHandle:
-        """G5: Continue a specific work item from its adopted base with one follow-up sentence."""
         request = replace(request, task_id=self._resolve_work_item_redirect(request.task_id))
-        clean = request.instruction.strip()
-        if not clean:
-            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Follow-up instruction cannot be empty")
         item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
-        self._store.update_work_item(
-            request.tenant_id, request.user_id, request.task_id,
-            goal=item.goal,
-            next_step=clean,
-        )
+        model = request.approved_model or ("aelia" if item.aelia_managed else "codex")
         return await self.start_work_item(
             StartWorkItemRequest(
                 tenant_id=request.tenant_id,
                 user_id=request.user_id,
                 request_id=request.request_id,
                 task_id=request.task_id,
-                approved_model=request.approved_model or "codex",
+                approved_model=model,
             ),
-            continuation_instruction=clean,
+            dispatch_reason="按用户连续指令继续修改" if model == "aelia" else "",
+            continuation_instruction=request.instruction.strip(),
         )
 
     async def stop_work_item(self, request: WorkItemLookupRequest) -> StopWorkItemResult:
@@ -1651,15 +1668,6 @@ class AgentService:
 
         self._ensure_open()
         request = replace(request, task_id=self._resolve_work_item_redirect(request.task_id))
-        digest = _canonical_digest({
-            **({"dispatch_reason": dispatch_reason} if dispatch_reason else {}),
-            **({"vision_model": request.vision_model} if request.vision_model else {}),
-            "resume_run_id": request.resume_run_id, "trial_run_id": request.trial_run_id, "review_run_id": review_run_id,
-            **({"visual_feedback": request.visual_feedback} if request.visual_feedback else {}),
-            "operation": "start_work_item", "tenant_id": request.tenant_id,
-            "approved_model": request.approved_model, "feedback_run_id": request.feedback_run_id,
-            "user_id": request.user_id, "task_id": request.task_id,
-        })
         async with self._operation_lock:
             attempt = None
             execution_task_id = external_reference = ""
@@ -1670,6 +1678,39 @@ class AgentService:
             try:
                 item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
                 admitted = self._store.find_idempotency(request.tenant_id, request.request_id)
+                approved_item = item
+                continuation_source_commit = ""
+                if continuation_instruction and admitted is not None:
+                    from .run_projector import _request_record
+
+                    prior = _request_record(self._store.read_run_snapshot(request.tenant_id, admitted.run_id))
+                    continuation_source_commit = prior["metadata"].get("work_item_attempt", {}).get("source_commit", "")
+                if admitted is None:
+                    runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
+                    if any(r.run_status in {"CREATED", "RUNNING", "CANCELLING", "WAITING_USER", "SUSPENDED"} for r in runs):
+                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先暂停当前工作，再继续下一轮。")
+                    if continuation_instruction:
+                        receipts = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
+                        passed = next((r for r in receipts if r.exit_code == 0), None)
+                        if passed:
+                            working = "" if passed.run_id == item.adopted_verification_run_id else passed.candidate_commit
+                            item = replace(item, working_commit=working)
+                        elif runs:
+                            progress = self._store.work_item_progress(request.tenant_id, item.task_id)
+                            continuation_source_commit = progress.get(runs[0].run_id, {}).get("commit", "")
+                            if not continuation_source_commit and receipts:
+                                continuation_source_commit = receipts[0].candidate_commit
+                digest = _canonical_digest({
+                    **({"continuation_instruction": continuation_instruction,
+                        "continuation_source_commit": continuation_source_commit} if continuation_instruction else {}),
+                    **({"dispatch_reason": dispatch_reason} if dispatch_reason else {}),
+                    **({"vision_model": request.vision_model} if request.vision_model else {}),
+                    "resume_run_id": request.resume_run_id, "trial_run_id": request.trial_run_id, "review_run_id": review_run_id,
+                    **({"visual_feedback": request.visual_feedback} if request.visual_feedback else {}),
+                    "operation": "start_work_item", "tenant_id": request.tenant_id,
+                    "approved_model": request.approved_model, "feedback_run_id": request.feedback_run_id,
+                    "user_id": request.user_id, "task_id": request.task_id,
+                })
                 if admitted is not None:
                     run_id = admitted.run_id
                 else:
@@ -1684,7 +1725,7 @@ class AgentService:
                     feedback = ""
                     if continuation_instruction.strip():
                         feedback = f"本次续做要求（仅限当前项目已确认范围，基于选定版本继续）：{continuation_instruction.strip()}"
-                    source_commit = ""
+                    source_commit = continuation_source_commit
                     base_commit = self._store.work_item_base_commit(request.tenant_id, item)
                     vision_model = request.vision_model
                     trial_run_id = request.trial_run_id
@@ -1848,7 +1889,8 @@ class AgentService:
                     request.tenant_id, item.session_id, requested_run_id=run_id, task_id=execution_task_id,
                     request_id=request.request_id, request_digest=digest, writer_id=self._contexts.writer_id,
                     external_reference=external_reference,
-                    work_item=(request.user_id, item) if attempt is not None else None,
+                    work_item=(request.user_id, approved_item) if attempt is not None else None,
+                    continuation=(item.working_commit, continuation_instruction) if continuation_instruction else None,
                 )
             except WorkItemExecutionError as error:
                 raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
@@ -2145,6 +2187,29 @@ class AgentService:
         )
         await proc.wait()
         return {"revealed": proc.returncode == 0}
+
+    async def create_directory(self, parent: str, name: str) -> dict[str, str]:
+        import asyncio
+
+        if not isinstance(name, str) or not name.strip() or name.startswith(".") or any(c in name for c in ("/", "\\", "..", "\0")):
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请输入合法的单层文件夹名。")
+
+        def create() -> str:
+            base = Path(parent).expanduser().resolve(strict=True)
+            if not parent or not base.is_relative_to(Path.home().resolve()):
+                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请在用户主目录内新建文件夹。")
+            path = base / name
+            path.mkdir()
+            return str(path)
+
+        try:
+            return {"path": await asyncio.to_thread(create)}
+        except FileExistsError as error:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "同名文件夹或文件已存在。") from error
+        except PermissionError as error:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "没有在此目录新建文件夹的权限。") from error
+        except OSError as error:
+            raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "无法创建文件夹，请检查父目录是否存在。") from error
 
     async def list_directory(self, path: str) -> Any:
         """List subdirectories for the in-page folder picker — the desktop

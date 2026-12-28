@@ -1,4 +1,4 @@
-.omni3 .omni-work { grid-column: 1 / -1; width: 100%; }
+.omni3 .omni-work { min-height: 0; }
 .omni3 .omni-chat { min-height: 0; }
 .omni-chat .omni-thread3 { min-height: 0; }
 .omni-chat .msg3.user .msg3-head button { margin-inline-start: auto; }

@@ -149,6 +149,33 @@ async def inspect_repository(registered_path: str) -> tuple[str, str]:
     return str(path), commit
 
 
+async def apply_candidate(root: Path, commit: str) -> None:
+    _, head = await inspect_repository(str(root))
+    if await _git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise WorkItemExecutionError(
+            "DIRTY_WORKSPACE", "项目目录有未提交的本地修改，为防覆盖已取消写入。请先提交或暂存本地修改，或改用「生成预览目录」。",
+        )
+    if head == commit:
+        return
+    try:
+        await _git(root, "merge-base", "--is-ancestor", head, commit)
+    except WorkItemExecutionError as exc:
+        raise WorkItemExecutionError("DIVERGED", "当前分支无法快进到候选版本，请改用「生成预览目录」。") from exc
+    await _git(root, "merge", "--ff-only", "--no-overwrite-ignore", commit)
+
+
+async def preview_candidate(root: Path, commit: str) -> Path:
+    preview = root.with_name(f"{root.name}-preview-{commit[:8]}")
+    await _git(root, "worktree", "prune")
+    if preview.exists():
+        trees = (await _git(root, "worktree", "list", "--porcelain", "-z")).decode().split("\0\0")
+        if not any(tree.startswith(f"worktree {preview}\0HEAD {commit}\0detached") for tree in trees):
+            raise WorkItemExecutionError("PREVIEW_CONFLICT", "预览目录已被其他内容占用，请先移走该目录。")
+    else:
+        await _git(root, "worktree", "add", "--detach", str(preview), commit)
+    return preview
+
+
 async def _add_worktree(stack: AsyncExitStack, repository: Path, path: Path, commit: str) -> None:
     await _git(repository, "worktree", "add", "--detach", str(path), commit)
     stack.push_async_callback(_git, repository, "worktree", "remove", "--force", str(path))
@@ -199,7 +226,7 @@ async def _codex(
     if attempt.identity_context:
         prompt += "\n" + attempt.identity_context
     if attempt.feedback:
-        prompt += "\n" + attempt.feedback
+        prompt += "\n优先在当前工作树已有代码上完成本次续做要求，遵守已确认的范围与验收命令。\n" + attempt.feedback
     shell_env = {**_offline_environment(root, scratch / "runtime.db"), "TMPDIR": str(scratch)}
     settings = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in shell_env.items())
     async with _process(

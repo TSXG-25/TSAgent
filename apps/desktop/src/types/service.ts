@@ -852,6 +852,7 @@ export interface WorkspaceClient {
   pickFiles(): Promise<{ paths: string[] }>;
   /** Copy external files into the session workspace; returns file: context refs. */
   attachFiles(request: AttachFilesRequest): Promise<{ contextRefs: string[] }>;
+  createDirectory(parent: string, name: string): Promise<{ path: string }>;
   listDirectory(path: string): Promise<DirectoryListing>;
   /** Open a path in the OS file manager (Finder on macOS). */
   revealPath(path: string): Promise<{ revealed: boolean }>;
@@ -1423,13 +1424,14 @@ export interface WorkItemClient {
   requestWorkItemScope(request: WorkItemLookup): Promise<WorkItemSummary>;
   confirmWorkItem(request: WorkItemScope): Promise<WorkItemSummary>;
   startWorkItem(request: WorkItemDispatch): Promise<RunHandle>;
-  adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }): Promise<WorkItemSummary>;
+  previewWorkItemVersion(request: WorkItemLookup & { runId: string }): Promise<{ path: string; commit: string }>;
+  adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string; applyToWorkspace?: boolean }): Promise<WorkItemSummary>;
   reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
   searchWorkItems(request: { query: string; limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
   mergeWorkItems(request: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }): Promise<MergeWorkItemsResult>;
   reviseWorkItemGoal(request: WorkItemLookup & { newGoal: string; revisionNote?: string; cancelledSteps?: string[]; rewindRunId?: string; improveRunId?: string; workspaceId?: string }): Promise<WorkItemSummary>;
   workItemNextAction(request: WorkItemLookup): Promise<WorkItemNextAction>;
-  continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: string }): Promise<RunHandle>;
+  continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: "aelia" | "codex" }): Promise<RunHandle>;
   stopWorkItem(request: WorkItemLookup): Promise<StopWorkItemResult>;
   getMorningBrief(request?: { sinceHours?: number; requestId?: string }): Promise<MorningBrief>;
 }

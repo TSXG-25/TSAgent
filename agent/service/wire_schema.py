@@ -23,6 +23,20 @@ class EmptyParams(TypedDict):
     pass
 
 
+class CreateDirectoryParams(TypedDict):
+    parent: str
+    name: str
+
+
+class CreatedDirectory(TypedDict):
+    path: str
+
+
+class WorkItemPreview(TypedDict):
+    path: str
+    commit: str
+
+
 class PathParams(TypedDict):
     path: NotRequired[str]
 
@@ -193,6 +207,7 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.LIST_WORK_ITEMS: _plain(c.ListWorkItemsRequest, list[c.WorkItemSummary], "list_work_items"),
     M.GET_WORK_ITEM: _plain(c.WorkItemLookupRequest, c.WorkItemDetail, "get_work_item"),
     M.UPDATE_WORK_ITEM: _plain(c.UpdateWorkItemRequest, c.WorkItemSummary, "update_work_item"),
+    M.PREVIEW_WORK_ITEM_VERSION: _plain(c.ReviewWorkItemResultRequest, WorkItemPreview, "preview_work_item_version"),
     M.ADOPT_WORK_ITEM_VERSION: _plain(
         c.AdoptWorkItemVersionRequest, c.WorkItemSummary, "adopt_work_item_version"
     ),
@@ -265,6 +280,7 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.RECORD_EVALUATION: _plain(c.RecordEvaluationRequest, c.EvaluationSummary, "record_evaluation"),
     M.LIST_EVALUATIONS: _plain(c.ListEvaluationsRequest, list[c.EvaluationSummary], "list_evaluations"),
     M.LIST_WORKSPACE_FILES: _plain(c.ListWorkspaceFilesRequest, list[c.WorkspaceFileSummary], "list_workspace_files"),
+    M.CREATE_DIRECTORY: WireMethod(CreateDirectoryParams, CreatedDirectory),
     M.LIST_DIRECTORY: WireMethod(PathParams, DirectoryListing),
     M.PICK_FOLDER: WireMethod(EmptyParams, PickFolderResult),
     M.PICK_FILES: WireMethod(EmptyParams, PickFilesResult),

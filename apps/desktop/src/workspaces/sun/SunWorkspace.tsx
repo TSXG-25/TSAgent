@@ -8,7 +8,7 @@ import type { WorkspaceSummary } from "../../types/service";
 import SessionRail from "./SessionRail";
 import RunThread from "./RunThread";
 import PendingPanel from "./PendingPanel";
-import { WorkItemList, WorkItemPage } from "./WorkItems";
+import { WorkBrief, WorkItemList, WorkItemPage } from "./WorkItems";
 import { useSunSessions } from "./useSunSessions";
 import "./Chat.css";
 
@@ -32,6 +32,7 @@ function Chat({ ctx }: { ctx: RunCtx }) {
 }
 
 function Work({ ctx, taskId, attempt }: { ctx: RunCtx; taskId: string | null; attempt: string | null }) {
+  const [running, setRunning] = useState(false);
   const [revision, setRevision] = useState(0);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const { service, sessionId } = ctx;
@@ -44,18 +45,21 @@ function Work({ ctx, taskId, attempt }: { ctx: RunCtx; taskId: string | null; at
     return () => { current = false; };
   }, [service, sessionId, taskId]);
   const onChange = () => setRevision((n) => n + 1);
-  return <main className="omni-col omni-work">
-    <OmniTabs chat={false} />
-    <div className="omni-notices"><PendingPanel ctx={ctx} revision={revision} compact={!!taskId} /></div>
-    {taskId
-      ? <WorkItemPage key={taskId} ctx={ctx} taskId={taskId} linkedRun={attempt} workspaces={workspaces} onChange={onChange} />
-      : <WorkItemList ctx={ctx} workspaces={workspaces} onChange={onChange} />}
-  </main>;
+  return <>
+    <WorkItemList ctx={ctx} selected={taskId} running={running} revision={revision} onChange={onChange} />
+    <main className="omni-col omni-work">
+      <OmniTabs chat={false} />
+      <div className="omni-notices"><PendingPanel ctx={ctx} revision={revision} compact={!!taskId} currentTaskId={taskId} /></div>
+      {taskId
+        ? <WorkItemPage key={taskId} ctx={ctx} taskId={taskId} linkedRun={attempt} onRunning={setRunning} workspaces={workspaces} onChange={onChange} />
+        : <section className="wi-page"><WorkBrief ctx={ctx} workspaces={workspaces} onChange={onChange} /></section>}
+    </main>
+  </>;
 }
 
 export default function SunWorkspace({ ctx }: { ctx: RunCtx }) {
   const [query] = useSearchParams();
-  const taskId = query.get("item");
+  const taskId = query.get("new") === "work" ? null : query.get("item");
   useEffect(() => { void ctx.controller.loadTenantCatalog(); }, [ctx.controller]);
   return <WorkspaceFrame scene={SCENES[0]}>
     <div className="omni3">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { DOCUMENT_FILE, MEDIA_FILE } from "../../app/artifactLinks";
 import { t } from "../../app/i18n";
 import type { RunCtx } from "../../app/runCtx";
@@ -58,8 +58,16 @@ function timeline(events: RunView["events"], outputText?: string) {
   return rows;
 }
 
+export const mini = import.meta.env.MODE === "mini";
+
+export function WorkLocation({ path }: { path: string }) {
+  return <small className="wi-root"><span className="wi-machine">{mini ? "Mac mini" : t("wi.localMachine")}</span>
+    {path && <ShortPath path={path} />}
+  </small>;
+}
+
 /** The selected attempt owns the event cursor, including when two attempts share a session. */
-export default function WorkItemResult({ ctx, attempt, onEnd, exitCode }: { exitCode?: number; ctx: RunCtx; attempt: WorkItemAttempt; onEnd?: (id: string) => void }) {
+export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, children }: { root?: string; children?: ReactNode; exitCode?: number; ctx: RunCtx; attempt: WorkItemAttempt; onEnd?: (id: string) => void }) {
   const { service } = ctx;
   const { runId, sessionId } = attempt;
   const [view, setView] = useState<RunView | null>(null);
@@ -113,8 +121,7 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode }: { exit
         <MarkdownText text={String(assignment.brief ?? "")} />
         <MarkdownText text={String(assignment.plan ?? "")} />
       </details>}
-      {exit && <small>{t("wi.executor-exit", { code: String(exit.payload?.exit_code) })}</small>}
-      <RunEvidence run={view} />
+      {!!exit?.payload?.exit_code && <small>{t("wi.executor-exit", { code: String(exit.payload?.exit_code) })}</small>}
       {ended && <section className="wi-delivery-card" aria-label={t("wi.deliveryCard")}>
         <header className="wi-delivery-top">
           <strong>{t("wi.deliveryCard")}</strong>
@@ -126,10 +133,13 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode }: { exit
           </span>
         </header>
         <div className="wi-delivery-body">
+          {root && <WorkLocation path={root} />}
           {view.failure && <small>{view.failure.code}</small>}
           <MarkdownText text={view.output?.text || attempt.progress?.detail || view.failure?.message || ""} />
         </div>
+        {children && <footer className="wi-delivery-actions">{children}</footer>}
       </section>}
+      <RunEvidence run={view} />
       <div className="wi-actions">
         {view.originPlanet === "mars" && <button className="btn compact" type="button"
           onClick={() => ctx.openRun(runId, sessionId, { planet: "mars" })}>{t("wi.open-mars")}</button>}

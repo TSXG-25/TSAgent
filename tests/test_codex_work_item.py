@@ -1256,3 +1256,82 @@ async def test_work_edit_rewinds_git_from_earlier_prompt_without_touching_checko
     finally:
         await dispatcher.close()
         store.close()
+
+
+@pytest.mark.parametrize("diverge", [False, True])
+def test_apply_and_preview_verified_version(tmp_path, project, diverge):
+    import shutil
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Deliver"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            baseline = git(project, "rev-parse", "HEAD")
+            handle = await start(dispatcher, item, "deliver")
+            assert (await stopped_run(dispatcher, handle))["status"] == "COMPLETED"
+            task = item["task_id"]
+            run = handle["run_id"]
+            args = dict(task_id=task, verification_run_id=run, apply_to_workspace=True)
+            local = project / "app.txt"
+            local.write_text("local edit")
+            dirty = await rpc(dispatcher, "adopt_work_item_version", **args)
+            assert "未提交" in dirty["error"]["message"]
+            assert local.read_text() == "local edit"
+            for _ in range(2):
+                preview = await rpc(dispatcher, "preview_work_item_version", task_id=task, run_id=run)
+                assert preview["ok"], preview
+                path = Path(preview["result"]["path"])
+                assert path == project.with_name(project.name + "-preview-" + preview["result"]["commit"][:8])
+                assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+                assert (path / "app.txt").read_text().strip() == "v2"
+            shutil.rmtree(path)
+            regenerated = await rpc(dispatcher, "preview_work_item_version", task_id=task, run_id=run)
+            assert regenerated["result"] == preview["result"]
+            assert (path / "app.txt").read_text().strip() == "v2"
+            assert not store.get_work_item(TENANT, USER, task).adopted_verification_run_id
+            if diverge:
+                git(project, "commit", "-am", "local")
+                refused = await rpc(dispatcher, "adopt_work_item_version", **args)
+                assert "快进" in refused["error"]["message"]
+                assert local.read_text() == "local edit"
+                assert not store.get_work_item(TENANT, USER, task).adopted_verification_run_id
+            else:
+                git(project, "restore", "app.txt")
+                for _ in range(2):
+                    result = await rpc(dispatcher, "adopt_work_item_version", **args)
+                    assert result["ok"], result
+                    assert result["result"]["baseline_commit"] == baseline
+                    assert result["result"]["adopted_verification_run_id"] == run
+                    assert git(project, "rev-parse", "HEAD") == preview["result"]["commit"]
+                    assert local.read_text().strip() == "v2"
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_create_project_directory(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            made = await rpc(dispatcher, "create_directory", parent=str(home), name="新项目")
+            assert made["result"]["path"] == str(home / "新项目")
+            assert (home / "新项目").is_dir()
+            for name in ("新项目", "", "..", ".git", "../x", "x/y", "x\\y"):
+                assert not (await rpc(dispatcher, "create_directory", parent=str(home), name=name))["ok"]
+            (home / "link").symlink_to(tmp_path)
+            assert not (await rpc(dispatcher, "create_directory", parent=str(home / "link"), name="outside"))["ok"]
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())

@@ -296,3 +296,62 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
             await service.close()
 
     asyncio.run(phase2())
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_continue_incrementally_without_adoption(tmp_path, monkeypatch, managed):
+    repo = tmp_path / "repo"
+    baseline = _init_repo(repo)
+    seen = []
+
+    async def develop(view, cancellation, attempt, root, scratch, progress):
+        file = root / "app.py"
+        seen.append((attempt, file.read_text()))
+        file.write_text(file.read_text() + f"OK = {managed or len(seen) > 1}\n# round {len(seen)}\n")
+        return "修改完成"
+
+    monkeypatch.setattr(cwi, "_codex", develop)
+    async def no_planner(*args, **kwargs):
+        pytest.fail("unexpected replanning")
+    monkeypatch.setattr("agent.project_planning.decide_assignment", no_planner)
+
+    async def scenario():
+        service, store = service_at(tmp_path / "svc")
+        try:
+            item = store.create_work_item("t", "u", "new", "改进项目")
+            await service.upsert_workspace(UpsertWorkspaceRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="ws",
+                workspace_id="repo", display_name="Repo", path=str(repo),
+            ))
+            await service.confirm_work_item(ConfirmWorkItemRequest(
+                "t", "u", "scope", item.task_id, "repo", goal="完善功能", allowed_paths=("app.py",),
+                verification_command=f"{sys.executable} test_app.py", aelia_managed=managed,
+            ))
+            commits = []
+            for i in range(3):
+                req = ContinueWorkItemRequest("t", "u", f"continue-{i}", item.task_id, f"执行第 {i} 次修改")
+                handle = await service.continue_work_item_instruction(req)
+                with pytest.raises(AgentServiceError, match="请先暂停"):
+                    await service.continue_work_item_instruction(ContinueWorkItemRequest("t", "u", "busy", item.task_id, "并行"))
+                async for _ in service.stream_events(EventStreamRequest(
+                    tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id=f"events-{i}",
+                )):
+                    pass
+                assert (await service.continue_work_item_instruction(req)).run_id == handle.run_id
+                receipt = store.get_work_item_verification("t", item.task_id, handle.run_id)
+                attempt, before = seen[i]
+                assert bool(attempt.managed_user) == managed
+                if i:
+                    assert f"# round {i}" in before
+                if i == 1 and not managed:
+                    assert attempt.source_commit == commits[0] and receipt.base_commit == baseline
+                else:
+                    assert receipt.base_commit == (commits[-1] if commits else baseline)
+                assert (receipt.exit_code == 0) == (managed or i > 0)
+                commits.append(receipt.candidate_commit)
+            current = store.get_work_item("t", "u", item.task_id)
+            assert current.working_commit == commits[1] and not current.adopted_verification_run_id
+            assert _git(repo, "rev-parse", "HEAD") == baseline
+        finally:
+            await service.close()
+    asyncio.run(scenario())

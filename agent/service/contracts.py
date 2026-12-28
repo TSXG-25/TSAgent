@@ -910,9 +910,12 @@ class UpdateWorkItemRequest(WorkItemLookupRequest):
 @dataclass(frozen=True)
 class AdoptWorkItemVersionRequest(WorkItemLookupRequest):
     verification_run_id: str
+    apply_to_workspace: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if not isinstance(self.apply_to_workspace, bool):
+            raise ValueError("apply_to_workspace must be boolean")
         object.__setattr__(
             self, "verification_run_id",
             _required_identifier(self.verification_run_id, "verification_run_id"),
@@ -922,7 +925,7 @@ class AdoptWorkItemVersionRequest(WorkItemLookupRequest):
     def from_dict(cls, value: Mapping[str, Any]) -> "AdoptWorkItemVersionRequest":
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
-            value["verification_run_id"],
+            value["verification_run_id"], value.get("apply_to_workspace", False),
         )
 
 

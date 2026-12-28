@@ -9,12 +9,12 @@ import type { PendingItem } from "../../types/service";
 
 /** Open the owning item or Run for pending decisions. Only receipt review
  *  and acknowledgment of a final schedule failure are handled inline. */
-export default function PendingPanel({ ctx, revision = 0, compact = false }: { ctx: RunCtx; revision?: number; compact?: boolean }) {
+export default function PendingPanel({ ctx, revision = 0, compact = false, currentTaskId }: { currentTaskId?: string | null; ctx: RunCtx; revision?: number; compact?: boolean }) {
   const { service, sessionId } = ctx;
   const [ackRevision, setAckRevision] = useState(0);
   const query = useCallback(() => service.listPendingItems({ sessionId }), [service, sessionId]);
   const { data, error } = useInboxQuery(query, 10_000, revision + ackRevision);
-  const items = data ?? [];
+  const items = (data ?? []).filter(item => !currentTaskId || item.taskId !== currentTaskId);
   const [busy, setBusy] = useState("");
 
   if (items.length === 0 && !error) return null;

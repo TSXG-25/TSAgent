@@ -950,9 +950,16 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     }));
   }
 
-  async adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string }) {
+  async previewWorkItemVersion(request: WorkItemLookup & { runId: string }) {
+    return this.call("preview_work_item_version", {
+      ...this.userIds(request, "preview_work_item_version"), task_id: request.taskId, run_id: request.runId,
+    });
+  }
+
+  async adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string; applyToWorkspace?: boolean }) {
     return mapWorkItem(await this.call("adopt_work_item_version", {
       ...this.userIds(request, "adopt_work_item_version"), task_id: request.taskId, verification_run_id: request.verificationRunId,
+      apply_to_workspace: request.applyToWorkspace ?? false,
     }));
   }
 
@@ -995,7 +1002,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     };
   }
 
-  async continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: string }) {
+  async continueWorkItem(request: WorkItemLookup & { instruction: string; approvedModel?: "aelia" | "codex" }) {
     return mapRunHandle(await this.call("continue_work_item", {
       ...this.userIds(request, "continue_work_item"), task_id: request.taskId,
       instruction: request.instruction, approved_model: request.approvedModel ?? "",
@@ -1537,6 +1544,10 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
   async attachFiles(request: AttachFilesRequest): Promise<{ contextRefs: string[] }> {
     const raw = await this.call("attach_files", { ...this.ids(request, "attach_files"), paths: request.paths });
     return { contextRefs: raw.context_refs };
+  }
+
+  async createDirectory(parent: string, name: string) {
+    return this.call("create_directory", { parent, name });
   }
 
   async listDirectory(path: string): Promise<DirectoryListing> {

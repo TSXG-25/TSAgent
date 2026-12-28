@@ -1488,6 +1488,7 @@ class SqliteRuntimeStore:
         expected_store_generation: str | None = None,
         schedule_fire: ScheduledFireRecord | None = None,
         work_item: tuple[str, WorkItemRecord] | None = None,
+        continuation: tuple[str, str] | None = None,
     ) -> ServiceStartReservation:
         """Atomically reserve a public ``start_run`` request.
 
@@ -1583,6 +1584,12 @@ class SqliteRuntimeStore:
                 if self._read_work_item(connection, tenant_id, user_id, approved.task_id) != approved:
                     raise DurableStoreError(
                         StoreErrorCode.INVALID_ARGUMENT, "work item changed before dispatch",
+                    )
+                if continuation:
+                    connection.execute(
+                        """UPDATE work_items SET working_commit=?, next_step=?, updated_at=?
+                           WHERE tenant_id=? AND user_id=? AND task_id=?""",
+                        (*continuation, _now(), tenant_id, user_id, approved.task_id),
                     )
                 self._insert_task_head_tx(
                     connection, tenant_id, session_id, task_id,

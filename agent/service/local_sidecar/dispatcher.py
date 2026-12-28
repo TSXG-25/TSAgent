@@ -188,6 +188,9 @@ class SidecarDispatcher:
     async def _reveal_path(self, params: Mapping[str, Any]) -> Any:
         return await self._service.reveal_path(str(params.get("path", "")))
 
+    async def _create_directory(self, params: Mapping[str, Any]) -> Any:
+        return await self._service.create_directory(params["parent"], params["name"])
+
     async def _list_directory(self, params: Mapping[str, Any]) -> Any:
         return await self._service.list_directory(str(params.get("path", "")))
 

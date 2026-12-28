@@ -36,7 +36,6 @@ else
   echo 'Node.js 和 Codex 均已找到。'
 fi
 
-export NO_PROXY="127.0.0.1,localhost"
 export TSAGENT_LLM_PROVIDER=llama_cpp TSAGENT_QWEN_HOST=127.0.0.1 TSAGENT_QWEN_PORT=18084
 export TSAGENT_ENABLE_REME=0 TSAGENT_REME_URL=""
 # Mercury's display bridge checks the Vite origin (the default is 4173).
@@ -46,7 +45,7 @@ export VITE_TSAGENT_SIDECAR_CWD="$REPO_ROOT" VITE_TSAGENT_SIDECAR_CMD="$python"
 export VITE_TSAGENT_SIDECAR_ARGS="-u -m agent.service.local_sidecar"
 
 qwen_ready() {
-  curl -fs --max-time 5 "http://$TSAGENT_QWEN_HOST:$TSAGENT_QWEN_PORT/v1/models" |
+  curl -fs --noproxy '*' --max-time 5 "http://$TSAGENT_QWEN_HOST:$TSAGENT_QWEN_PORT/v1/models" |
     "$python" -c '
 import json, sys
 try:

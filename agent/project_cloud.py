@@ -7,6 +7,8 @@ import json
 import os
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import getproxies_environment, proxy_bypass
 
 import httpx
 
@@ -21,6 +23,7 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
               allocation: flash_budget.Allocation | None = None,
               idempotency_key: str | None = None) -> tuple[str, dict]:
     from agent import llm
+    from agent.project_research import public_proxy
 
     if model not in PROJECT_MODELS:
         raise ValueError("Unknown project model")
@@ -63,7 +66,10 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     elif not gateway:
         body.update(response_format={"type": "json_object"}, temperature=0, thinking={"type": "disabled"})
     output_bound = limit
-    async with httpx.AsyncClient(trust_env=True, timeout=420) as client:
+    # Leave explicit environment routes and bypass rules to HTTPX.
+    env = getproxies_environment()
+    proxy = None if env.get("https") or env.get("all") or proxy_bypass(urlsplit(url).netloc) else public_proxy()
+    async with httpx.AsyncClient(trust_env=True, proxy=proxy, timeout=420) as client:
         if gateway:
             catalog = (await client.get(url + "/models", headers=headers)).raise_for_status().json()
             entry = next((e for e in catalog["data"] if e["id"] == model), None)

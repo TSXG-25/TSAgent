@@ -110,9 +110,12 @@ PUBLIC_SKILLS = {
 
 
 def public_proxy() -> str | None:
-    from urllib.request import getproxies
+    from urllib import request
 
-    proxy = getproxies().get("https", "")
+    proxy = request.getproxies().get("https", "")
+    # On macOS even NO_PROXY alone can mask the System Configuration proxies.
+    if not proxy and hasattr(request, "getproxies_macosx_sysconf"):
+        proxy = request.getproxies_macosx_sysconf().get("https", "")
     return proxy if urlsplit(proxy).scheme in ("http", "https") else None
 
 

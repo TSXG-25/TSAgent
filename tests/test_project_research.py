@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -891,6 +892,33 @@ def test_review_schema_and_output_limits(monkeypatch):
     assert schema["additionalProperties"] is False
     for name in ("RawComparisonCell", "RawComparisonRow", "RawRecommendation", "RawClaim"):
         assert schema["$defs"][name]["additionalProperties"] is False
+
+
+def test_no_proxy_alone_preserves_macos_https_proxy(monkeypatch):
+    from urllib import request
+    from agent import project_cloud, llm
+
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(request, "getproxies", request.getproxies_environment)
+    proxy = "http://127.0.0.1:7890"
+    monkeypatch.setattr(request, "getproxies_macosx_sysconf", lambda: {"https": proxy}, raising=False)
+    assert research.public_proxy() == proxy
+    monkeypatch.setattr(llm, "DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+
+    class ClientCreated(Exception):
+        pass
+
+    def capture_client(**kwargs):
+        assert kwargs["proxy"] == proxy
+        raise ClientCreated
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    with pytest.raises(ClientCreated):
+        asyncio.run(project_cloud.ask("review", {}, stage="review", model="deepseek-flash",
+                                      schema={}, limit=100, api_key="offline"))
 
 
 def test_truncated_review_settles_usage_without_caching_and_can_retry(monkeypatch, tmp_path):

@@ -56,8 +56,11 @@ except (json.JSONDecodeError, KeyError):
 sys.exit(not any(model["id"] == "sc117-qwen4-35b" for model in models))
 '
 }
+owns_tunnel=0
+forward=127.0.0.1:18084:127.0.0.1:18084
 if ! qwen_ready; then
-  open_mini_tunnel 127.0.0.1:18084:127.0.0.1:18084
+  open_mini_tunnel "$forward"
+  owns_tunnel=1
   qwen_ready || { echo '隧道已连接，未检测到 sc117-qwen4-35b。' >&2; exit 1; }
 fi
 
@@ -80,7 +83,8 @@ PY
 fi
 
 cd apps/desktop
-./node_modules/.bin/tauri dev --no-watch --config '{
+if [[ $owns_tunnel == 1 ]]; then watch_mini_tunnel "$forward"; fi
+run_desktop ./node_modules/.bin/tauri dev --no-watch --config '{
   "build": {
     "devUrl": "http://127.0.0.1:4175",
     "beforeDevCommand": "npm run dev -- --host 127.0.0.1 --port 4175 --strictPort"

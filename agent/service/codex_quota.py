@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from typing import Any
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,10 +118,10 @@ def account_snapshot(response: dict, now: int) -> CodexQuotaSnapshot:
     return CodexQuotaSnapshot(datetime.fromtimestamp(now, timezone.utc).isoformat(), tuple(windows))
 
 
-async def read_limits() -> CodexQuotaSnapshot:
+async def _query(method: str, timeout: int) -> list[dict[str, Any]]:
     process = await asyncio.create_subprocess_exec(
         "codex", "app-server", "--listen", "stdio://", stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
     assert process.stdin and process.stdout
     writer, reader = process.stdin, process.stdout
 
@@ -138,13 +139,33 @@ async def read_limits() -> CodexQuotaSnapshot:
         raise RuntimeError(f"Codex stopped during {method}")
 
     try:
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(timeout):
             await request("initialize", id=1, params={"clientInfo": {"name": "aelia", "version": "4E"}})
             await request("initialized")
-            data = await request("account/rateLimits/read", id=2)
-            return account_snapshot(data, int(time.time()))
+            pages: list[dict[str, Any]] = []
+            params: dict[str, str] = {}
+            while True:
+                data = await request(method, id=2 + len(pages), params=params)
+                pages.append(data)
+                if not data.get("nextCursor"):
+                    return pages
+                params = {"cursor": data["nextCursor"]}
     finally:
         writer.close()
         if process.returncode is None:
             process.terminate()
         await process.wait()
+
+
+async def read_limits() -> CodexQuotaSnapshot:
+    [data] = await _query("account/rateLimits/read", 25)
+    return account_snapshot(data, int(time.time()))
+
+
+async def list_models() -> list[dict[str, Any]]:
+    pages = await _query("model/list", 15)
+    return [
+        {"id": model["id"], "is_default": model["isDefault"],
+         "supported_reasoning_efforts": [option["reasoningEffort"] for option in model["supportedReasoningEfforts"]]}
+        for page in pages for model in page["data"] if not model.get("hidden")
+    ]

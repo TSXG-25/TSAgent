@@ -197,6 +197,8 @@ _VALID_PROVIDER_MODES = {"auto", "deepseek", "ollama", "llama_cpp"}
 
 
 class _Provider(Protocol):
+    def bind_tools(self, tools: list) -> Any: ...
+
     def invoke(self, messages: list[BaseMessage], **kwargs: object) -> Any: ...
 
     async def ainvoke(self, messages: list[BaseMessage], **kwargs: object) -> Any: ...
@@ -681,7 +683,7 @@ class LLMRouter:
                 "TSAGENT_LLM_PROVIDER must be one of: auto, deepseek, ollama, llama_cpp"
             )
         self._provider_mode = configured_mode
-        self._local_qwen = None
+        self._local_qwen: _Provider | None = None
         self._deepseek = None
         self._ollama = None
         # Model names are router instance state: live settings updates
@@ -811,18 +813,29 @@ class LLMRouter:
             )
         return self._ollama
 
+    def active_provider_name(self) -> str:
+        """Resolve the current route without constructing an inference client."""
+        router = self._for_run()
+        if router is not self:
+            return router.active_provider_name()
+        if self._provider_mode != "auto":
+            return self._provider_mode
+        if (not self._deepseek_available and not self._ollama_available
+                and time.monotonic() < self._providers_unavailable_until):
+            raise RuntimeError("所有 LLM 提供商暂时不可用，请稍后重试")
+        if self._deepseek_available or time.monotonic() >= self._deepseek_retry_at:
+            return "deepseek"
+        if self._ollama_available:
+            return "ollama"
+        self._deepseek_available = True
+        return "deepseek"
+
     def _get_active_provider(self) -> tuple[_Provider, str]:
         router = self._for_run()
         if router is not self:
             return router._get_active_provider()
-        if (
-            self._provider_mode == "auto"
-            and not self._deepseek_available
-            and not self._ollama_available
-            and time.monotonic() < self._providers_unavailable_until
-        ):
-            raise RuntimeError("所有 LLM 提供商暂时不可用，请稍后重试")
-        if self._provider_mode == "llama_cpp":
+        name = self.active_provider_name()
+        if name == "llama_cpp":
             if self._local_qwen is None:
                 from langchain_openai import ChatOpenAI
                 from agent import local_qwen
@@ -831,20 +844,10 @@ class LLMRouter:
                     model=local_qwen.MODEL, api_key="local", base_url=local_qwen.endpoint() + "/v1",
                     temperature=0, timeout=OLLAMA_REQUEST_TIMEOUT, max_retries=0,
                 )
-            return self._local_qwen, "llama_cpp"
-        if self._provider_mode == "deepseek":
-            return self._provider_deepseek, "deepseek"
-        if self._provider_mode == "ollama":
-            return self._provider_ollama, "ollama"
-        if (
-            self._deepseek_available
-            or time.monotonic() >= self._deepseek_retry_at
-        ):
-            return self._provider_deepseek, "deepseek"
-        if self._ollama_available:
-            return self._provider_ollama, "ollama"
-        self._deepseek_available = True
-        return self._provider_deepseek, "deepseek"
+            return self._local_qwen, name
+        if name == "ollama":
+            return self._provider_ollama, name
+        return self._provider_deepseek, name
 
     def _on_success(self, provider_name: str) -> None:
         self._providers_unavailable_until = 0.0

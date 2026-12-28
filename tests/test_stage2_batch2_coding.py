@@ -153,7 +153,7 @@ def test_e1_e2_e3_baseline_fails_then_isolated_worktree_fixes_same_check(tmp_pat
                 verification_command=check_cmd,
             ))
             handle = await service.start_work_item(StartWorkItemRequest(
-                "t", "u", "st-1", item.task_id, "gpt-6-luna/max",
+                "t", "u", "st-1", item.task_id, "codex",
             ))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id="ev-1",
@@ -204,7 +204,7 @@ def test_e4_highlights_verification_file_edits_and_lists_change_entries(tmp_path
                 verification_command=check_cmd,
             ))
             handle = await service.start_work_item(StartWorkItemRequest(
-                "t", "u", "st-e4", item.task_id, "gpt-6-luna/max",
+                "t", "u", "st-e4", item.task_id, "codex",
             ))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id="ev-e4",
@@ -252,7 +252,7 @@ def test_e5_out_of_scope_edit_rejected_and_names_file(tmp_path: Path, monkeypatc
                 verification_command=check_cmd,
             ))
             handle = await service.start_work_item(StartWorkItemRequest(
-                "t", "u", "st-e5", item.task_id, "gpt-6-luna/max",
+                "t", "u", "st-e5", item.task_id, "codex",
             ))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id="ev-e5",
@@ -316,7 +316,7 @@ def test_h2_codex_quota_gate_checks_windows_inflight_and_unreadable(tmp_path: Pa
             ))
             with pytest.raises(AgentServiceError) as exc_info:
                 await service.start_work_item(StartWorkItemRequest(
-                    "t", "u", "st-h2", item.task_id, "gpt-6-luna/max",
+                    "t", "u", "st-h2", item.task_id, "codex",
                 ))
             assert exc_info.value.code is ServiceErrorCode.PROVIDER_UNAVAILABLE
             assert "2026-12-24T01:10:00Z" in exc_info.value.message
@@ -353,7 +353,7 @@ def test_h8_stop_work_item_preserves_outputs_and_blocks_late_auto_followup(tmp_p
             ))
             # Produce a real verified output first
             handle = await service.start_work_item(StartWorkItemRequest(
-                "t", "u", "st-h8-1", item.task_id, "gpt-6-luna/max",
+                "t", "u", "st-h8-1", item.task_id, "codex",
             ))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id="ev-h8-1",

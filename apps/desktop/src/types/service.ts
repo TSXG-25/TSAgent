@@ -715,6 +715,12 @@ export interface ProfileClient {
   listProfiles(request: ListProfilesRequest): Promise<ProfileSummary[]>;
 }
 
+export interface CodexModel {
+  id: string;
+  isDefault: boolean;
+  supportedReasoningEfforts: string[];
+}
+
 export interface SettingsSummary {
   providerMode: string;
   activeProvider: string;
@@ -722,6 +728,8 @@ export interface SettingsSummary {
   deepseekModel: string;
   ollamaModel: string;
   codexMaxUsagePct: number;
+  codexModel: string;
+  codexReasoningEffort: string;
 }
 
 export interface GetSettingsRequest {
@@ -736,6 +744,8 @@ export interface UpdateSettingsRequest {
   deepseekModel?: string;
   ollamaModel?: string;
   codexMaxUsagePct?: number;
+  codexModel?: string;
+  codexReasoningEffort?: string;
 }
 
 /** Runtime/provider settings surface. */
@@ -754,6 +764,7 @@ export interface VenusStyleSummary {
 }
 
 export interface SettingsClient {
+  listCodexModels(): Promise<{ models: CodexModel[]; error: string }>;
   getSettings(request: GetSettingsRequest): Promise<SettingsSummary>;
   getVenusStyle(request: GetSettingsRequest): Promise<VenusStyleSummary>;
   saveVenusStyle(request: GetSettingsRequest & { text: string }): Promise<VenusStyleSummary>;
@@ -1307,6 +1318,7 @@ export interface WorkItemAttempt {
   prompt?: string;
   baseCommit?: string;
   progress?: {
+    model?: string; effort?: string;
     canRework?: boolean; trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
     commit: string; files: string[]; error: string; detail: string; retryAt: string;
   };
@@ -1345,7 +1357,7 @@ export interface WorkItemDispatch extends WorkItemLookup {
   trialRunId?: string;
   visionModel?: string;
   resumeRunId?: string;
-  approvedModel: "gpt-6-luna/max" | "aelia";
+  approvedModel: "codex" | "aelia";
   feedbackRunId?: string;
 }
 export interface WorkItemScope extends WorkItemLookup {

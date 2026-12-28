@@ -281,3 +281,63 @@ def test_adoption_keeps_the_exact_passing_receipt_after_restart(tmp_path):
             store.close()
 
     asyncio.run(scenario())
+
+
+def test_codex_catalog_is_separate_from_settings(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from agent.service import codex_quota
+
+    query = AsyncMock(return_value=[{"data": [
+        {"id": "fixture-model", "isDefault": True,
+         "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+        {"hidden": True},
+    ]}])
+    monkeypatch.setattr(codex_quota, "_query", query)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            assert (await rpc(dispatcher, "get_settings", session_id="s"))["ok"]
+            query.assert_not_called()
+            listing = await rpc(dispatcher, "list_codex_models", session_id="s")
+            query.assert_awaited_once_with("model/list", 15)
+            assert listing["result"] == {"models": [
+                {"id": "fixture-model", "is_default": True, "supported_reasoning_efforts": ["low", "high"]}
+            ], "error": ""}
+            query.side_effect = FileNotFoundError()
+            failed = await rpc(dispatcher, "list_codex_models", session_id="s")
+            assert failed["result"]["models"] == [] and "Codex" in failed["result"]["error"]
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_directory_picker_projects_root_and_privacy_timeout(tmp_path, monkeypatch):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("TSAGENT_PROJECTS_ROOT", raising=False)
+        projects = tmp_path / "Projects"
+        projects.mkdir()
+        try:
+            listing = await service.list_directory("")
+            assert listing["path"] == str(projects) and listing["parent"] == str(tmp_path)
+            monkeypatch.setenv("TSAGENT_PROJECTS_ROOT", str(tmp_path))
+            assert (await service.list_directory(""))["path"] == str(tmp_path)
+
+            def timeout(path):
+                raise asyncio.TimeoutError
+
+            monkeypatch.setattr(Path, "iterdir", timeout)
+            for name in ("Desktop", "Downloads", "Documents/nested"):
+                result = await service.list_directory(str(tmp_path / name))
+                assert "TCC" in result["error"] and "~/Projects" in result["error"]
+            assert "TCC" not in (await service.list_directory(str(projects)))["error"]
+        finally:
+            await service.close()
+            store.close()
+
+    asyncio.run(scenario())

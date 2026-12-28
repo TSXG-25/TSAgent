@@ -73,6 +73,7 @@ class LocalTransportMethod(str, Enum):
     TRIAL_PERSONA = "trial_persona"
     UPSERT_PROFILE = "upsert_profile"
     LIST_PROFILES = "list_profiles"
+    LIST_CODEX_MODELS = "list_codex_models"
     GET_SETTINGS = "get_settings"
     GET_ANIMATION_RENDER_STATUS = "get_animation_render_status"
     LIST_MODEL_ENTRIES = "list_model_entries"

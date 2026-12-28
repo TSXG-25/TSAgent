@@ -216,19 +216,25 @@ def test_llama_cpp_quota_update_preserves_the_model_across_restart(tmp_path, mon
     from agent import local_qwen
 
     monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    monkeypatch.setenv("TSAGENT_CODEX_MODEL", "env-model")
     monkeypatch.delenv("TSAGENT_CODEX_MIN_REMAINING_PCT", raising=False)
     monkeypatch.setattr(llm_module.application_llm, "_provider_mode", "llama_cpp")
 
     async def scenario():
         service, store = harness.service_at(tmp_path)
         try:
-            settings = await service.get_settings(_request(GetSettingsRequest))
+            with patch.object(llm_module.LLMRouter, "_get_active_provider", side_effect=AssertionError("client created")):
+                settings = await service.get_settings(_request(GetSettingsRequest))
             assert settings.active_provider == "llama_cpp"
             assert settings.active_model == local_qwen.MODEL
             assert settings.codex_max_usage_pct == 50
             with patch.object(llm_module.application_llm, "configure") as configure:
                 updated = await service.update_settings(_request(UpdateSettingsRequest, codex_max_usage_pct=80))
+                assert updated.codex_model == "env-model"
+                updated = await service.update_settings(_request(
+                    UpdateSettingsRequest, codex_model="fixture-model", codex_reasoning_effort="high"))
                 configure.assert_not_called()
+            assert (updated.codex_model, updated.codex_reasoning_effort) == ("fixture-model", "high")
             assert updated.codex_max_usage_pct == 80
             assert updated.provider_mode == "llama_cpp"
         finally:
@@ -240,6 +246,9 @@ def test_llama_cpp_quota_update_preserves_the_model_across_restart(tmp_path, mon
         try:
             reopened = await service.get_settings(_request(GetSettingsRequest, session_id="another-session"))
             assert reopened == updated
+            cleared = await service.update_settings(_request(
+                UpdateSettingsRequest, codex_model="", codex_reasoning_effort=""))
+            assert (cleared.codex_model, cleared.codex_reasoning_effort) == ("", "")
             for scope in ({"user_id": "bob"}, {"tenant_id": "other"}):
                 other = await service.get_settings(_request(GetSettingsRequest, **scope))
                 assert other.codex_max_usage_pct == 67
@@ -279,3 +288,10 @@ def test_deleted_default_stops_driving_new_runs_and_trial_chat(tmp_path, monkeyp
             await service.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("field", ["codex_model", "codex_reasoning_effort"])
+@pytest.mark.parametrize("value", [True, "bad value", "name\n", "--option", 12])
+def test_codex_selection_rejects_invalid_input(field, value):
+    with pytest.raises(ValueError):
+        _request(UpdateSettingsRequest, **{field: value})

@@ -393,6 +393,8 @@ function mapSettings(raw: WireSettingsSummary): SettingsSummary {
     activeModel: optionalString(raw.active_model) ?? "",
     deepseekModel: optionalString(raw.deepseek_model) ?? "",
     ollamaModel: optionalString(raw.ollama_model) ?? "",
+    codexModel: raw.codex_model,
+    codexReasoningEffort: raw.codex_reasoning_effort,
     codexMaxUsagePct: raw.codex_max_usage_pct,
   };
 }
@@ -903,6 +905,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
         const p = r.progress;
         return { prompt: r.prompt, baseCommit: r.base_commit, runId: r.run_id, sessionId: r.session_id, status: mapStatus(r.status), updatedAt: r.updated_at,
           progress: p ? {
+            model: String(p.model ?? ""), effort: String(p.reasoning_effort ?? ""),
             canRework: !!p.followup && typeof p.followup === "object" && "action" in p.followup && p.followup.action === "rework",
             trial: String(p.trial_run_id ?? ""), report: p.evidence ? JSON.stringify({decision:p.decision,experience:p.experience,evidence:p.evidence,previous:p.prior_reviews,reviews:p.reviews,mentor:p.mentor},null,2) : "",
             stage: String(p.stage), calls: Number(p.calls), plan: String(p.plan ?? ""), parent: String(p.resume_run_id ?? ""),
@@ -1075,8 +1078,20 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.providerMode !== undefined && { provider_mode: request.providerMode }),
       ...(request.deepseekModel !== undefined && { deepseek_model: request.deepseekModel }),
       ...(request.ollamaModel !== undefined && { ollama_model: request.ollamaModel }),
+      ...(request.codexModel !== undefined && { codex_model: request.codexModel }),
+      ...(request.codexReasoningEffort !== undefined && { codex_reasoning_effort: request.codexReasoningEffort }),
       ...(request.codexMaxUsagePct !== undefined && { codex_max_usage_pct: request.codexMaxUsagePct }),
     }));
+  }
+
+  async listCodexModels() {
+    const result = await this.call("list_codex_models", this.ids(this.identity, "list_codex_models"));
+    return {
+      error: result.error,
+      models: result.models.map(m => ({
+        id: m.id, isDefault: m.is_default, supportedReasoningEfforts: m.supported_reasoning_efforts,
+      })),
+    };
   }
 
   async getSettings(request: GetSettingsRequest): Promise<SettingsSummary> {

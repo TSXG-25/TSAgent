@@ -391,7 +391,7 @@ async def decide_assignment(
         choice = AssignmentDecision if plan else InitialAssignment
         goal = item.goal.removesuffix(plan).rstrip() or item.goal
         instruction = (
-            "你是霄。对照用户确认的目标和权限，决定是否派给 GPT-6 Luna Max。"
+            "你是霄。对照用户确认的目标和权限，决定是否派给 Codex。"
             "核验失败时对照基线和本次错误，判断能否在授权内修正。能修则派工并说明原因。"
             "若需要恢复外部服务、安装未授权依赖或扩大范围，选 hold，说明阻碍和如何恢复核验。"
             "目标清楚、范围足够可直接 dispatch。缺必要授权或需要用户决定时 hold 并说明原因。"

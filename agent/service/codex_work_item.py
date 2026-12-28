@@ -55,6 +55,8 @@ class CodexWorkItemAttempt:
     dispatch_reason: str = ""
     identity_context: str = ""
     user_id: str = ""
+    codex_model: str = ""
+    codex_reasoning_effort: str = "max"
 
 
 @dataclass(frozen=True)
@@ -207,7 +209,9 @@ async def _codex(
         "-c", "sandbox_workspace_write.network_access=false",
         "-c", f"shell_environment_policy.set={{{settings}}}",
         "exec", "--json", "--ignore-user-config",
-        "--model", "gpt-6-luna", "-c", 'model_reasoning_effort="max"',
+        *(["--model", attempt.codex_model] if attempt.codex_model else []),
+        *(["-c", f"model_reasoning_effort={json.dumps(attempt.codex_reasoning_effort)}"]
+          if attempt.codex_reasoning_effort else []),
         "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
         "--sandbox", "workspace-write", "--cd", str(root), "-", cwd=root,
     ) as process:
@@ -215,6 +219,8 @@ async def _codex(
         from agent.flash_budget import allocation_for_store, record_work_item_cost
         record_work_item_cost(attempt.task_id, codex_calls=1, note=view.run_id,
                               allocation=allocation_for_store(view.store.path))
+        errors: list[str] = []
+
         async def collect() -> tuple[str, str, bytes]:
             assert process.stdin is not None and process.stdout is not None and process.stderr is not None
             stderr = asyncio.create_task(process.stderr.read())
@@ -238,8 +244,13 @@ async def _codex(
                     sequence += 1
                     payload = _event_payload(event)
                     if event["type"] in ("error", "turn.failed"):
-                        error = event.get("error") or event
-                        message = str(error.get("message", ""))
+                        error = event["error"] if isinstance(event.get("error"), dict) else event
+                        message = str(error.get("message") or event.get("message") or "")
+                        if message:
+                            detail = redact_sensitive_text(message)[:1500]
+                            payload["message"] = detail
+                            if detail not in errors:
+                                errors.append(detail)
                         if error.get("code") == "usage_limit_reached" or "usage limit" in message.lower():
                             progress["quota"] = redact_sensitive_text(message)[:500]
                             reset = error.get("resets_at")
@@ -277,9 +288,9 @@ async def _codex(
         if process.returncode != 0 or terminal != "turn.completed":
             if "quota" in progress:
                 raise WorkItemExecutionError("CODEX_QUOTA", progress["quota"] or "Codex usage limit reached")
-            detail = stderr.decode(errors="replace").strip()
+            detail = "\n".join(errors) or redact_sensitive_text(stderr.decode(errors="replace").strip())
             raise WorkItemExecutionError(
-                "CODEX_FAILED", f"Codex exited {process.returncode}, {terminal or 'missing terminal event'}\n{detail}",
+                "CODEX_FAILED", f"{detail}\nCodex exited {process.returncode}, {terminal or 'missing terminal event'}".strip(),
             )
         return answer
 
@@ -471,7 +482,7 @@ async def _managed_assignment(
                 or item.verification_command != attempt.verification_command
                 or view.store.session_workspace_path(view.tenant_id, item.session_id) != item.repository_root
                 or view.store.work_item_base_commit(view.tenant_id, item) != attempt.base_commit):
-            raise WorkItemExecutionError("WORK_ITEM_SCOPE_CHANGED", "项目授权或起点已变，未调用 Luna。")
+            raise WorkItemExecutionError("WORK_ITEM_SCOPE_CHANGED", "项目授权或起点已变，未调用 Codex。")
         return item
 
     tracked = (await _git(edit, "ls-files", "-z", "--", *attempt.allowed_paths)).decode().split("\0")
@@ -530,7 +541,8 @@ async def _execute_attempt(
 ) -> tuple[WorkItemVerificationRecord, str, dict[str, Any], str]:
     repository = Path(attempt.repository_root)
     edit = Path(attempt.worktree_path)
-    progress = {"resume_run_id": attempt.resume_run_id, "calls": 0, "model": "gpt-6-luna/max",
+    progress = {"resume_run_id": attempt.resume_run_id, "calls": 0, "model": attempt.codex_model,
+                "reasoning_effort": attempt.codex_reasoning_effort,
                 "review_run_id": attempt.review_run_id, "plan": attempt.saved_plan, "budget": 0 if attempt.verify_only else 1}
     async with AsyncExitStack() as stack:
         edit.parent.mkdir(parents=True, exist_ok=True)
@@ -708,7 +720,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         baseline_state = view.store.work_item_progress(view.tenant_id, attempt.task_id)[view.run_id]
         baseline_exit = baseline_state.get("baseline_exit_code")
         payload = {
-            "model": "gpt-6-luna", "reasoning_effort": "max",
+            "model": attempt.codex_model, "reasoning_effort": attempt.codex_reasoning_effort,
             "feedback_run_id": attempt.feedback_run_id,
             "candidate_commit": receipt.candidate_commit,
             "base_commit": receipt.base_commit,

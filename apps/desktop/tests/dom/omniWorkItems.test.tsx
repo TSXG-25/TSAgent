@@ -38,6 +38,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.reviewPlan"));
+  await screen.findByText(t("wi.codex-default") + " · max");
   expect(pending("Another idea")).toBeUndefined();
   expect(dispatch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByLabelText(t("wi.manage")));
@@ -47,7 +48,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   await screen.findByText(t("wi.passed"));
   const [item] = (await service.listWorkItems()).filter((i) => i.taskId !== first.taskId);
   expect(item!.allowedPaths).toEqual(["src/index.py", "tests/test_index.py"]);
-  expect(dispatch).toHaveBeenCalledWith({ approvedModel: "gpt-6-luna/max", taskId: item!.taskId, requestId: expect.any(String) });
+  expect(dispatch).toHaveBeenCalledWith({ approvedModel: "codex", taskId: item!.taskId, requestId: expect.any(String) });
   const { runs } = await service.getWorkItem(item!);
   const runId = runs[0]!.runId;
   fireEvent.click(await screen.findByRole("button", { name: t("wi.open-mars") }));
@@ -93,9 +94,9 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   const { service, mount } = await setup();
   const item = await service.createWorkItem({ originalText: "Fix result" });
   await service.confirmWorkItem({ taskId: item.taskId, goal: "Fix", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
-  const old = await service.startWorkItem({taskId: item.taskId, approvedModel: "gpt-6-luna/max"});
+  const old = await service.startWorkItem({taskId: item.taskId, approvedModel: "codex"});
   await service.adoptWorkItemVersion({ taskId: item.taskId, verificationRunId: old.runId });
-  const latest = await service.startWorkItem({taskId: item.taskId, approvedModel: "gpt-6-luna/max"});
+  const latest = await service.startWorkItem({taskId: item.taskId, approvedModel: "codex"});
   const history = await service.getWorkItem(item);
   history.runs[0]!.status = "failed";
   history.verifications[0]!.exitCode = 1;
@@ -246,7 +247,7 @@ test("a saved candidate resumes verification without buying a coding attempt", a
   const item = await service.createWorkItem({originalText:"Resume check"});
   const taskId = item.taskId;
   await service.confirmWorkItem({ taskId, goal:"Goal", workspaceId:"repo-a", allowedPaths:["src"], verificationCommand:"pytest" });
-  const original = await service.startWorkItem({taskId, approvedModel:"gpt-6-luna/max"});
+  const original = await service.startWorkItem({taskId, approvedModel:"codex"});
   const history = await service.getWorkItem(item);
   history.verifications = [];
   history.runs[0]!.status = "failed";
@@ -389,7 +390,7 @@ test("a running item's stop button calls stopWorkItem", async () => {
   const { service, mount } = await setup();
   const item = await service.createWorkItem({ originalText: "long running fix" });
   await service.confirmWorkItem({ taskId: item.taskId, goal: "Fix", workspaceId: "repo-a", allowedPaths: ["src"], verificationCommand: "pytest" });
-  await service.startWorkItem({ taskId: item.taskId, approvedModel: "gpt-6-luna/max" });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
   const detail = await service.getWorkItem(item);
   detail.runs = detail.runs.map((r, i) => i === 0 ? { ...r, status: "active" as never } : r);
   const stop = vi.spyOn(service, "stopWorkItem");

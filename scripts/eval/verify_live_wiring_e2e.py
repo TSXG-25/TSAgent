@@ -442,7 +442,7 @@ emit(type='turn.completed')
         )
         assert resp["ok"], resp
         started = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], request_id=request_id,
-                            approved_model="gpt-6-luna/max")
+                            approved_model="codex")
         assert started["ok"], started
         handle = started["result"]
         deadline = time.monotonic() + 120

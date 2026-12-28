@@ -274,7 +274,7 @@ class WorkItemChat:
                 handle = await self.dispatch(StartWorkItemRequest(
                     self.tenant, self.user, f"aelia-{self.run_id}", target, "aelia",
                 ))
-                lines.append(f"霄正在按已确认范围评估是否派给 Luna Max。跟踪编号 {handle.run_id}。")
+                lines.append(f"霄正在按已确认范围评估是否派给 Codex。跟踪编号 {handle.run_id}。")
             return "\n\n".join(lines)
         if action == "stop" or (action == "pause" and any(
             r.run_status in ("CREATED", "RUNNING", "SUSPENDED", "WAITING_USER") for r in runs

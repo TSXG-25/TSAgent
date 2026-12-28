@@ -248,7 +248,24 @@ function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, improve }:
   </form>;
 }
 
-function Confirmation({ detail, busy, submit, edit }: {
+function codexLabel(model?: string, effort?: string) {
+  return [model || t("wi.codex-default"), effort || t("settings.codex-auto")].join(" · ");
+}
+
+function CodexSelection({ ctx }: { ctx: RunCtx }) {
+  const { service, sessionId } = ctx;
+  const [label, setLabel] = useState("Codex");
+  useEffect(() => {
+    service.getSettings({ sessionId }).then(
+      s => setLabel(codexLabel(s.codexModel, s.codexReasoningEffort)),
+      e => setLabel(message(e)),
+    );
+  }, [service, sessionId]);
+  return <strong>{label}</strong>;
+}
+
+function Confirmation({ ctx, detail, busy, submit, edit }: {
+  ctx: RunCtx;
   detail: WorkItemDetail; busy: boolean; submit: (scope: WorkItemScope) => void; edit: () => void;
 }) {
   const { item, plan } = detail;
@@ -268,6 +285,7 @@ function Confirmation({ detail, busy, submit, edit }: {
       <small className="wi-root"><Icon name="folder" />{item.repositoryRoot}</small>
       <label>{t("wi.paths")}<textarea rows={2} required value={paths} onChange={e => setPaths(e.target.value)} /></label>
       <label>{t("wi.command")}<textarea rows={2} required value={command} spellCheck={false} onChange={e => setCommand(e.target.value)} /></label>
+      <CodexSelection ctx={ctx} />
       <small>{t("wi.confirmHelp")}</small>
       <label className="wi-option"><input type="checkbox" checked={managed} onChange={e => setManaged(e.target.checked)} />{t("wi.manage")}</label>
       <div className="wi-actions">
@@ -343,7 +361,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
       await service.confirmWorkItem(scope);
       setDispatchFailed(true);
       await service.startWorkItem({ taskId, requestId: crypto.randomUUID(),
-        approvedModel: scope.aeliaManaged ? "aelia" : "gpt-6-luna/max" });
+        approvedModel: scope.aeliaManaged ? "aelia" : "codex" });
       followLatest();
     });
   }
@@ -370,7 +388,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
       ...(trialRunId && vision && { visionModel: vision }) };
     if (!item?.aeliaManaged && !trialRunId && !(resumeRunId && (progress?.stage === "candidate" || progress?.trial))) return setDispatch(request);
     void perform(async () => {
-      await service.startWorkItem({ taskId, ...request, approvedModel: item?.aeliaManaged ? "aelia" : "gpt-6-luna/max" });
+      await service.startWorkItem({ taskId, ...request, approvedModel: item?.aeliaManaged ? "aelia" : "codex" });
       followLatest();
     });
   }
@@ -403,7 +421,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
         <WorkBrief key={draft?.retry?.runId ?? plan?.runId ?? taskId} detail={data} workspaces={workspaces} ctx={ctx}
           retry={draft?.retry} improve={draft?.improve} onChange={refresh} close={draft ? () => setDraft(undefined) : undefined} />
       </>}
-      {showReview && <Confirmation key={plan!.runId} detail={data} busy={busy} submit={confirm} edit={() => setDraft({})} />}
+      {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy} submit={confirm} edit={() => setDraft({})} />}
       {item.verificationCommand && !draft && !isRunning && !dispatch && <div className="wi-actions">
         {retryable && <button type="button" className="btn secondary" disabled={busy} onClick={() => setDraft({ retry: attempt })}>{t("wi.redo")}</button>}
         {!retryable && <button type="button" className="btn secondary" disabled={busy} onClick={() => setDraft({})}>{t("wi.editPlan")}</button>}
@@ -436,11 +454,11 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
         <WorkItemResult key={attempt.runId} ctx={ctx} attempt={attempt} />
       </section>}
       {dispatch && item.verificationCommand && <section className="wi-version">
-        <div><strong>GPT-6 Luna · Max</strong><p>{t("wi.quota")}</p>
+        <div><CodexSelection ctx={ctx} /><p>{t("wi.quota")}</p>
           {dispatch.feedbackRunId && <p>{t("wi.rework")} · {dispatch.feedbackRunId}</p>}
           <button className="btn secondary" type="button" disabled={busy} onClick={() => setDispatch(null)}>{t("common.cancel")}</button>
           <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
-            await service.startWorkItem({ taskId, ...dispatch, approvedModel: "gpt-6-luna/max" });
+            await service.startWorkItem({ taskId, ...dispatch, approvedModel: "codex" });
             followLatest();
           })}>{t("wi.authorize")}</button>
         </div>
@@ -468,7 +486,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
             </Link>)}</div>
           </>}
           {progress && <div className="wi-next">
-            <strong>{t("wi.checkpoint")} · {progress.stage} · Luna × {progress.calls}</strong>
+            <strong>{t("wi.checkpoint")} · {progress.stage} · {codexLabel(progress.model, progress.effort)} × {progress.calls}</strong>
             {progress.parent && <Link to={workItemLink(taskId, progress.parent)}>{t("wi.from")} {progress.parent}</Link>}
             {progress.plan && <details><summary>{t("wi.plan")}</summary><pre>{progress.plan}</pre></details>}
             {progress.commit && <code>{progress.commit}</code>}

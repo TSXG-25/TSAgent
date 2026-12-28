@@ -5,21 +5,49 @@ import { Icon } from "./ui";
 import { PROVIDERS, SettingsForm } from "./settingsForm";
 import { t, useLang, setLang, type Lang } from "./i18n";
 
-function CodexQuota({ service, initialPct }: { service: DesktopAgentServiceClient; initialPct: number }) {
-  const [pct, setPct] = useState(initialPct);
-  const [savedPct, setSavedPct] = useState(initialPct);
+const CUSTOM_MODEL = "__custom__";
+
+function CodexSettings({ service, initial }: { service: DesktopAgentServiceClient; initial: SettingsSummary }) {
+  const [saved, setSaved] = useState(initial);
+  const [pct, setPct] = useState(initial.codexMaxUsagePct);
+  const [model, setModel] = useState(initial.codexModel);
+  const [effort, setEffort] = useState(initial.codexReasoningEffort);
+  const [custom, setCustom] = useState(false);
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof service.listCodexModels>>>();
+  const lookup = useRef<ReturnType<typeof service.listCodexModels> | null>(null);
+  useEffect(() => {
+    lookup.current ??= service.listCodexModels();
+    lookup.current.then(setCatalog, e => setCatalog({ models: [], error: String(e) }));
+  }, [service]);
+
+  const models = catalog?.models ?? [];
+  const selected = models.find(m => model ? m.id === model : m.isDefault);
+  const manual = custom || (!!model && !selected);
+  const efforts = selected?.supportedReasoningEfforts.length
+    ? selected.supportedReasoningEfforts : ["low", "medium", "high", "xhigh", "max"];
+  const changes = {
+    ...(pct !== saved.codexMaxUsagePct && { codexMaxUsagePct: pct }),
+    ...(model !== saved.codexModel && { codexModel: model }),
+    ...(effort !== saved.codexReasoningEffort && { codexReasoningEffort: effort }),
+  };
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
   const summary = pct === 0 ? t("settings.codex-paused")
     : pct === 100 ? t("settings.codex-full")
     : t("settings.codex-limit", { pct, reserve: 100 - pct });
 
+  function changeModel(id: string, manualEntry: boolean) {
+    setCustom(manualEntry);
+    setModel(id);
+    const supported = models.find(m => id ? m.id === id : m.isDefault)?.supportedReasoningEfforts;
+    if (supported?.length && !supported.includes(effort)) setEffort("");
+  }
+
   async function save() {
     setStatus("saving");
     setError("");
     try {
-      const next = await service.updateSettings({ codexMaxUsagePct: pct });
-      setSavedPct(next.codexMaxUsagePct);
+      setSaved(await service.updateSettings(changes));
       setStatus("saved");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -28,16 +56,36 @@ function CodexQuota({ service, initialPct }: { service: DesktopAgentServiceClien
   }
 
   return (
-    <section className="set-section" aria-labelledby="codex-quota-title">
+    <section className="set-section" aria-labelledby="codex-quota-title"
+      onChange={() => { setStatus("idle"); setError(""); }}>
       <h3 id="codex-quota-title">{t("settings.codex-quota")}</h3>
+      <label className="field">{t("settings.codex-model")}
+        <select disabled={status === "saving"} value={manual ? CUSTOM_MODEL : model}
+          onChange={e => changeModel(e.target.value === CUSTOM_MODEL ? "" : e.target.value, e.target.value === CUSTOM_MODEL)}>
+          <option value="">{t("settings.codex-default")}</option>
+          {models.map(m => <option key={m.id} value={m.id}>{m.id}</option>)}
+          <option value={CUSTOM_MODEL}>{t("settings.codex-custom")}</option>
+        </select>
+      </label>
+      {!catalog && <small>{t("settings.loading")}</small>}
+      {catalog?.error && <small className="demo-note">{catalog.error}</small>}
+      {manual && <input aria-label={t("settings.codex-custom")} placeholder={t("settings.codex-custom")}
+        value={model} disabled={status === "saving"} onChange={e => changeModel(e.target.value, true)} />}
+      <label className="field">{t("settings.codex-effort")}
+        <select value={effort} disabled={status === "saving"} onChange={e => setEffort(e.target.value)}>
+          <option value="">{t("settings.codex-auto")}</option>
+          {effort && !efforts.includes(effort) && <option disabled value={effort}>{effort}</option>}
+          {efforts.map(level => <option key={level}>{level}</option>)}
+        </select>
+      </label>
       <strong className="field">{summary}</strong>
       <input type="range" min={0} max={100} step={5} value={pct} disabled={status === "saving"}
         aria-labelledby="codex-quota-title" aria-valuetext={summary}
-        onChange={(e) => { setPct(e.currentTarget.valueAsNumber); setStatus("idle"); setError(""); }} />
+        onChange={e => setPct(e.currentTarget.valueAsNumber)} />
       <p className="demo-note">{t("settings.codex-note")}</p>
       {error && <p role="alert" className="omni-empty" style={{ color: "var(--st-danger)" }}>{error}</p>}
       {status === "saved" && <span role="status" className="demo-note">{t("settings.saved")}</span>}
-      <button type="button" className="btn primary" disabled={status === "saving" || pct === savedPct} onClick={save}>
+      <button type="button" className="btn primary" disabled={status === "saving" || !Object.keys(changes).length || (manual && !model.trim())} onClick={save}>
         {status === "saving" ? t("settings.saving") : t("settings.codex-save")}
       </button>
     </section>
@@ -240,7 +288,7 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
           <p className="demo-note">{t("settings.keys-note")}</p>
         </section>
 
-        {settings && <CodexQuota service={service} initialPct={settings.codexMaxUsagePct} />}
+        {settings && <CodexSettings service={service} initial={settings} />}
 
         <section className="set-section">
           <h3>{t("settings.registry")}</h3>

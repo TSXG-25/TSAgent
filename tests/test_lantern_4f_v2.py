@@ -105,7 +105,7 @@ def test_open_project(tmp_path,monkeypatch,scenario,expected):
     codex.write_text(f"#!{sys.executable}\n"+r"""
 from pathlib import Path
 import sys, os, json
-assert sys.argv[sys.argv.index("--model")+1]=="gpt-6-luna" and 'model_reasoning_effort="max"' in sys.argv
+assert "--model" not in sys.argv and 'model_reasoning_effort="max"' in sys.argv
 assert not os.getenv("OGROUTER_API_KEY") and not os.getenv("DEEPSEEK_API_KEY")
 prompt=sys.stdin.read()
 assert "改善甲" in prompt and "借鉴法" in prompt and "#shop-screen" not in prompt

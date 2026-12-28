@@ -77,7 +77,7 @@ def test_f1_developer_claims_success_but_clean_recheck_fails(tmp_path: Path, mon
                 goal="使 test_app.py 通过", allowed_paths=("app.py",), verification_command=check_cmd,
             ))
             handle = await service.start_work_item(StartWorkItemRequest(
-                "t", "u", "st-f1", item.task_id, "gpt-6-luna/max",
+                "t", "u", "st-f1", item.task_id, "codex",
             ))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=handle.run_id, request_id="ev-f1",
@@ -244,7 +244,7 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
             ))
 
             # Run v2 on A -> passes -> adopt v2
-            h2 = await service.start_work_item(StartWorkItemRequest("t", "u", "run-v2", item_a.task_id, "gpt-6-luna/max"))
+            h2 = await service.start_work_item(StartWorkItemRequest("t", "u", "run-v2", item_a.task_id, "codex"))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item_a.session_id, run_id=h2.run_id, request_id="ev-2",
             )):
@@ -254,7 +254,7 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
             v2_commit = detail_after_v2.verifications[0].candidate_commit
 
             # Run v3 on A -> fails! Mark v3 "reviewed" (G3) without adopting
-            h3 = await service.start_work_item(StartWorkItemRequest("t", "u", "run-v3", item_a.task_id, "gpt-6-luna/max"))
+            h3 = await service.start_work_item(StartWorkItemRequest("t", "u", "run-v3", item_a.task_id, "codex"))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item_a.session_id, run_id=h3.run_id, request_id="ev-3",
             )):

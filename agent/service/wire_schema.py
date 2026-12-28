@@ -229,6 +229,7 @@ WIRE_METHODS: dict[M, WireMethod] = {
     M.TRIAL_PERSONA: _plain(c.TrialPersonaRequest, c.TrialPersonaReply, "trial_persona"),
     M.UPSERT_PROFILE: _plain(c.UpsertProfileRequest, c.ProfileSummary, "upsert_profile"),
     M.LIST_PROFILES: _plain(c.ListProfilesRequest, list[c.ProfileSummary], "list_profiles"),
+    M.LIST_CODEX_MODELS: _plain(c.GetSettingsRequest, c.CodexModelList, "list_codex_models"),
     M.GET_SETTINGS: _plain(c.GetSettingsRequest, c.SettingsSummary, "get_settings"),
     M.GET_ANIMATION_RENDER_STATUS: _plain(c.GetSettingsRequest, AnimationRenderStatus, "get_animation_render_status"),
     M.LIST_MODEL_ENTRIES: _plain(c.ListModelEntriesRequest, list[c.ModelEntrySummary], "list_model_entries"),

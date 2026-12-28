@@ -863,8 +863,8 @@ class StartWorkItemRequest(WorkItemLookupRequest):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.approved_model not in ("gpt-6-luna/max", "aelia"):
-            raise ValueError("Select Aelia management or approve GPT-6 Luna Max")
+        if self.approved_model not in ("codex", "aelia"):
+            raise ValueError("Select Aelia management or approve Codex")
         if not isinstance(self.visual_feedback, str) or len(self.visual_feedback) > 4000:
             raise ValueError("Invalid visual feedback")
         if self.visual_feedback and (not self.visual_feedback.strip() or not self.feedback_run_id or self.approved_model != "aelia"):
@@ -1092,8 +1092,8 @@ class ContinueWorkItemRequest(WorkItemLookupRequest):
     def __post_init__(self) -> None:
         super().__post_init__()
         _required_identifier(self.instruction, "instruction")
-        if self.approved_model and self.approved_model not in ("gpt-6-luna/max", "aelia"):
-            raise ValueError("Select Aelia management or approve GPT-6 Luna Max")
+        if self.approved_model and self.approved_model not in ("codex", "aelia"):
+            raise ValueError("Select Aelia management or approve Codex")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ContinueWorkItemRequest":
@@ -1606,6 +1606,19 @@ class ListProfilesRequest(_ValidatedMixin, _FromDictMixin):
 
 
 @dataclass(frozen=True)
+class CodexModel(_ToDictMixin):
+    id: str
+    is_default: bool
+    supported_reasoning_efforts: list[str]
+
+
+@dataclass(frozen=True)
+class CodexModelList(_ToDictMixin):
+    models: list[CodexModel]
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class SettingsSummary(_ToDictMixin):
     """Runtime model configuration and the user's Codex dispatch limit."""
 
@@ -1615,6 +1628,8 @@ class SettingsSummary(_ToDictMixin):
     deepseek_model: str
     ollama_model: str
     codex_max_usage_pct: int = 50
+    codex_model: str = ""
+    codex_reasoning_effort: str = "max"
 
 
 @dataclass(frozen=True)
@@ -1637,12 +1652,22 @@ class UpdateSettingsRequest:
     deepseek_model: str = ""
     ollama_model: str = ""
     codex_max_usage_pct: int | None = None
+    codex_model: str | None = None
+    codex_reasoning_effort: str | None = None
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
         _required_identifier(self.user_id, "user_id")
         _required_identifier(self.session_id, "session_id")
         _required_identifier(self.request_id, "request_id")
+        for field in ("codex_model", "codex_reasoning_effort"):
+            value = getattr(self, field)
+            if value is not None and (not isinstance(value, str) or value.startswith("-")
+                                      or any(ch.isspace() or not ch.isprintable() for ch in value)):
+                raise ValueError(f"invalid {field}")
+        effort = self.codex_reasoning_effort
+        if effort and not all(c.isascii() and (c.isalnum() or c in "_-") for c in effort):
+            raise ValueError("invalid codex_reasoning_effort")
         pct = self.codex_max_usage_pct
         if pct is not None and (type(pct) is not int or not 0 <= pct <= 100):
             raise ValueError("codex_max_usage_pct must be an integer between 0 and 100")
@@ -1664,6 +1689,8 @@ class UpdateSettingsRequest:
             deepseek_model=str(value.get("deepseek_model") or ""),
             ollama_model=str(value.get("ollama_model") or ""),
             codex_max_usage_pct=value.get("codex_max_usage_pct"),
+            codex_model=value.get("codex_model"),
+            codex_reasoning_effort=value.get("codex_reasoning_effort"),
         )
 
 

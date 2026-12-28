@@ -1591,7 +1591,7 @@ class AgentService:
                 user_id=request.user_id,
                 request_id=request.request_id,
                 task_id=request.task_id,
-                approved_model=request.approved_model or "gpt-6-luna/max",
+                approved_model=request.approved_model or "codex",
             ),
             continuation_instruction=clean,
         )
@@ -1764,9 +1764,10 @@ class AgentService:
                     worktree = Path(self._store.path).resolve().parent / "work-item-attempts" / run_id
                     # J6: every coding attempt carries the same cross-model identity/style boundary
                     from agent.identity_context import render_identity_constraint
+                    model, effort = self._codex_selection(request.tenant_id, request.user_id)
                     identity_ctx = await self.build_cross_model_identity_context(
                         tenant_id=request.tenant_id, user_id=request.user_id, task_id=item.task_id,
-                        coordinator_model="gpt-6-luna",
+                        coordinator_model=model or "codex",
                     )
                     # J8: recall verified failure lessons for this project's verification surface
                     # so a repeated dispatch avoids known pitfalls instead of paying for them again
@@ -1784,6 +1785,7 @@ class AgentService:
                             "历史同类失败教训（仅供规避已知坑点，不扩大任务范围或授权）：\n" + lesson_lines
                         )
                     attempt = CodexWorkItemAttempt(
+                        codex_model=model, codex_reasoning_effort=effort,
                         task_id=item.task_id, goal=item.goal,
                         repository_root=item.repository_root, base_commit=base_commit,
                         allowed_paths=item.allowed_paths, verification_command=item.verification_command,
@@ -2149,8 +2151,13 @@ class AgentService:
         is a local user, no tenant scoping on fs."""
         import asyncio
 
-        raw = path.strip()
-        base = Path(raw).expanduser() if raw else Path.home()
+        import os
+
+        home = Path.home()
+        raw = path.strip() or os.getenv("TSAGENT_PROJECTS_ROOT", "").strip()
+        base = Path(raw).expanduser() if raw else home
+        if not raw and await asyncio.to_thread((home / "Projects").is_dir):
+            base = home / "Projects"
 
         def scan() -> list[str]:
             return sorted(
@@ -2163,7 +2170,11 @@ class AgentService:
         try:
             result["dirs"] = await asyncio.wait_for(asyncio.to_thread(scan), timeout=8)
         except asyncio.TimeoutError:
-            result["error"] = "目录读取超时，请检查该目录是否可访问。"
+            if any(base.is_relative_to(home / folder) for folder in ("Desktop", "Documents", "Downloads")):
+                result["error"] = ("该目录受 macOS 隐私保护（TCC），后台服务无法直接读取；"
+                                   "建议将项目放在 ~/Projects，或在 Mac mini 系统设置中授予完全磁盘访问权限。")
+            else:
+                result["error"] = "目录读取超时，请检查该目录是否可访问。"
         except PermissionError:
             result["error"] = "没有读取此目录的权限。"
         except OSError:
@@ -2540,6 +2551,28 @@ class AgentService:
             updated_at=record.updated_at,
         )
 
+    async def list_codex_models(self, request: Any) -> Any:
+        from . import codex_quota
+        from .contracts import CodexModel, CodexModelList
+
+        self._ensure_open()
+        try:
+            return CodexModelList([CodexModel(**row) for row in await codex_quota.list_models()])
+        except FileNotFoundError:
+            return CodexModelList([], "未找到 Codex CLI")
+        except TimeoutError:
+            return CodexModelList([], "Codex 模型查询超时")
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            return CodexModelList([], f"Codex 模型查询失败（{type(exc).__name__}）")
+
+    def _codex_selection(self, tenant_id: str, user_id: str) -> tuple[str, str]:
+        import os
+
+        model = self._store.get_user_setting(tenant_id, user_id, "codex_model")
+        effort = self._store.get_user_setting(tenant_id, user_id, "codex_reasoning_effort")
+        return (model if model is not None else os.getenv("TSAGENT_CODEX_MODEL", "").strip(),
+                effort if effort is not None else "max")
+
     def _codex_max_usage_pct(self, tenant_id: str, user_id: str) -> int:
         import os
 
@@ -2558,11 +2591,13 @@ class AgentService:
         configuration = self._model_configuration(request.tenant_id, request.user_id)
         with llm_configuration_scope(configuration) as router:
             try:
-                _provider, name = router._get_active_provider()
+                name = router.active_provider_name()
             except RuntimeError:
                 name = "unavailable"
         baseline = application_llm.configuration
+        model, effort = self._codex_selection(request.tenant_id, request.user_id)
         return SettingsSummary(
+            codex_model=model, codex_reasoning_effort=effort,
             provider_mode=baseline.provider_mode,
             active_provider=name,
             active_model=(
@@ -2588,10 +2623,10 @@ class AgentService:
         self._ensure_open()
         from agent.llm import application_llm
 
-        if request.codex_max_usage_pct is not None:
-            self._store.set_user_setting(
-                request.tenant_id, request.user_id, "codex_max_usage_pct", str(request.codex_max_usage_pct),
-            )
+        for key in ("codex_max_usage_pct", "codex_model", "codex_reasoning_effort"):
+            value = getattr(request, key)
+            if value is not None:
+                self._store.set_user_setting(request.tenant_id, request.user_id, key, str(value))
         current = application_llm.configuration
         changes = {}
         if request.provider_mode and request.provider_mode != current.provider_mode:

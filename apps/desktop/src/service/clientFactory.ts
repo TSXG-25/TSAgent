@@ -230,6 +230,10 @@ export class UnavailableDesktopAgentServiceClient implements DesktopAgentService
     throw this.error;
   }
 
+  async listCodexModels(): Promise<never> {
+    throw this.error;
+  }
+
   async getSettings(): Promise<SettingsSummary> {
     throw this.error;
   }

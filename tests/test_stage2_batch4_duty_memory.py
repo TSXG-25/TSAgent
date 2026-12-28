@@ -105,7 +105,7 @@ def test_i1_morning_brief_silent_on_idle_day_and_links_back_when_active(tmp_path
                 "t", "u", "cf-i1", done_item.task_id, "ws-i1",
                 goal="旅行清单通过检查", allowed_paths=("app.py",), verification_command=check_cmd,
             ))
-            h = await service.start_work_item(StartWorkItemRequest("t", "u", "st-i1", done_item.task_id, "gpt-6-luna/max"))
+            h = await service.start_work_item(StartWorkItemRequest("t", "u", "st-i1", done_item.task_id, "codex"))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=done_item.session_id, run_id=h.run_id, request_id="ev-i1",
             )):
@@ -156,7 +156,7 @@ def test_i2_three_retries_of_same_failure_collapse_into_single_notification(tmp_
             # Retry the same failing check 3 times
             for idx in range(1, 4):
                 h = await service.start_work_item(StartWorkItemRequest(
-                    "t", "u", f"st-i2-{idx}", item.task_id, "gpt-6-luna/max",
+                    "t", "u", f"st-i2-{idx}", item.task_id, "codex",
                 ))
                 async for _ in service.stream_events(EventStreamRequest(
                     tenant_id="t", user_id="u", session_id=item.session_id, run_id=h.run_id, request_id=f"ev-i2-{idx}",
@@ -217,7 +217,7 @@ def test_j6_cross_model_identity_preserves_persona_preferences_and_adopted_versi
                 "t", "u", "cf-j6", item.task_id, "ws-j6",
                 goal="保持简洁可靠", allowed_paths=("app.py",), verification_command=check_cmd,
             ))
-            h = await service.start_work_item(StartWorkItemRequest("t", "u", "st-j6", item.task_id, "gpt-6-luna/max"))
+            h = await service.start_work_item(StartWorkItemRequest("t", "u", "st-j6", item.task_id, "codex"))
             async for _ in service.stream_events(EventStreamRequest(
                 tenant_id="t", user_id="u", session_id=item.session_id, run_id=h.run_id, request_id="ev-j6",
             )):

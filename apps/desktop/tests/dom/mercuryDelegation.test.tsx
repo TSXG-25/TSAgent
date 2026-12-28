@@ -198,7 +198,7 @@ test("the model menu follows the active registry entry even when the baseline pr
   const service = new MockAgentServiceClient([]);
   vi.spyOn(service, "getSettings").mockResolvedValue({
     providerMode: "deepseek", deepseekModel: "deepseek-chat", ollamaModel: "old-local",
-    activeProvider: "ollama", activeModel: "local-selected", codexMaxUsagePct: 50,
+    activeProvider: "ollama", activeModel: "local-selected", codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max",
   });
   const { container } = render(<AgentComposer ctx={ctxFor(service, "s-model")} planet="mercury" />);
   fireEvent.click(container.querySelector(".ac-modeltrig")!);

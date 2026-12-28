@@ -27,6 +27,7 @@ def git(root, *args):
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
+    monkeypatch.delenv("TSAGENT_CODEX_MODEL", raising=False)
     repo = tmp_path / "project"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -60,7 +61,15 @@ import tomllib
 def emit(**event):
     print(json.dumps(event), flush=True)
 
-assert sys.argv[sys.argv.index('--model') + 1] == 'gpt-6-luna'
+prompt = sys.stdin.read()
+if 'selected model' in prompt:
+    assert sys.argv[sys.argv.index('--model') + 1] == 'fixture-model'
+    assert 'model_reasoning_effort="high"' in sys.argv
+    print('models_cache warning', file=sys.stderr)
+    emit(type='error',message='model_not_found')
+    emit(type='turn.failed',error={'message':'unknown model on this account'})
+    sys.exit(1)
+assert '--model' not in sys.argv
 assert 'model_reasoning_effort="max"' in sys.argv
 assert 'features.multi_agent=false' in sys.argv and 'features.multi_agent_v2=false' in sys.argv
 assert 'exec' in sys.argv and '--json' in sys.argv and 'workspace-write' in sys.argv
@@ -71,7 +80,6 @@ assert shell_env['OPENAI_API_KEY'] == ''
 assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
 assert Path(shell_env['TSAGENT_RUNTIME_DB']).parent == Path(shell_env['TMPDIR'])
 assert Path(shell_env['TMPDIR']).parent == Path.cwd().parent
-prompt = sys.stdin.read()
 assert "Fix the fixture" not in prompt
 assert "允许修改的路径" in prompt and "交付后停止" in prompt
 assert "隔离的 Git 工作树" in prompt and "下一步" in prompt
@@ -135,7 +143,7 @@ async def confirm(dispatcher, item, goal, *, allowed_paths=("app.txt", "tests"),
 
 async def start(dispatcher, item, request_id, feedback_run_id=""):
     response = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], request_id=request_id,
-                         approved_model="gpt-6-luna/max", feedback_run_id=feedback_run_id)
+                         approved_model="codex", feedback_run_id=feedback_run_id)
     assert response["ok"], response
     return response["result"]
 
@@ -168,7 +176,7 @@ def test_quota_gate_uses_updated_limit_on_the_next_dispatch(tmp_path, project, m
             store.upsert_workspace(TENANT, "project", path=str(project))
             item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
             await confirm(dispatcher, item, "produce v2")
-            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max")
+            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="codex")
             assert result["error"]["code"] == "PROVIDER_UNAVAILABLE"
             assert "primary 剩余 29.0%" in result["error"]["message"]
             assert "保留阈值 50%" in result["error"]["message"]
@@ -195,7 +203,7 @@ def test_zero_usage_pauses_new_dispatch_even_with_a_full_quota(tmp_path, project
             await confirm(dispatcher, item, "produce v2")
             paused = await rpc(dispatcher, "update_settings", session_id="settings", codex_max_usage_pct=0)
             assert paused["result"]["codex_max_usage_pct"] == 0
-            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max")
+            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="codex")
             assert result["error"]["code"] == "PROVIDER_UNAVAILABLE"
             assert not store.list_work_item_runs(TENANT, item["task_id"])
             (tmp_path / "quota.json").write_text(
@@ -281,14 +289,14 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
         dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
         try:
             await confirm(dispatcher, item, "produce v3")
-            for model in ("", "gpt-6-astra/high"):
+            for model in ("", "invalid-executor"):
                 denied = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model=model)
                 assert denied["error"]["code"] == "INVALID_REQUEST"
             third = await start(dispatcher, item, "execute-v4", v3.run_id)
             assert (await stopped_run(dispatcher, third))["status"] == "COMPLETED"
             v4 = store.get_work_item_verification(TENANT, item["task_id"], third["run_id"])
             duplicate = await rpc(dispatcher, "start_work_item", task_id=item["task_id"],
-                                  approved_model="gpt-6-luna/max", feedback_run_id=v3.run_id)
+                                  approved_model="codex", feedback_run_id=v3.run_id)
             assert duplicate["error"]["code"] == "INVALID_REQUEST"
             assert v4.base_commit == v2.candidate_commit
             assert git(project, "show", f"{v4.candidate_commit}:app.txt") == "v4"
@@ -307,7 +315,7 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
 
 
 @pytest.mark.parametrize(("goal", "code"), [
-    ("outside scope", "WORK_ITEM_SCOPE_VIOLATION"), ("missing receipt", "CODEX_FAILED"),
+    ("outside scope", "WORK_ITEM_SCOPE_VIOLATION"), ("missing receipt", "CODEX_FAILED"), ("selected model", "CODEX_FAILED"),
 ])
 def test_unverified_exec_never_publishes_a_candidate(tmp_path, project, goal, code):
     async def scenario():
@@ -317,7 +325,14 @@ def test_unverified_exec_never_publishes_a_candidate(tmp_path, project, goal, co
             store.upsert_workspace(TENANT, "project", path=str(project))
             item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
             await confirm(dispatcher, item, goal)
+            if goal == "selected model":
+                await rpc(dispatcher, "update_settings", session_id="s", codex_model="fixture-model",
+                          codex_reasoning_effort="high")
             final = await stopped_run(dispatcher, await start(dispatcher, item, "reject"))
+            if goal == "selected model":
+                detail = store.work_item_progress(TENANT, item["task_id"])[final["run_id"]]["detail"]
+                assert detail.startswith("model_not_found") and "unknown model on this account" in detail
+                assert "models_cache" not in detail
             assert final["status"] == "FAILED_TERMINAL", final
             assert final["failure_summary"]["code"] == code, final["failure_summary"]
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
@@ -628,7 +643,7 @@ emit(type="turn.completed")
             assert not detail["verifications"] and not detail["item"]["adopted_verification_run_id"]
             async def resume(request_id):
                 return await rpc(dispatcher, "start_work_item", task_id=key, request_id=request_id,
-                                 approved_model="gpt-6-luna/max", resume_run_id=first["run_id"])
+                                 approved_model="codex", resume_run_id=first["run_id"])
             with store._write_transaction() as db:
                 db.execute("UPDATE work_item_progress SET progress_json=json_set(progress_json,'$.retry_at',?) WHERE run_id=?",
                            ("2099-01-01T00:00:00+00:00", first["run_id"]))
@@ -675,7 +690,7 @@ def test_verify_interrupted_candidate_without_second_dispatch(tmp_path, project,
                 first = await start(dispatcher, item, "one")
                 assert (await stopped_run(dispatcher, first))["status"] == "FAILED_TERMINAL"
             (tmp_path / "bin" / "codex").write_text("#!/bin/sh\nexit 99\n")
-            retry = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max",
+            retry = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="codex",
                               resume_run_id=first["run_id"])
             assert retry["ok"], retry
             run = retry["result"]
@@ -880,7 +895,7 @@ def test_env_fault_verification_is_not_sent_back_for_rework(tmp_path, project):
             assert payload["failure_origin"]["send_to_programmer"] is False
             assert "followup" not in payload
             refused = await rpc(dispatcher, "start_work_item", request_id="bad-retry",
-                task_id=item["task_id"], approved_model="gpt-6-luna/max", feedback_run_id=handle["run_id"])
+                task_id=item["task_id"], approved_model="codex", feedback_run_id=handle["run_id"])
             assert refused["error"]["code"] == "INVALID_REQUEST"
             assert "不向开发者派发返工" in final["output"]["text"]
         finally:
@@ -1047,7 +1062,7 @@ async def test_stop_during_baseline_keeps_a_resumable_point(tmp_path, project, m
         progress = store.work_item_progress(TENANT, item["task_id"])[run["run_id"]]
         assert progress["stage"] == "interrupted" and progress["calls"] == 0
         resumed = await rpc(dispatcher, "start_work_item", task_id=item["task_id"],
-                            approved_model="gpt-6-luna/max", resume_run_id=run["run_id"])
+                            approved_model="codex", resume_run_id=run["run_id"])
         assert (await stopped_run(dispatcher, resumed["result"]))["status"] == "COMPLETED"
     finally:
         await dispatcher.close()

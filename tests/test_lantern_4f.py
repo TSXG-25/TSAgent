@@ -57,7 +57,7 @@ def test_loop(tmp_path, packet, monkeypatch, mode, expected):
 import json,os,sys
 from pathlib import Path
 args=sys.argv
-assert args[args.index("--model")+1]=="gpt-6-luna" and 'model_reasoning_effort="max"' in args
+assert "--model" not in args and 'model_reasoning_effort="max"' in args
 prompt=sys.stdin.read()
 assert '霄的派工说明' in prompt and 'shop-screen' in prompt
 p=Path("index.html")

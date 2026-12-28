@@ -18,6 +18,43 @@ function renderSettings(service = new MockAgentServiceClient()) {
 }
 
 describe("model registry in GlobalSettings", () => {
+  test("Codex choices come from one lookup and save only changed fields", async () => {
+    const service = new MockAgentServiceClient();
+    const lookup = vi.spyOn(service, "listCodexModels").mockResolvedValue({ error: "", models: [
+      { id: "sample-a", isDefault: true, supportedReasoningEfforts: ["high", "max"] },
+      { id: "sample-b", isDefault: false, supportedReasoningEfforts: ["low", "medium"] },
+    ] });
+    const save = vi.spyOn(service, "updateSettings");
+    renderSettings(service);
+    const choice = await screen.findByRole("option", { name: "sample-b" });
+    const model = choice.parentElement as HTMLSelectElement;
+    expect(model.options[0]!.value).toBe("");
+    const effort = screen.getByLabelText(t("settings.codex-effort")) as HTMLSelectElement;
+    expect(Array.from(effort.options, o => o.value)).toEqual(["", "high", "max"]);
+    fireEvent.change(model, { target: { value: "sample-b" } });
+    expect(Array.from(effort.options, o => o.value)).toEqual(["", "low", "medium"]);
+    fireEvent.change(effort, { target: { value: "low" } });
+    fireEvent.click(screen.getByRole("button", { name: t("settings.codex-save") }));
+    await screen.findByText(t("settings.saved"));
+    expect(save.mock.calls).toEqual([[{ codexModel: "sample-b", codexReasoningEffort: "low" }]]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  test("catalog failure leaves manual entry and quota available", async () => {
+    const service = new MockAgentServiceClient();
+    vi.spyOn(service, "listCodexModels").mockResolvedValue({ models: [], error: "offline" });
+    const save = vi.spyOn(service, "updateSettings");
+    renderSettings(service);
+    await screen.findByText("offline");
+    const manual = screen.getByRole("option", { name: t("settings.codex-custom") }) as HTMLOptionElement;
+    fireEvent.change(manual.parentElement!, { target: { value: manual.value } });
+    fireEvent.change(screen.getByPlaceholderText(t("settings.codex-custom")), { target: { value: "custom-id" } });
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "65" } });
+    fireEvent.click(screen.getByRole("button", { name: t("settings.codex-save") }));
+    await screen.findByText(t("settings.saved"));
+    expect(save.mock.calls).toEqual([[{ codexModel: "custom-id", codexMaxUsagePct: 65 }]]);
+  });
+
   test("Mini can save just the Codex quota while its provider stays read-only", async () => {
     const service = new MockAgentServiceClient();
     const mini = {
@@ -31,7 +68,7 @@ describe("model registry in GlobalSettings", () => {
     const slider = await screen.findByRole<HTMLInputElement>("slider", { name: "Codex 编程额度" });
     expect([slider.min, slider.max, slider.step, slider.value]).toEqual(["0", "100", "5", "50"]);
     expect(slider.disabled).toBe(false);
-    const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存额度" });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存 Codex 设置" });
     expect(save.disabled).toBe(true);
     fireEvent.change(slider, { target: { value: "80" } });
     expect(screen.getByText("可用 80%（至少保留 20% 给本人）")).toBeTruthy();

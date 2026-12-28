@@ -189,6 +189,28 @@ const deterministicClientOptions: LocalAgentServiceClientOptions = {
   requestIdFactory: (operation, sequence) => `${operation}-lookup-${sequence}`,
 };
 
+test("Codex catalog maps account efforts and explicit empty selections clear overrides", async () => {
+  const transport = new StubTransport();
+  transport.enqueue("list_codex_models", { error: "", models: [
+    { id: "sample", is_default: true, supported_reasoning_efforts: ["low", "high"] },
+  ] });
+  transport.enqueue("update_settings", {
+    provider_mode: "llama_cpp", active_provider: "llama_cpp", active_model: "local",
+    codex_model: "", codex_reasoning_effort: "", codex_max_usage_pct: 50,
+  });
+  const client = new LocalAgentServiceClient(transport, deterministicClientOptions);
+  assert.deepEqual(await client.listCodexModels(), { error: "", models: [
+    { id: "sample", isDefault: true, supportedReasoningEfforts: ["low", "high"] },
+  ] });
+  const settings = await client.updateSettings({ codexModel: "", codexReasoningEffort: "" });
+  assert.equal(settings.codexModel, "");
+  assert.equal(settings.codexReasoningEffort, "");
+  assert.deepEqual(transport.calls[1]!.params, {
+    tenant_id: "tenant-1", user_id: "user-1", session_id: "session-1",
+    request_id: "update_settings-lookup-2", codex_model: "", codex_reasoning_effort: "",
+  });
+});
+
 test("quota-only settings preserve zero and omit all model fields on the wire", async () => {
   const transport = new StubTransport();
   transport.enqueue("update_settings", {

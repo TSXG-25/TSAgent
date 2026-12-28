@@ -54,6 +54,7 @@ export const LOCAL_TRANSPORT_METHODS = [
   "trial_persona",
   "upsert_profile",
   "list_profiles",
+  "list_codex_models",
   "get_settings",
   "get_animation_render_status",
   "list_model_entries",
@@ -164,6 +165,7 @@ export interface WireMethods {
   trial_persona: { params: WireTrialPersonaRequest; result: WireTrialPersonaReply };
   upsert_profile: { params: WireUpsertProfileRequest; result: WireProfileSummary };
   list_profiles: { params: WireListProfilesRequest; result: WireProfileSummary[] };
+  list_codex_models: { params: WireGetSettingsRequest; result: WireCodexModelList };
   get_settings: { params: WireGetSettingsRequest; result: WireSettingsSummary };
   get_animation_render_status: { params: WireGetSettingsRequest; result: WireAnimationRenderStatus };
   list_model_entries: { params: WireListModelEntriesRequest; result: WireModelEntrySummary[] };
@@ -372,6 +374,17 @@ export interface WireCloseWindowRequest {
 
 export interface WireClosedResult {
   closed: boolean;
+}
+
+export interface WireCodexModel {
+  id: string;
+  is_default: boolean;
+  supported_reasoning_efforts: string[];
+}
+
+export interface WireCodexModelList {
+  models: WireCodexModel[];
+  error: string;
 }
 
 export interface WireConfirmWorkItemRequest {
@@ -1348,6 +1361,8 @@ export interface WireSettingsSummary {
   deepseek_model: string;
   ollama_model: string;
   codex_max_usage_pct: number;
+  codex_model: string;
+  codex_reasoning_effort: string;
 }
 
 export interface WireShutdownResult {
@@ -1466,6 +1481,8 @@ export interface WireUpdateSettingsRequest {
   deepseek_model?: string;
   ollama_model?: string;
   codex_max_usage_pct?: number | null;
+  codex_model?: string | null;
+  codex_reasoning_effort?: string | null;
 }
 
 export interface WireUpdateWorkItemRequest {

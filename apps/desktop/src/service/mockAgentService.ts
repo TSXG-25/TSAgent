@@ -679,7 +679,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const { item } = this.workItem(taskId);
     item.nextStep = instruction.trim();
     item.updatedAt = new Date().toISOString();
-    return this.startWorkItem({ taskId, requestId, approvedModel: "gpt-6-luna/max" });
+    return this.startWorkItem({ taskId, requestId, approvedModel: "codex" });
   }
 
   async stopWorkItem({ taskId }: WorkItemLookup) {
@@ -725,7 +725,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     providerMode: "deepseek",
     deepseekModel: "deepseek-chat",
     ollamaModel: "llama3.1",
-    codexMaxUsagePct: 50,
+    codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max",
   };
 
   async updateSettings(request: UpdateSettingsRequest): Promise<SettingsSummary> {
@@ -734,9 +734,15 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.providerMode !== undefined ? { providerMode: request.providerMode } : {}),
       ...(request.deepseekModel !== undefined ? { deepseekModel: request.deepseekModel } : {}),
       ...(request.ollamaModel !== undefined ? { ollamaModel: request.ollamaModel } : {}),
+      codexModel: request.codexModel ?? this.settings.codexModel,
+      codexReasoningEffort: request.codexReasoningEffort ?? this.settings.codexReasoningEffort,
       codexMaxUsagePct: request.codexMaxUsagePct ?? this.settings.codexMaxUsagePct,
     };
     return this.getSettings();
+  }
+
+  async listCodexModels(): ReturnType<DesktopAgentServiceClient["listCodexModels"]> {
+    return { models: [], error: "" };
   }
 
   async getSettings(): Promise<SettingsSummary> {

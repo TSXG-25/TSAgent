@@ -189,6 +189,25 @@ const deterministicClientOptions: LocalAgentServiceClientOptions = {
   requestIdFactory: (operation, sequence) => `${operation}-lookup-${sequence}`,
 };
 
+test("quota-only settings preserve zero and omit all model fields on the wire", async () => {
+  const transport = new StubTransport();
+  transport.enqueue("update_settings", {
+    provider_mode: "llama_cpp", active_provider: "llama_cpp", active_model: "sc117-qwen4-35b",
+    deepseek_model: "deepseek-flash", ollama_model: "qwen3:8b", codex_max_usage_pct: 0,
+  });
+  const client = new LocalAgentServiceClient(transport, deterministicClientOptions);
+  const settings = await client.updateSettings({ codexMaxUsagePct: 0 });
+  assert.equal(settings.codexMaxUsagePct, 0);
+  assert.equal(settings.providerMode, "llama_cpp");
+  assert.deepEqual(transport.calls, [{
+    method: "update_settings",
+    params: {
+      tenant_id: "tenant-1", user_id: "user-1", session_id: "session-1",
+      request_id: "update_settings-lookup-1", codex_max_usage_pct: 0,
+    },
+  }]);
+});
+
 test("Work keeps actionable provider errors and protects raw diagnostics", () => {
   const display = (message: string) => rpcErrorToClientError({ code: "PROVIDER_UNAVAILABLE", message, retryable: false }).message;
   for (const message of [

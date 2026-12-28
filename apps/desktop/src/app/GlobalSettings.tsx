@@ -5,6 +5,45 @@ import { Icon } from "./ui";
 import { PROVIDERS, SettingsForm } from "./settingsForm";
 import { t, useLang, setLang, type Lang } from "./i18n";
 
+function CodexQuota({ service, initialPct }: { service: DesktopAgentServiceClient; initialPct: number }) {
+  const [pct, setPct] = useState(initialPct);
+  const [savedPct, setSavedPct] = useState(initialPct);
+  const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [error, setError] = useState("");
+  const summary = pct === 0 ? t("settings.codex-paused")
+    : pct === 100 ? t("settings.codex-full")
+    : t("settings.codex-limit", { pct, reserve: 100 - pct });
+
+  async function save() {
+    setStatus("saving");
+    setError("");
+    try {
+      const next = await service.updateSettings({ codexMaxUsagePct: pct });
+      setSavedPct(next.codexMaxUsagePct);
+      setStatus("saved");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setStatus("idle");
+    }
+  }
+
+  return (
+    <section className="set-section" aria-labelledby="codex-quota-title">
+      <h3 id="codex-quota-title">{t("settings.codex-quota")}</h3>
+      <strong className="field">{summary}</strong>
+      <input type="range" min={0} max={100} step={5} value={pct} disabled={status === "saving"}
+        aria-labelledby="codex-quota-title" aria-valuetext={summary}
+        onChange={(e) => { setPct(e.currentTarget.valueAsNumber); setStatus("idle"); setError(""); }} />
+      <p className="demo-note">{t("settings.codex-note")}</p>
+      {error && <p role="alert" className="omni-empty" style={{ color: "var(--st-danger)" }}>{error}</p>}
+      {status === "saved" && <span role="status" className="demo-note">{t("settings.saved")}</span>}
+      <button type="button" className="btn primary" disabled={status === "saving" || pct === savedPct} onClick={save}>
+        {status === "saving" ? t("settings.saving") : t("settings.codex-save")}
+      </button>
+    </section>
+  );
+}
+
 /** Global Settings drawer — §4.2. Reachable from every workspace via the
  *  sidebar gear; provider/model fields are backed by getSettings/updateSettings,
  *  other sections show their partition contract with a not-installed state.
@@ -200,6 +239,8 @@ export default function GlobalSettings({ service, sessionId, onClose, runs = [] 
           <p className="demo-note">{t("settings.reg-fallback")}</p>
           <p className="demo-note">{t("settings.keys-note")}</p>
         </section>
+
+        {settings && <CodexQuota service={service} initialPct={settings.codexMaxUsagePct} />}
 
         <section className="set-section">
           <h3>{t("settings.registry")}</h3>

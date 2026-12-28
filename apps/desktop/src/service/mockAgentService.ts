@@ -725,6 +725,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     providerMode: "deepseek",
     deepseekModel: "deepseek-chat",
     ollamaModel: "llama3.1",
+    codexMaxUsagePct: 50,
   };
 
   async updateSettings(request: UpdateSettingsRequest): Promise<SettingsSummary> {
@@ -733,6 +734,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.providerMode !== undefined ? { providerMode: request.providerMode } : {}),
       ...(request.deepseekModel !== undefined ? { deepseekModel: request.deepseekModel } : {}),
       ...(request.ollamaModel !== undefined ? { ollamaModel: request.ollamaModel } : {}),
+      codexMaxUsagePct: request.codexMaxUsagePct ?? this.settings.codexMaxUsagePct,
     };
     return this.getSettings();
   }

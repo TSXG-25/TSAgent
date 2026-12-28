@@ -393,6 +393,7 @@ function mapSettings(raw: WireSettingsSummary): SettingsSummary {
     activeModel: optionalString(raw.active_model) ?? "",
     deepseekModel: optionalString(raw.deepseek_model) ?? "",
     ollamaModel: optionalString(raw.ollama_model) ?? "",
+    codexMaxUsagePct: raw.codex_max_usage_pct,
   };
 }
 
@@ -1069,10 +1070,12 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
 
   async updateSettings(request: UpdateSettingsRequest): Promise<SettingsSummary> {
     return mapSettings(await this.call("update_settings", {
-      ...this.ids(request, "update_settings"),
-      provider_mode: request.providerMode ?? "",
-      deepseek_model: request.deepseekModel ?? "",
-      ollama_model: request.ollamaModel ?? "",
+      ...this.userIds(request, "update_settings"),
+      session_id: request.sessionId ?? this.identity.sessionId,
+      ...(request.providerMode !== undefined && { provider_mode: request.providerMode }),
+      ...(request.deepseekModel !== undefined && { deepseek_model: request.deepseekModel }),
+      ...(request.ollamaModel !== undefined && { ollama_model: request.ollamaModel }),
+      ...(request.codexMaxUsagePct !== undefined && { codex_max_usage_pct: request.codexMaxUsagePct }),
     }));
   }
 

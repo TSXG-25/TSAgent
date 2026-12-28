@@ -949,6 +949,15 @@ class SqliteRuntimeStore:
                     PRIMARY KEY (tenant_id, user_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS user_settings (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id, key)
+                );
+
                 CREATE TABLE IF NOT EXISTS model_entries (
                     tenant_id TEXT NOT NULL,
                     user_id TEXT NOT NULL,
@@ -4083,6 +4092,27 @@ class SqliteRuntimeStore:
                 raise DurableStoreError(
                     StoreErrorCode.IDENTITY_MISMATCH, "model entry not found in the requested scope"
                 )
+
+    def get_user_setting(self, tenant_id: str, user_id: str, key: str) -> str | None:
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT value FROM user_settings WHERE tenant_id = ? AND user_id = ? AND key = ?",
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id"), key),
+            ).fetchone()
+            return row["value"] if row is not None else None
+
+    def set_user_setting(self, tenant_id: str, user_id: str, key: str, value: str) -> None:
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO user_settings (tenant_id, user_id, key, value, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, user_id, key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (_require_text(tenant_id, "tenant_id"), _require_text(user_id, "user_id"), key, value, _now()),
+            )
 
     def get_venus_style(self, tenant_id: str, user_id: str) -> "tuple[str, str]":
         """Personal default writing style → (text, updated_at); ("", "") when unset."""

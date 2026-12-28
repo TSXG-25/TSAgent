@@ -1607,13 +1607,14 @@ class ListProfilesRequest(_ValidatedMixin, _FromDictMixin):
 
 @dataclass(frozen=True)
 class SettingsSummary(_ToDictMixin):
-    """Read-only runtime/provider surface (Settings tab)."""
+    """Runtime model configuration and the user's Codex dispatch limit."""
 
     provider_mode: str
     active_provider: str
     active_model: str
     deepseek_model: str
     ollama_model: str
+    codex_max_usage_pct: int = 50
 
 
 @dataclass(frozen=True)
@@ -1627,7 +1628,7 @@ class GetSettingsRequest(_ValidatedMixin, _FromDictMixin):
 
 
 @dataclass(frozen=True)
-class UpdateSettingsRequest(_FromDictMixin):
+class UpdateSettingsRequest:
     tenant_id: str
     user_id: str
     session_id: str
@@ -1635,12 +1636,16 @@ class UpdateSettingsRequest(_FromDictMixin):
     provider_mode: str = ""
     deepseek_model: str = ""
     ollama_model: str = ""
+    codex_max_usage_pct: int | None = None
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
         _required_identifier(self.user_id, "user_id")
         _required_identifier(self.session_id, "session_id")
         _required_identifier(self.request_id, "request_id")
+        pct = self.codex_max_usage_pct
+        if pct is not None and (type(pct) is not int or not 0 <= pct <= 100):
+            raise ValueError("codex_max_usage_pct must be an integer between 0 and 100")
         check_deepseek_model(self.deepseek_model)
         if self.provider_mode and self.provider_mode not in (
             "auto", "deepseek", "ollama"
@@ -1648,6 +1653,18 @@ class UpdateSettingsRequest(_FromDictMixin):
             raise ValueError(
                 "provider_mode must be auto, deepseek or ollama"
             )
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "UpdateSettingsRequest":
+        # Preserve JSON types for the percentage: int(True) and int(80.5) would pass validation.
+        return cls(
+            tenant_id=value["tenant_id"], user_id=value["user_id"],
+            session_id=value["session_id"], request_id=value["request_id"],
+            provider_mode=str(value.get("provider_mode") or ""),
+            deepseek_model=str(value.get("deepseek_model") or ""),
+            ollama_model=str(value.get("ollama_model") or ""),
+            codex_max_usage_pct=value.get("codex_max_usage_pct"),
+        )
 
 
 @dataclass(frozen=True)

@@ -1347,6 +1347,7 @@ export interface WireSettingsSummary {
   active_model: string;
   deepseek_model: string;
   ollama_model: string;
+  codex_max_usage_pct: number;
 }
 
 export interface WireShutdownResult {
@@ -1464,6 +1465,7 @@ export interface WireUpdateSettingsRequest {
   provider_mode?: string;
   deepseek_model?: string;
   ollama_model?: string;
+  codex_max_usage_pct?: number | null;
 }
 
 export interface WireUpdateWorkItemRequest {

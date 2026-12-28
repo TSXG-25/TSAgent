@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -17,6 +18,7 @@ from agent.service.contracts import (
     ListModelEntriesRequest,
     SetDefaultModelRequest,
     TrialPersonaRequest,
+    UpdateSettingsRequest,
     UpsertModelEntryRequest,
 )
 from agent.service.errors import AgentServiceError, ServiceErrorCode
@@ -201,20 +203,49 @@ def test_default_switch_changes_the_next_run_and_survives_restart(tmp_path, monk
     asyncio.run(scenario())
 
 
-def test_llama_cpp_settings_report_the_configured_local_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("value", [-1, 101, True, False, 80.5, "80", ""])
+def test_codex_usage_rejects_invalid_values_on_wire_and_in_process(value):
+    fields = dict(tenant_id=SCOPE[0], user_id=SCOPE[1], session_id="s", request_id="r", codex_max_usage_pct=value)
+    with pytest.raises(ValueError):
+        UpdateSettingsRequest(**fields)
+    with pytest.raises(ValueError):
+        UpdateSettingsRequest.from_dict(fields)
+
+
+def test_llama_cpp_quota_update_preserves_the_model_across_restart(tmp_path, monkeypatch):
     from agent import local_qwen
 
     monkeypatch.setenv("TSAGENT_QWEN_PORT", "18084")
+    monkeypatch.delenv("TSAGENT_CODEX_MIN_REMAINING_PCT", raising=False)
     monkeypatch.setattr(llm_module.application_llm, "_provider_mode", "llama_cpp")
 
     async def scenario():
-        service, _ = harness.service_at(tmp_path)
+        service, store = harness.service_at(tmp_path)
         try:
             settings = await service.get_settings(_request(GetSettingsRequest))
             assert settings.active_provider == "llama_cpp"
             assert settings.active_model == local_qwen.MODEL
+            assert settings.codex_max_usage_pct == 50
+            with patch.object(llm_module.application_llm, "configure") as configure:
+                updated = await service.update_settings(_request(UpdateSettingsRequest, codex_max_usage_pct=80))
+                configure.assert_not_called()
+            assert updated.codex_max_usage_pct == 80
+            assert updated.provider_mode == "llama_cpp"
         finally:
             await service.close()
+            store.close()
+
+        monkeypatch.setenv("TSAGENT_CODEX_MIN_REMAINING_PCT", "32.6")
+        service, store = harness.service_at(tmp_path)
+        try:
+            reopened = await service.get_settings(_request(GetSettingsRequest, session_id="another-session"))
+            assert reopened == updated
+            for scope in ({"user_id": "bob"}, {"tenant_id": "other"}):
+                other = await service.get_settings(_request(GetSettingsRequest, **scope))
+                assert other.codex_max_usage_pct == 67
+        finally:
+            await service.close()
+            store.close()
 
     asyncio.run(scenario())
 

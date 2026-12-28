@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import GlobalSettings from "../../src/app/GlobalSettings";
 import { MockAgentServiceClient } from "../../src/service/mockAgentService";
 import { t } from "../../src/app/i18n";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 function renderSettings(service = new MockAgentServiceClient()) {
   render(
@@ -18,6 +18,54 @@ function renderSettings(service = new MockAgentServiceClient()) {
 }
 
 describe("model registry in GlobalSettings", () => {
+  test("Mini can save just the Codex quota while its provider stays read-only", async () => {
+    const service = new MockAgentServiceClient();
+    const mini = {
+      ...await service.getSettings(), providerMode: "llama_cpp", activeProvider: "llama_cpp",
+      activeModel: "sc117-qwen4-35b", codexMaxUsagePct: 50,
+    };
+    vi.spyOn(service, "getSettings").mockResolvedValue(mini);
+    const update = vi.spyOn(service, "updateSettings").mockResolvedValue({ ...mini, codexMaxUsagePct: 80 });
+    renderSettings(service);
+    fireEvent.change(screen.getByLabelText(t("settings.language")), { target: { value: "zh" } });
+    const slider = await screen.findByRole<HTMLInputElement>("slider", { name: "Codex 编程额度" });
+    expect([slider.min, slider.max, slider.step, slider.value]).toEqual(["0", "100", "5", "50"]);
+    expect(slider.disabled).toBe(false);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存额度" });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(slider, { target: { value: "80" } });
+    expect(screen.getByText("可用 80%（至少保留 20% 给本人）")).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await screen.findByText("已保存");
+    expect(update.mock.calls).toEqual([[{ codexMaxUsagePct: 80 }]]);
+    expect(save.disabled).toBe(true);
+    expect(screen.getByDisplayValue("llama_cpp")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled).toBe(true);
+  });
+
+  test("quota endpoints explain pausing and no reserve, preserving unsaved model changes", async () => {
+    const service = new MockAgentServiceClient();
+    const settings = { ...await service.getSettings(), codexMaxUsagePct: 80 };
+    vi.spyOn(service, "getSettings").mockResolvedValue(settings);
+    const update = vi.spyOn(service, "updateSettings").mockResolvedValue({ ...settings, codexMaxUsagePct: 0 });
+    renderSettings(service);
+    fireEvent.change(screen.getByLabelText(t("settings.language")), { target: { value: "en" } });
+    const slider = await screen.findByRole<HTMLInputElement>("slider");
+    expect(slider.value).toBe("80");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Up to 80% for Aelia (at least 20% reserved for you)");
+    const model = screen.getByPlaceholderText("model name…");
+    fireEvent.change(model, { target: { value: "unsaved-model" } });
+    fireEvent.change(slider, { target: { value: "100" } });
+    expect(screen.getByText(t("settings.codex-full"))).toBeTruthy();
+    fireEvent.change(slider, { target: { value: "0" } });
+    expect(screen.getByText(t("settings.codex-paused"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("settings.codex-save") }));
+    await screen.findByText(t("settings.saved"));
+    expect(update.mock.calls).toEqual([[{ codexMaxUsagePct: 0 }]]);
+    expect(screen.getByDisplayValue("unsaved-model")).toBeTruthy();
+  });
+
   test("Mini shows its active model without preselecting a cloud provider", async () => {
     const service = new MockAgentServiceClient();
     const baseline = await service.getSettings();

@@ -721,6 +721,7 @@ export interface SettingsSummary {
   activeModel: string;
   deepseekModel: string;
   ollamaModel: string;
+  codexMaxUsagePct: number;
 }
 
 export interface GetSettingsRequest {
@@ -729,11 +730,12 @@ export interface GetSettingsRequest {
 }
 
 export interface UpdateSettingsRequest {
-  sessionId: string;
+  sessionId?: string;
   requestId?: string;
   providerMode?: string;
   deepseekModel?: string;
   ollamaModel?: string;
+  codexMaxUsagePct?: number;
 }
 
 /** Runtime/provider settings surface. */

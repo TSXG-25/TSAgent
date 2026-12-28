@@ -1819,6 +1819,12 @@ class AgentService:
                     )
                 if attempt is not None:
                     if not attempt.verify_only and not attempt.trial_run_id:
+                        usage_limit = self._codex_max_usage_pct(request.tenant_id, request.user_id)
+                        if usage_limit == 0:
+                            raise AgentServiceError(
+                                ServiceErrorCode.PROVIDER_UNAVAILABLE,
+                                "Codex 编程额度上限为 0%，已暂停新派工。可在设置中调整。",
+                            )
                         quota_file = os.environ.get("TSAGENT_CODEX_QUOTA_FILE", "").strip()
                         try:
                             snapshot = (codex_quota.load_codex_quota_snapshot(Path(quota_file))
@@ -1829,7 +1835,7 @@ class AgentService:
                             ) from exc
                         gate = codex_quota.check_codex_quota_gate(
                             snapshot, inflight_runs=self._store.count_active_coding_runs(),
-                            min_remaining_pct=float(os.environ.get("TSAGENT_CODEX_MIN_REMAINING_PCT", "50")),
+                            min_remaining_pct=float(100 - usage_limit),
                         )
                         if not gate.allowed:
                             raise AgentServiceError(ServiceErrorCode.PROVIDER_UNAVAILABLE, gate.reason)
@@ -2534,6 +2540,15 @@ class AgentService:
             updated_at=record.updated_at,
         )
 
+    def _codex_max_usage_pct(self, tenant_id: str, user_id: str) -> int:
+        import os
+
+        saved = self._store.get_user_setting(tenant_id, user_id, "codex_max_usage_pct")
+        if saved is not None:
+            return int(saved)
+        reserve = os.environ.get("TSAGENT_CODEX_MIN_REMAINING_PCT", "").strip()
+        return max(0, min(100, round(100 - float(reserve)))) if reserve else 50
+
     async def get_settings(self, request: Any) -> Any:
         self._ensure_open()
         from agent import local_qwen
@@ -2557,6 +2572,7 @@ class AgentService:
             ),
             deepseek_model=baseline.deepseek_model,
             ollama_model=baseline.ollama_model,
+            codex_max_usage_pct=self._codex_max_usage_pct(request.tenant_id, request.user_id),
         )
 
     async def get_animation_render_status(self, request: Any) -> dict[str, list[str]]:
@@ -2568,15 +2584,24 @@ class AgentService:
         return {"missing": await asyncio.to_thread(missing_render_dependencies)}
 
     async def update_settings(self, request: Any) -> Any:
-        """Update the process settings used by users without a registered default."""
+        """Keep per-user limits separate from process-wide provider settings."""
         self._ensure_open()
         from agent.llm import application_llm
 
-        application_llm.configure(
-            provider_mode=request.provider_mode,
-            deepseek_model=request.deepseek_model,
-            ollama_model=request.ollama_model,
-        )
+        if request.codex_max_usage_pct is not None:
+            self._store.set_user_setting(
+                request.tenant_id, request.user_id, "codex_max_usage_pct", str(request.codex_max_usage_pct),
+            )
+        current = application_llm.configuration
+        changes = {}
+        if request.provider_mode and request.provider_mode != current.provider_mode:
+            changes["provider_mode"] = request.provider_mode
+        if request.deepseek_model and request.deepseek_model != current.deepseek_model:
+            changes["deepseek_model"] = request.deepseek_model
+        if request.ollama_model and request.ollama_model != current.ollama_model:
+            changes["ollama_model"] = request.ollama_model
+        if changes:
+            application_llm.configure(**changes)
         return await self.get_settings(request)
 
     # ---------- model registry (Settings → chat models) ----------

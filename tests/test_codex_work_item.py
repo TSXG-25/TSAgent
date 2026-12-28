@@ -154,7 +154,8 @@ async def stopped_run(dispatcher, handle):
     return await asyncio.wait_for(wait(), timeout=15)
 
 
-def test_quota_gate_explains_rejection_before_reserving_a_run(tmp_path, project):
+def test_quota_gate_uses_updated_limit_on_the_next_dispatch(tmp_path, project, monkeypatch):
+    monkeypatch.delenv("TSAGENT_CODEX_MIN_REMAINING_PCT", raising=False)
     (tmp_path / "quota.json").write_text(
         '{"sampled_at":"2026-12-26T00:00:00Z","windows":['
         '{"name":"primary","remaining_pct":29},{"name":"secondary","remaining_pct":41}]}'
@@ -172,6 +173,38 @@ def test_quota_gate_explains_rejection_before_reserving_a_run(tmp_path, project)
             assert "primary 剩余 29.0%" in result["error"]["message"]
             assert "保留阈值 50%" in result["error"]["message"]
             assert not store.list_work_item_runs(TENANT, item["task_id"])
+
+            saved = await rpc(dispatcher, "update_settings", session_id="settings", codex_max_usage_pct=80)
+            assert saved["result"]["codex_max_usage_pct"] == 80
+            handle = await start(dispatcher, item, "after-save")
+            assert (await stopped_run(dispatcher, handle))["status"] == "COMPLETED"
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_zero_usage_pauses_new_dispatch_even_with_a_full_quota(tmp_path, project):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            paused = await rpc(dispatcher, "update_settings", session_id="settings", codex_max_usage_pct=0)
+            assert paused["result"]["codex_max_usage_pct"] == 0
+            result = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="gpt-6-luna/max")
+            assert result["error"]["code"] == "PROVIDER_UNAVAILABLE"
+            assert not store.list_work_item_runs(TENANT, item["task_id"])
+            (tmp_path / "quota.json").write_text(
+                '{"sampled_at":"2026-12-26T00:00:00Z","windows":[{"name":"primary","remaining_pct":1}]}'
+            )
+            resumed = await rpc(dispatcher, "update_settings", session_id="settings", codex_max_usage_pct=100)
+            assert resumed["result"]["codex_max_usage_pct"] == 100
+            handle = await start(dispatcher, item, "resumed")
+            assert (await stopped_run(dispatcher, handle))["status"] == "COMPLETED"
         finally:
             await dispatcher.close()
             store.close()

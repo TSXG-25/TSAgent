@@ -10,11 +10,12 @@ const base = {
   activeModel: "phi4",
   deepseekModel: "deepseek-chat",
   ollamaModel: "phi4",
+  codexMaxUsagePct: 50,
 };
 
 test("non-first ollama model reopens to itself", () => {
   const form = new SettingsForm();
-  form.load(base as never);
+  form.load(base);
   assert.equal(form.mode, "ollama");          // 后端词表，不是 "local"
   assert.equal(form.providerId, "ollama");
   assert.equal(form.modelSel, "phi4");        // 非首项模型恢复，不跳回首项
@@ -22,14 +23,14 @@ test("non-first ollama model reopens to itself", () => {
 
 test("saved deepseek mode restores deepseek model", () => {
   const form = new SettingsForm();
-  form.load({ ...base, providerMode: "deepseek", deepseekModel: "deepseek-flash" } as never);
+  form.load({ ...base, providerMode: "deepseek", deepseekModel: "deepseek-flash" });
   assert.equal(form.mode, "deepseek");
   assert.equal(form.modelSel, "deepseek-flash");
 });
 
 test("selecting Flash writes deepseekModel, preserves ollamaModel", () => {
   const form = new SettingsForm();
-  form.load(base as never);                    // 已保存 ollamaModel=phi4
+  form.load(base);                    // 已保存 ollamaModel=phi4
   form.selectProvider("deepseek");             // Provider 事件
   form.selectModel("deepseek-flash");       // 选择 Flash
   const req = form.toSaveRequest();
@@ -40,7 +41,7 @@ test("selecting Flash writes deepseekModel, preserves ollamaModel", () => {
 
 test("custom model edit goes to the active provider's field", () => {
   const form = new SettingsForm();
-  form.load(base as never);
+  form.load(base);
   form.selectModel("__custom__");
   form.editCustomModel("qwen3:8b");
   const req = form.toSaveRequest();

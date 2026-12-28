@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from agent.runtime_store.errors import DurableStoreError, StoreErrorCode
-from agent.runtime_store import SUBTASK_SESSION_MARKER, WORKER_LEASE_SECONDS
+from agent.runtime_store import RunHead, SUBTASK_SESSION_MARKER, WORKER_LEASE_SECONDS
 
 from .context_factory import ServiceContextFactory
 from .contracts import (
@@ -104,6 +104,9 @@ def _topo_task_order(task_nodes: list, edges: list) -> list:
             "workflow graph contains a cycle",
         )
     return order
+
+
+_LEASED_RUN_STATUSES = {"CREATED", "RUNNING", "CANCELLING"}
 
 
 class AgentService:
@@ -754,7 +757,15 @@ class AgentService:
                 request.run_id,
                 session_id=request.session_id,
             )
-            return self._run_projector().project(read, request)
+            snapshot = self._run_projector().project(read, request)
+            if snapshot.status in _LEASED_RUN_STATUSES and self._store.converge_orphaned_runs(
+                request.tenant_id, request.session_id,
+            ):
+                read = self._store.read_run_snapshot(
+                    request.tenant_id, request.run_id, session_id=request.session_id,
+                )
+                return self._run_projector().project(read, request)
+            return snapshot
         except AgentServiceError:
             raise
         except DurableStoreError as error:
@@ -990,6 +1001,14 @@ class AgentService:
                     used.add(source)
         return used
 
+    def _current_work_item_runs(self, tenant_id: str, task_id: str) -> list[RunHead]:
+        runs = self._store.list_work_item_runs(tenant_id, task_id)
+        # Delegated attempts can belong to separate sessions.
+        sessions = {r.session_id for r in runs if r.run_status in _LEASED_RUN_STATUSES}
+        if sum(self._store.converge_orphaned_runs(tenant_id, sid) for sid in sessions):
+            return self._store.list_work_item_runs(tenant_id, task_id)
+        return runs
+
     async def get_work_item(self, request: WorkItemLookupRequest) -> WorkItemDetail:
         self._ensure_open()
         resolved_task_id = self._resolve_work_item_redirect(request.task_id)
@@ -997,6 +1016,7 @@ class AgentService:
             item = self._store.get_work_item(request.tenant_id, request.user_id, resolved_task_id)
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
+        runs = self._current_work_item_runs(request.tenant_id, item.task_id)
         progress = self._store.work_item_progress(request.tenant_id, item.task_id)
         if any(state.get("followup") for state in progress.values()):
             for source in self._used_rework_sources(request.tenant_id, item.task_id):
@@ -1023,7 +1043,7 @@ class AgentService:
         spec = plan_request.get("metadata", {}).get("project_plan", {})
         attempts = []
         inputs = self._store.work_item_run_requests(request.tenant_id, item.task_id)
-        for head in self._store.list_work_item_runs(request.tenant_id, item.task_id):
+        for head in runs:
             record = decode_request_reference(inputs[head.run_id]) if head.run_id in inputs else {}
             metadata = record.get("metadata", {})
             base = metadata.get("work_item_attempt", {}).get("base_commit", "")
@@ -1622,7 +1642,7 @@ class AgentService:
         stopped_at = self._timestamp()
         self._stopped_work_items[(request.tenant_id, item.task_id)] = stopped_at
         cancelled_run_ids: list[str] = []
-        runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
+        runs = self._current_work_item_runs(request.tenant_id, item.task_id)
         for run in runs:
             if run.run_status in {"CREATED", "RUNNING", "SUSPENDED", "WAITING_USER"}:
                 await self.cancel_run(
@@ -1686,7 +1706,7 @@ class AgentService:
                     prior = _request_record(self._store.read_run_snapshot(request.tenant_id, admitted.run_id))
                     continuation_source_commit = prior["metadata"].get("work_item_attempt", {}).get("source_commit", "")
                 if admitted is None:
-                    runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
+                    runs = self._current_work_item_runs(request.tenant_id, item.task_id)
                     if any(r.run_status in {"CREATED", "RUNNING", "CANCELLING", "WAITING_USER", "SUSPENDED"} for r in runs):
                         raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先暂停当前工作，再继续下一轮。")
                     if continuation_instruction:

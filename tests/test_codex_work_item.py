@@ -1335,3 +1335,82 @@ def test_create_project_directory(tmp_path, monkeypatch):
             store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("status", "first_call"), [
+    ("RUNNING", "get_work_item"),
+    ("CANCELLING", "get_run"),
+    ("CREATED", "stop_work_item"),
+    ("RUNNING", "continue_work_item"),
+])
+def test_work_recovers_when_old_lease_expires_after_restart(tmp_path, project, status, first_call):
+    from agent.service.contracts import StartRunRequest
+    from agent.service.run_projector import encode_request_reference
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Repair"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            task, session = item["task_id"], item["session_id"]
+            req = StartRunRequest(TENANT, USER, session, "old-request", "produce v2", task_id=task)
+            old = store.reserve_service_start(
+                TENANT, session, requested_run_id="old-run", request_id=req.request_id,
+                request_digest="old", writer_id="old-worker", task_id=task,
+                external_reference=encode_request_reference(req, run_id="old-run"),
+            )
+            if status != "CREATED":
+                store.save_work_item_progress(TENANT, task, "old-run", {"stage": "coding"},
+                                              writer_id="old-worker", fence_token=old.head.current_fence_token)
+                store._connection.execute("UPDATE run_heads SET run_status=? WHERE run_id='old-run'", (status,))
+        finally:
+            await dispatcher.close()
+            store.close()
+
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            lookup = dict(session_id=session, run_id="old-run")
+            sql = []
+            store._connection.set_trace_callback(sql.append)
+            assert store.converge_orphaned_runs() == 0
+            assert (await rpc(dispatcher, "get_run", **lookup))["result"]["status"] == status
+            assert (await rpc(dispatcher, "get_work_item", task_id=task))["result"]["runs"][0]["status"] == status
+            store._connection.set_trace_callback(None)
+            assert not any("BEGIN IMMEDIATE" in statement for statement in sql)
+
+            store._connection.execute("UPDATE run_worker_leases SET expires_at='2000-01-01T00:00:00Z'")
+            follow = dict(task_id=task, instruction="produce v2", request_id="next-round")
+            if first_call == "get_run":
+                result = await rpc(dispatcher, first_call, **lookup)
+                assert result["result"]["status"] == "FAILED_TERMINAL"
+            elif first_call == "continue_work_item":
+                result = await rpc(dispatcher, first_call, **follow)
+                assert result["ok"], result
+            elif first_call == "stop_work_item":
+                result = await rpc(dispatcher, first_call, task_id=task)
+                assert result["result"]["cancelled_run_ids"] == []
+            else:
+                result = await rpc(dispatcher, first_call, task_id=task)
+                run = result["result"]["runs"][0]
+                assert run["status"] == "FAILED_TERMINAL"
+                assert run["progress"]["stage"] == "orphan"
+
+            assert store.get_run_head(TENANT, "old-run", session_id=session).run_status == "FAILED_TERMINAL"
+            failed = (await rpc(dispatcher, "get_run", **lookup))["result"]
+            assert failed["failure_summary"]["code"] == "RUN_WORKER_LOST"
+            assert "工作进程已中断" in failed["output"]["text"]
+            assert failed["failure_summary"]["details"]["failure_detail"] == failed["output"]["text"]
+            if status != "CREATED":
+                assert "隔离工作树已保留" in failed["output"]["text"]
+            if first_call != "continue_work_item":
+                result = await rpc(dispatcher, "continue_work_item", **follow)
+                assert result["ok"], result
+            assert (await stopped_run(dispatcher, result["result"]))["status"] == "COMPLETED"
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())

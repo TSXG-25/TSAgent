@@ -1573,7 +1573,7 @@ class SqliteRuntimeStore:
                     "requested run_id is already occupied",
                 )
 
-            self._converge_session_orphans_tx(
+            self._converge_orphans_tx(
                 connection,
                 tenant_id,
                 session_id,
@@ -6018,7 +6018,7 @@ class SqliteRuntimeStore:
         with self._write_transaction() as connection:
             row = self._fetch_head_tx(connection, tenant_id, run_id, session_id=session_id)
             if worker_lease:
-                self._converge_session_orphans_tx(
+                self._converge_orphans_tx(
                     connection,
                     tenant_id,
                     session_id,
@@ -6144,7 +6144,7 @@ class SqliteRuntimeStore:
         with self._write_transaction() as connection:
             row = self._fetch_head_tx(connection, tenant_id, run_id, session_id=session_id)
             if worker_lease:
-                self._converge_session_orphans_tx(
+                self._converge_orphans_tx(
                     connection,
                     tenant_id,
                     session_id,
@@ -6354,15 +6354,24 @@ class SqliteRuntimeStore:
         """
         run_id = str(row["run_id"])
         revision = int(row["current_revision"])
-        connection.execute(
+        detail = "工作进程已中断，可查看现场或继续处理。"
+        work_detail = "工作进程已中断，隔离工作树已保留，可查看现场或继续处理。"
+        updated = connection.execute(
             """UPDATE work_item_progress
                SET progress_json=json_set(progress_json,'$.stage','orphan','$.error','RUN_WORKER_LOST',
-                  '$.detail','工作进程已中断，检查保留的工作树和候选分支，未确认执行状态前不再派发')
+                  '$.detail',?)
                WHERE tenant_id=? AND run_id=? AND json_extract(progress_json,'$.stage') IN ('prepared','coding')""",
-            (tenant_id, run_id))
+            (work_detail, tenant_id, run_id))
+        if updated.rowcount:
+            detail = work_detail
+        self._insert_run_output_tx(
+            connection, tenant_id=tenant_id, session_id=session_id, run_id=run_id,
+            revision=revision, output={"text": detail, "created_at": now},
+        )
         payload = {
             "request_id": "",
             "failure_code": "RUN_WORKER_LOST",
+            "failure_detail": detail,
             "failure_class": "execution",
             "failed_component": "runtime",
             "retryable": False,
@@ -6406,22 +6415,6 @@ class SqliteRuntimeStore:
             """,
             (tenant_id, run_id),
         )
-
-    @staticmethod
-    def _active_run_is_orphan(
-        lease_expires_at: str | None,
-        updated_at: str,
-        now: str,
-        lease_grace: str,
-    ) -> bool:
-        """Liveness predicate shared by session admission and the startup
-        sweep: live lease (unexpired) or a just-created head still inside the
-        lease-acquisition grace — anything else is an orphan."""
-        if lease_expires_at is not None and lease_expires_at > now:
-            return False
-        if lease_expires_at is None and updated_at > lease_grace:
-            return False
-        return True
 
     def converge_orphaned_graph_execution_nodes(
         self, execution_id: str | None = None
@@ -6482,88 +6475,53 @@ class SqliteRuntimeStore:
             )
             return cursor.rowcount
 
-    def converge_orphaned_runs(self) -> int:
-        """Startup sweep: fail every active head whose worker is provably
-        gone, across all tenants/sessions — same predicate as the
-        per-session admission check, in one writer transaction."""
-        now = _now()
-        lease_grace = (
-            datetime.now(timezone.utc) - timedelta(seconds=WORKER_LEASE_SECONDS)
-        ).isoformat().replace("+00:00", "Z")
-        with self._write_transaction() as connection:
-            rows = connection.execute(
-                """
-                SELECT tenant_id, session_id, run_id, current_revision,
-                       updated_at
-                FROM run_heads
-                WHERE run_status IN ('CREATED', 'RUNNING', 'CANCELLING')
-                """,
-            ).fetchall()
-            converged = 0
-            for row in rows:
-                lease = connection.execute(
-                    """
-                    SELECT expires_at FROM run_worker_leases
-                    WHERE tenant_id = ? AND run_id = ?
-                    """,
-                    (row["tenant_id"], row["run_id"]),
-                ).fetchone()
-                if not self._active_run_is_orphan(
-                    None if lease is None else str(lease["expires_at"]),
-                    str(row["updated_at"]),
-                    now,
-                    lease_grace,
-                ):
-                    continue
-                self._converge_orphaned_run_tx(
-                    connection, row["tenant_id"], row["session_id"], row, now
-                )
-                converged += 1
-            return converged
+    @staticmethod
+    def _orphaned_runs(
+        connection: sqlite3.Connection, tenant_id: str, session_id: str, current_run_id: str = "",
+    ) -> sqlite3.Cursor:
+        # A missing lease is normal briefly during worker acquisition.
+        now = datetime.now(timezone.utc)
+        grace = now - timedelta(seconds=WORKER_LEASE_SECONDS)
+        scope = "AND h.tenant_id = ? AND h.session_id = ?" if session_id else ""
+        return connection.execute(
+            f"""
+            SELECT h.tenant_id, h.session_id, h.run_id, h.current_revision
+            FROM run_heads h LEFT JOIN run_worker_leases l
+              ON l.tenant_id = h.tenant_id AND l.run_id = h.run_id
+            WHERE h.run_status IN ('CREATED', 'RUNNING', 'CANCELLING')
+              AND h.run_id <> ? {scope}
+              AND (l.expires_at <= ? OR (l.run_id IS NULL AND h.updated_at <= ?))
+            ORDER BY h.updated_at, h.run_id
+            """,
+            (current_run_id, *((tenant_id, session_id) if session_id else ()),
+             now.isoformat().replace("+00:00", "Z"), grace.isoformat().replace("+00:00", "Z")),
+        )
 
-    def _converge_session_orphans_tx(
+    def converge_orphaned_runs(self, tenant_id: str = "", session_id: str = "") -> int:
+        """Sweep at startup or on demand. Only acquire a writer if recovery is needed."""
+        with self._lock:
+            self._ensure_open()
+            if self._orphaned_runs(self._connection, tenant_id, session_id).fetchone() is None:
+                return 0
+        # A heartbeat or terminal transition may have won the race for the writer.
+        with self._write_transaction() as connection:
+            return self._converge_orphans_tx(connection, tenant_id, session_id)
+
+    def _converge_orphans_tx(
         self,
         connection: sqlite3.Connection,
         tenant_id: str,
         session_id: str,
         *,
         current_run_id: str = "",
-    ) -> None:
+    ) -> int:
+        rows = self._orphaned_runs(connection, tenant_id, session_id, current_run_id).fetchall()
         now = _now()
-        lease_grace = (
-            datetime.now(timezone.utc) - timedelta(seconds=WORKER_LEASE_SECONDS)
-        ).isoformat().replace("+00:00", "Z")
-        active_rows = connection.execute(
-            """
-            SELECT run_id, current_revision, updated_at FROM run_heads
-            WHERE tenant_id = ? AND session_id = ? AND run_id <> ?
-              AND run_status IN ('CREATED', 'RUNNING', 'CANCELLING')
-            ORDER BY updated_at, run_id
-            """,
-            (tenant_id, session_id, current_run_id),
-        ).fetchall()
-        for row in active_rows:
-            run_id = str(row["run_id"])
-            lease = connection.execute(
-                """
-                SELECT expires_at FROM run_worker_leases
-                WHERE tenant_id = ? AND run_id = ?
-                """,
-                (tenant_id, run_id),
-            ).fetchone()
-            # Sessions admit parallel Runs — a legitimately-active sibling
-            # no longer blocks admission; only dead-lease orphans are
-            # converged here.
-            if not self._active_run_is_orphan(
-                None if lease is None else str(lease["expires_at"]),
-                str(row["updated_at"]),
-                now,
-                lease_grace,
-            ):
-                continue
+        for row in rows:
             self._converge_orphaned_run_tx(
-                connection, tenant_id, session_id, row, now
+                connection, row["tenant_id"], row["session_id"], row, now
             )
+        return len(rows)
 
     @staticmethod
     def _renew_worker_lease_tx(

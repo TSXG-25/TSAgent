@@ -509,6 +509,9 @@
   overflow: hidden;
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
+.wi-delivery-card > .wi-delivery-top { padding: 14px 18px; }
+.wi-delivery-card > .wi-delivery-body { padding-top: 12px; overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); }
+.wi-delivery-badge:is([data-status="failed"], [data-status="timed_out"]) { background: color-mix(in srgb, #e05b59 18%, transparent); }
 .wi-delivery-card:hover { border-color: color-mix(in srgb, var(--planet-accent) 45%, var(--border-base)); }
 .wi-delivery-trigger {
   width: 100%;

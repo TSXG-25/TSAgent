@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HashRouter, MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import WorkItemResult from "../../src/workspaces/sun/WorkItemResult";
 import SunWorkspace from "../../src/workspaces/sun/SunWorkspace";
 import { MarkdownText } from "../../src/app/ui";
 import { t } from "../../src/app/i18n";
@@ -183,16 +184,23 @@ async function brief(mount: () => void) {
 }
 
 test("preparation is optional, planning is mandatory and starts inside Work", async () => {
-  const { service, mount } = await setup();
+  const { service, mount, ctx } = await setup();
   const plan = vi.spyOn(service, "startRun");
   const run = vi.spyOn(service, "startWorkItem");
   await brief(mount);
+  const prompt = "##### Plan\n- **`index`**";
+  fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: prompt } });
   fireEvent.click(screen.getByLabelText(t("wi.researchOpt")));
   fireEvent.click(screen.getByLabelText(t("wi.skillsOpt")));
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.reviewPlan"));
   const [item] = await service.listWorkItems();
-  expect(plan).toHaveBeenCalledWith(expect.objectContaining({ sessionId: item!.sessionId, requestText: "Repair index",
+  expect(document.querySelector(".wi-plan-body .md-h4")?.textContent).toBe("Plan");
+  expect(document.querySelector(".wi-plan-body li strong code")?.textContent).toBe("index");
+  fireEvent.click(screen.getByText(t("wi.planRun")));
+  expect(screen.getByText(t("wi.planRun")).closest("details")?.querySelector("strong code")?.textContent).toBe("index");
+  expect(ctx.openRun).not.toHaveBeenCalled();
+  expect(plan).toHaveBeenCalledWith(expect.objectContaining({ sessionId: item!.sessionId, requestText: prompt,
     metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false } } }));
   expect(run).not.toHaveBeenCalled();
   fireEvent.click(button(t("wi.confirmWork")));
@@ -300,7 +308,7 @@ test("a rejected submission keeps the draft and retry does not duplicate Work", 
   expect(await service.listWorkItems()).toHaveLength(1);
 });
 
-test("Research is folded under project information and opens the original Run", async () => {
+test.each([true, false])("Work shows the inline research report only when populated (%s)", async populated => {
   const { service, ctx, mount } = await setup();
   const created = await service.createWorkItem({ originalText: "调研个人知识库架构" });
   const baseGet = service.getWorkItem.bind(service);
@@ -319,20 +327,25 @@ test("Research is folded under project information and opens the original Run", 
       ],
       costMicroCny: 2700,
       nextStep: "补查多端同步冲突",
-      reportText: [
+      reportText: populated ? [
         "# 协同调研报告：个人知识库",
         "| G1 | 存储格式 | 已覆盖 | qwen |",
         "| G2 | 多端同步冲突 | **缺失** | — |",
         "### 右栏 · 霄的建议（推断与取舍）",
         "1. **[霄的建议]** 采用本地 Markdown 与 SQLite 索引分离架构",
-      ].join("\n"),
+      ].join("\n") : "   ",
     },
   });
   mount(workItemLink(created.taskId));
   await screen.findByText(t("wi.projectInfo"));
   expect(screen.queryByText(/已核验 4 条原文事实/)).toBeNull();
-  fireEvent.click(button(t("wi.deliveryReport")));
-  expect(ctx.openRun).toHaveBeenCalledWith("run-research-1", "sess-sun-1");
+  if (!populated) {
+    expect(screen.queryByText(t("wi.deliveryReport"))).toBeNull();
+    return;
+  }
+  fireEvent.click(screen.getByText(t("wi.deliveryReport")));
+  expect(screen.getByText("协同调研报告：个人知识库").closest("details")?.open).toBe(true);
+  expect(ctx.openRun).not.toHaveBeenCalled();
 });
 
 test("morning brief collapsible bar renders summary and notifications", async () => {
@@ -348,7 +361,8 @@ test("morning brief collapsible bar renders summary and notifications", async ()
   expect(summary.closest("details")).toBeTruthy();
   fireEvent.click(summary);
   await screen.findByText(/每日简报/);
-  expect(screen.getByText("旅行清单")).toBeTruthy();
+  expect(document.querySelector(".wi-brief-summary li")?.textContent).toBe("旅行清单");
+  expect(document.querySelector(".wi-brief-summary .md-h1")?.textContent).toContain("每日简报");
   expect(screen.getByText(/已完成待你查看/)).toBeTruthy();
 });
 
@@ -412,4 +426,85 @@ test("Chat sends without a folder or a project plan", async () => {
     originPlanet: "sun", metadata: { chat_only: true } }));
   expect(list).not.toHaveBeenCalled();
   expect(screen.queryByLabelText(t("wi.repo"))).toBeNull();
+});
+
+test("Work shows all milestones, compact command groups, delivery and folded evidence", async () => {
+  const { ctx, service } = await setup();
+  const handle = await service.startRun({ sessionId: "item-demo", requestText: "Build" });
+  const run = await service.getRun(handle);
+  const output = { runId: run.runId, revision: 1, text: "###### Delivery\n- **Done**", evidenceIds: [], artifactIds: [], createdAt: "now" };
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...run, status: "completed", output });
+  const path = "Assets/Scripts/Logic/main.ts";
+  const command = (id: string, exit_code?: number) => ({
+    type: exit_code == null ? "item.started" : "item.completed",
+    item: { type: "command_execution", id, command: "echo " + id, exit_code },
+  });
+  const message = (text: string) => ({ type: "item.completed", item: { type: "agent_message", text } });
+  const log = "start" + "-".repeat(1600) + "end";
+  const events: [string, Record<string, unknown>][] = [
+    ["project.preparing", {}],
+    ["project.designing", { preparation_note: "**Sources**" }],
+    ["project.assignment", { reason: "Ready", brief: "## Brief", plan: "- **Build**" }],
+    ["project.progress", { stage: "coding" }],
+    ["codex_event", command("a")], ["codex_event", command("a", 0)], ["codex_event", command("b", 1)],
+    ["codex_event", message("  ")], ["codex_event", message("**Testing**")],
+    ["codex_event", message("**Testing**")], ["codex_event", command("c")],
+    ["codex_event", { ...message("Unfinished draft"), type: "item.started" }],
+    ["codex_event", message("  - **Done**\n")],
+    ["project.progress", { stage: "candidate" }],
+    ["run_completed", { continuation: {
+      observations: [{ tool: "shell", result: { ok: true, content: log } }],
+      workspace_changes: { agent_files: [path, "Assets/Scripts/box.ts", "old.txt"], added: [path],
+        deleted: ["old.txt"], diff: { [path]: "+ok" } },
+    } }],
+  ];
+  vi.spyOn(service, "readEvents").mockResolvedValueOnce(events.map(([eventType, payload], i) => ({
+    tenantId: run.tenantId, sessionId: run.sessionId, runId: run.runId, eventId: String(i),
+    sequenceNumber: i + 1, eventType, payload, runRevision: 1, timestamp: run.createdAt,
+  }))).mockResolvedValue([]);
+  const { container } = render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} exitCode={0} />);
+  const card = await screen.findByLabelText(t("wi.deliveryCard"));
+  expect(card.closest("details")).toBeNull();
+  expect(card.textContent).toContain(t("wi.ended"));
+  expect(card.querySelector(".md-h4")?.textContent).toBe("Delivery");
+  expect(card.querySelector("li strong")?.textContent).toBe("Done");
+  expect(container.textContent).not.toContain("**");
+  expect(screen.getByText("Sources").tagName).toBe("STRONG");
+  expect(screen.getByText("Testing").closest(".wi-activity")).not.toBeNull();
+  expect(screen.queryByText("Unfinished draft")).toBeNull();
+  expect(screen.getByText("Done").closest(".wi-delivery-card")).toBe(card);
+  expect(screen.getByText("Brief").closest("details")?.querySelector("li strong")?.textContent).toBe("Build");
+  const groups = container.querySelectorAll<HTMLDetailsElement>(".wi-commands");
+  expect(groups.length).toBe(2);
+  expect(groups[0]!.open).toBe(false);
+  fireEvent.click(screen.getByText(t("wi.commands", { n: 2 })));
+  expect(groups[0]!.open).toBe(true);
+  expect(groups[0]!.textContent).toContain("echo a · exit 0");
+  expect(groups[0]!.textContent).toContain("echo b · exit 1");
+  const [changes, checks] = container.querySelectorAll<HTMLDetailsElement>(".run-evidence > details");
+  expect(changes!.open).toBe(false);
+  for (const key of ["wsthread.f.added", "wsthread.f.modified", "wsthread.f.deleted"] as const) {
+    expect(changes!.querySelector("summary")?.textContent).toContain(t(key) + " 1");
+  }
+  expect(changes!.textContent).toContain("Assets/Scripts (2)");
+  for (const selector of [".ev-files", ".ev-diff"]) {
+    const short = changes!.querySelector(selector + " .short-path");
+    expect(short?.getAttribute("title")).toBe(path);
+    expect(short?.textContent).toBe("Logic/main.ts");
+  }
+  expect(checks!.open).toBe(false);
+  expect(checks!.querySelector("summary")?.textContent).toContain("1/1 " + t("wsthread.pass"));
+  expect(checks!.querySelector("pre")?.textContent).toBe(log);
+});
+
+test.each(["failed", "cancelled", "timed_out"] as const)("Work shows %s without hiding the next step", async status => {
+  const { ctx, service } = await setup();
+  const run = await service.getRun(await service.startRun({ sessionId: "item-demo", requestText: "Build" }));
+  const output = { runId: run.runId, revision: 1, text: "**Next step**", evidenceIds: [], artifactIds: [], createdAt: "now" };
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...run, status, output });
+  render(<WorkItemResult ctx={ctx} attempt={{ ...run, status }} exitCode={status === "failed" ? 1 : undefined} />);
+  const card = await screen.findByLabelText(t("wi.deliveryCard"));
+  expect(card.textContent).toContain(t(status === "failed" ? "wi.failed" : status === "cancelled" ? "wi.stopped" : "status.timed_out"));
+  expect(screen.getByText("Next step").tagName).toBe("STRONG");
+  expect(screen.getByText("Next step").closest("details")).toBeNull();
 });

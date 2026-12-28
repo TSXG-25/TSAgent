@@ -190,7 +190,8 @@ async def _codex(
         f"允许修改的路径：{', '.join(attempt.allowed_paths)}\n"
         f"验收命令：{attempt.verification_command}\n"
         "当前目录是隔离的 Git 工作树，提交与回退由宿主负责。不要直接修改用户仓库、执行 git reset 或自行推送。\n"
-        "在关键节点面向用户简述当前操作、可观察的依据和下一步，无需输出思维过程。\n"
+        "完成关键里程碑时用简明中文汇报进展、可观察的依据和下一步，避免罗列命令和绝对路径，无需输出思维过程。\n"
+        "最终用 Markdown 分节说明完成了什么、如何打开或运行、如何测试验证、已知限制。\n"
         "交付当前副本中的修改及检查结果，说明如何打开和使用样例；没有样例时如实说明。交付后停止，遇到超出范围或需新增授权时停止并说明原因。候选提交和最终核验由 TSAgent 执行。"
     )
     if attempt.managed_user:
@@ -397,7 +398,11 @@ async def _verify(
                 "VERIFICATION_TIMEOUT", f"verification did not finish within {VERIFICATION_TIMEOUT_SECONDS} seconds",
             ) from error
         assert process.returncode is not None
-        return process.returncode, redact_sensitive_text((stdout + stderr).decode(errors="replace"))[-6000:]
+        output = redact_sensitive_text((stdout + stderr).decode(errors="replace"))
+        if len(output) > 32_000:
+            omitted = len(output) - 32_000
+            output = f"{output[:4_000]}\n...（已省略 {omitted} 字符）...\n{output[-28_000:]}"
+        return process.returncode, output
 
 
 def _record(view, attempt, progress, stage, *, artifact=None, **fields):
@@ -733,7 +738,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                 }],
             },
         }
-        summary = f"独立核验{'通过' if passed else '失败'}（退出码 {receipt.exit_code}）。候选提交 {receipt.candidate_commit}。"
+        summary = f"独立核验{'通过' if passed else '失败'}（退出码 {receipt.exit_code}）。候选提交 `{receipt.candidate_commit[:12]}`。"
         if not passed:
             # Managed attempts return the actual log to the assignment model. A test
             # can mention a network exception without the network being at fault.
@@ -779,10 +784,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                 )
                 payload["followup"] = followup.model_dump(mode="json")
                 baseline_state["followup"] = payload["followup"]
-                if followup.action == "rework" and followup.rework_ticket is not None:
-                    summary += f"\n返工决策：{followup.reason}\n{followup.rework_ticket.render_feedback()}"
-                else:
-                    summary += f"\n返工决策：{followup.reason}"
+                summary += f"\n返工决策：{followup.reason}"
             view.store.save_work_item_progress(
                 view.tenant_id, attempt.task_id, view.run_id, baseline_state,
                 writer_id=view.writer_id, fence_token=view.fence_epoch,
@@ -806,15 +808,13 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                 sample_data=answer if not attempt.verify_only else "",
             )
             summary += "\n\n" + note.render_markdown()
-            if not attempt.verify_only:
-                answer = ""
         if changes.get("verification_files"):
-            summary += f"\n⚠️ 高亮提示：本次改动涉及测试或验收命令相关文件：{', '.join(changes['verification_files'])}。"
+            summary += f"\n⚠️ 本次改动涉及 {len(changes['verification_files'])} 个测试或验收相关文件，详见文件变更。"
         view.transition_run_with_event(
             run_status="COMPLETED" if passed else "FAILED_TERMINAL", expected_status="RUNNING",
             event_id=f"work-item-verified:{view.run_id}", event_type="run_completed" if passed else "run_failed",
             timestamp=_timestamp(), payload=payload, work_item_verification=(attempt.task_id, receipt),
-            run_output={"text": "\n\n".join(part for part in (summary, answer, output) if part), "evidence_ids": [], "artifact_ids": []},
+            run_output={"text": summary, "evidence_ids": [], "artifact_ids": []},
         )
     except (RunInterruptionRequested, DurableStoreError) as error:
         # A cancel can win between a subprocess exit and publication.
@@ -849,14 +849,16 @@ class OpenableReleaseNote:
     rollback_command: str
 
     def render_markdown(self) -> str:
-        lines = [
-            f"### 可直接打开的交付说明（候选 `{self.candidate_commit[:12]}`）",
-            f"- **在项目根目录创建候选副本**：`{self.open_command}`",
-        ]
+        sections = [f"### 可直接打开的交付说明（候选 `{self.candidate_commit[:12]}`）"]
         if self.sample_data.strip():
-            lines.append(f"- **开发者提供的使用说明与样例（未独立核实）**：{self.sample_data}")
-        lines.append(f"- **仅在候选副本目录内回到基线**：`{self.rollback_command}`")
-        return "\n".join(lines)
+            sections.extend(["#### 完成说明", "以下为开发者提供的说明与样例，未独立核实。", self.sample_data.strip()])
+        sections.extend([
+            "#### 如何打开与测试",
+            f"在项目根目录创建候选副本，再进入副本测试。\n\n`{self.open_command}`",
+            "#### 回退方式",
+            f"仅在候选副本目录内回到基线。\n\n`{self.rollback_command}`",
+        ])
+        return "\n\n".join(sections)
 
 
 def build_openable_release_note(

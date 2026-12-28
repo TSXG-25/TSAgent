@@ -1,3 +1,4 @@
+import { isChatSession } from "../../app/sessionWorkspace";
 import { useState } from "react";
 import { Icon, rel } from "../../app/ui";
 import { t } from "../../app/i18n";
@@ -24,7 +25,7 @@ export default function SessionRail({ ctx, sessions, titleOf, onNewSession, onSe
     try {
       await ctx.service.deleteSession({ sessionId: sid });
       if (sid === ctx.sessionId) {
-        const next = sessions.find((s) => s.sessionId !== sid && (!s.planet || s.planet === "sun"));
+        const next = sessions.find((s) => s.sessionId !== sid && isChatSession(s));
         if (next) ctx.selectSession(next.sessionId);
         else await onNewSession();
       }
@@ -34,7 +35,7 @@ export default function SessionRail({ ctx, sessions, titleOf, onNewSession, onSe
     finally { setBusy(false); }
   }
 
-  const filtered = sessions.filter(s => (!s.planet || s.planet === "sun") && titleOf(s.sessionId, s.latestRunId).toLocaleLowerCase().includes(key));
+  const filtered = sessions.filter(s => isChatSession(s) && titleOf(s.sessionId, s.latestRunId).toLocaleLowerCase().includes(key));
   return <aside className="omni-rail chat-rail" aria-label={t("sun.sessions")}>
     <button className="session-disclosure" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {t("sun.sessions")}<Icon name="chevron-down" size={15} />

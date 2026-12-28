@@ -1,3 +1,4 @@
+import { isWorkItemSession } from "../../app/sessionWorkspace";
 import { useEffect, useRef, useState } from "react";
 import { Icon, MarkdownText, rel } from "../../app/ui";
 import { t } from "../../app/i18n";
@@ -44,7 +45,7 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
   return <>
     <div className="omni-thread3" onScroll={thread.onScroll} ref={thread.ref}>
       {!viewRun && <OmniLanding />}
-      {runs.filter((r) => r.sessionId === sessionId)
+      {runs.filter((r) => r.sessionId === sessionId && !isWorkItemSession(r.sessionId))
         .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
         .map((r) => {
         const conv = r.conversation ?? [];

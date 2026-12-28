@@ -42,6 +42,7 @@ def project(tmp_path, monkeypatch):
         "assert os.environ['OPENAI_API_KEY'] == ''\n"
         "value = Path('app.txt').read_text().strip()\n"
         "assert value in {'v2', 'v4'}, f'bad candidate: {value}'\n"
+        "print('verification start', '-' * 40000)\n"
         "print(f'checked {value}')\n"
     )
     git(repo, "add", ".")
@@ -148,6 +149,14 @@ async def start(dispatcher, item, request_id, feedback_run_id=""):
     return response["result"]
 
 
+async def verification_log(dispatcher, snapshot):
+    response = await rpc(
+        dispatcher, "read_events", session_id=snapshot["session_id"], run_id=snapshot["run_id"],
+        after_sequence=0, limit=100,
+    )
+    return response["result"][-1]["payload"]["continuation"]["observations"][0]["result"]["content"]
+
+
 async def stopped_run(dispatcher, handle):
     async def wait():
         while True:
@@ -248,7 +257,7 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
             assert snapshot["status"] == "COMPLETED", snapshot
             assert snapshot["request_text"] == "produce v2"
             assert snapshot["origin_planet"] == "mars"
-            assert "checked v2" in snapshot["output"]["text"]
+            assert "checked v2" not in snapshot["output"]["text"]
             records = store.list_work_item_verifications(TENANT, item["task_id"])
             v2, = records
             assert v2.base_commit == baseline and v2.exit_code == 0
@@ -265,6 +274,10 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
                 "thread.started", "item.completed", "turn.completed", "process.exited",
             ]
             terminal = events[-1]["payload"]
+            log = terminal["continuation"]["observations"][0]["result"]["content"]
+            full = "verification start " + "-" * 40_000 + "\nchecked v2\n"
+            assert log == full[:4_000] + f"\n...（已省略 {len(full) - 32_000} 字符）...\n" + full[-28_000:]
+            assert "verification start" not in snapshot["output"]["text"]
             assert terminal["candidate_commit"] == v2.candidate_commit
             assert terminal["continuation"]["workspace_changes"]["verification_files"] == ["tests/test_extra.py"]
             assert "+v2" in terminal["continuation"]["workspace_changes"]["diff"]["app.txt"]
@@ -277,6 +290,8 @@ def test_exec_verifies_exact_candidate_and_continues_from_adopted_commit(tmp_pat
             second = await start(dispatcher, item, "execute-v3")
             failed = await stopped_run(dispatcher, second)
             assert failed["status"] == "FAILED_TERMINAL"
+            assert "bad candidate: v3" not in failed["output"]["text"]
+            assert "bad candidate: v3" in await verification_log(dispatcher, failed)
             assert failed["failure_summary"]["code"] == "WORK_ITEM_VERIFICATION_FAILED"
             v3 = store.get_work_item_verification(TENANT, item["task_id"], second["run_id"])
             assert v3.base_commit == v2.candidate_commit and v3.exit_code != 0
@@ -419,7 +434,8 @@ def test_verification_reads_attempts_under_a_home_dotdir(tmp_path, project, monk
             assert result["ok"], result
             final = await stopped_run(dispatcher, await start(dispatcher, item, "dotdir"))
             assert final["status"] == "COMPLETED", final["failure_summary"]
-            assert "1 passed" in final["output"]["text"]
+            assert "1 passed" not in final["output"]["text"]
+            assert "1 passed" in await verification_log(dispatcher, final)
         finally:
             await dispatcher.close()
             store.close()
@@ -471,7 +487,8 @@ def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project
             assert response["ok"], response
             final = await stopped_run(dispatcher, await start(dispatcher, item, "isolation"))
             assert final["status"] == "COMPLETED", final
-            assert "isolated" in final["output"]["text"]
+            assert "isolated" not in final["output"]["text"]
+            assert "isolated" in await verification_log(dispatcher, final)
         finally:
             await dispatcher.close()
             store.close()

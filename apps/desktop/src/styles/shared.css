@@ -249,6 +249,7 @@
 
 .run-evidence .ev-block > summary { cursor: pointer; padding: 6px 10px; font-size: 0.75rem; color: var(--text-main); user-select: none; }
 
+.short-path { color: #529bea; overflow-wrap: anywhere; }
 .run-evidence .ev-files, .run-evidence .ev-runs { list-style: none; margin: 0; padding: 2px 10px 8px; display: flex; flex-direction: column; gap: 4px; }
 
 .run-evidence .ev-files li, .run-evidence .ev-runs > li { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }

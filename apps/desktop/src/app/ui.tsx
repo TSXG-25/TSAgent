@@ -186,6 +186,10 @@ function MdCodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+export function ShortPath({ path }: { path: string }) {
+  return <code className="short-path" title={path}>{path.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || path}</code>;
+}
+
 export function MarkdownText({ text }: { text: string }) {
   const blocks: ReactNode[] = [];
   const parts = text.split(/```(\w*)\n?([\s\S]*?)```/g);
@@ -240,7 +244,7 @@ function renderProse(prose: string): ReactNode[] {
     }
     const ul = line.match(/^\s*[-*•]\s+(.+)/);
     const ol = line.match(/^\s*\d+[.)]\s+(.+)/);
-    const h = line.match(/^(#{1,4})\s+(.+)/);
+    const h = line.match(/^(#{1,6})\s+(.+)/);
     if (ul || ol) {
       flushPara();
       const ordered = Boolean(ol);
@@ -268,7 +272,7 @@ function renderInline(s: string): ReactNode[] {
     if (m.index > last) out.push(s.slice(last, m.index));
     const [t] = m;
     if (t === "\n") out.push(<br key={k++} />);
-    else if (t.startsWith("**")) out.push(<strong key={k++}>{t.slice(2, -2)}</strong>);
+    else if (t.startsWith("**")) out.push(<strong key={k++}>{renderInline(t.slice(2, -2))}</strong>);
     else if (t.startsWith("*")) out.push(<em key={k++}>{t.slice(1, -1)}</em>);
     else if (t.startsWith("[")) {
       const [, label, href] = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!;

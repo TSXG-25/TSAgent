@@ -6,7 +6,7 @@ import { delegateFromPlanet } from "./delegate";
 import { DelegatedRunCards, useDelegatedRuns } from "./DelegatedRuns";
 import { SCENES } from "./scenes";
 import { useWorkspaceCurrentRun } from "./workspaceSelection";
-import { isOmniSession } from "./sessionWorkspace";
+import { isChatSession } from "./sessionWorkspace";
 import { draftKey, useDraft, clearDraftIfUnchanged } from "./draftStore";
 import { t } from "./i18n";
 import type { SessionSummary } from "../types/service";
@@ -81,8 +81,8 @@ export default function GlobalChat({ ctx, planet = "sun", onClose, embedded = fa
   }, [onClose]);
 
   const allSessions = [
-    { sessionId, runCount: -1 },
-    ...sessions.filter((x) => x.sessionId !== sessionId && (planet === "sun" ? isOmniSession(x) : x.planet === planet)),
+    ...(planet !== "sun" || isChatSession({ sessionId }) ? [{ sessionId, runCount: -1 }] : []),
+    ...sessions.filter((x) => x.sessionId !== sessionId && (planet === "sun" ? isChatSession(x) : x.planet === planet)),
   ];
 
   return (

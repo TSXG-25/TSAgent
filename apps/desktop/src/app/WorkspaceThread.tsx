@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { usePoll } from "./usePoll";
 import { t } from "./i18n";
 import { splitIdeContext } from "./ideContext";
-import { MarkdownText, rel, statusLabel } from "./ui";
+import { MarkdownText, ShortPath, rel, statusLabel } from "./ui";
 import type { RunCtx } from "./runCtx";
 import type { RunView } from "../types";
 import { workspaceRuns } from "./workspaceSelection";
@@ -62,29 +62,42 @@ export function RunEvidence({ run }: { run: RunView }) {
     ...(changes?.ambiguous_files ?? []).map((path) => ({ path, ambiguous: true })),
   ];
   if (changed.length === 0 && verifications.length === 0) return null;
+  const groups = new Map<string, { path: string; ambiguous: boolean; status: string }[]>();
+  const counts = new Map<string, number>();
+  for (const file of changed) {
+    const dir = file.path.split("/").slice(0, -1).slice(0, 2).join("/") || t("wsthread.root");
+    if (!groups.has(dir)) groups.set(dir, []);
+    const status = fileStatus(file.path, changes!);
+    groups.get(dir)!.push({ ...file, status });
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const passed = verifications.filter(o => o.result?.ok).length;
   return (
     <section className="run-evidence">
       {changed.length > 0 && changes && (
-        <details className="ev-block" open>
-          <summary>{t("wsthread.changes")} · {changed.length}</summary>
-          <ul className="ev-files">
-            {changed.map(({ path, ambiguous }) => (
-              <li key={path}>
-                <em className={`ev-tag ${ambiguous ? "warn" : ""}`}>
-                  {fileStatus(path, changes)}
-                </em>
-                <code className="ev-path" title={path}>{path}</code>
-                {changes.verification_files?.includes(path) && (
-                  <em className="ev-tag warn">{t("wsthread.verification-file")}</em>
-                )}
-                {ambiguous && (
-                  <em className="ev-tag warn" title={t("wsthread.ambiguous-tip")}>
-                    {t("wsthread.ambiguous")}
+        <details className="ev-block">
+          <summary>{t("wsthread.changes")} · {changed.length} ({Array.from(counts, ([label, n]) => label + " " + n).join(" / ")})</summary>
+          {Array.from(groups, ([dir, files]) => <div key={dir}>
+            <strong className="ev-note">{dir} ({files.length})</strong>
+            <ul className="ev-files">
+              {files.map(({ path, ambiguous, status }) => (
+                <li key={path}>
+                  <em className={`ev-tag ${ambiguous ? "warn" : ""}`}>
+                    {status}
                   </em>
-                )}
-              </li>
-            ))}
-          </ul>
+                  <ShortPath path={path} />
+                  {changes.verification_files?.includes(path) && (
+                    <em className="ev-tag warn">{t("wsthread.verification-file")}</em>
+                  )}
+                  {ambiguous && (
+                    <em className="ev-tag warn" title={t("wsthread.ambiguous-tip")}>
+                      {t("wsthread.ambiguous")}
+                    </em>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>)}
           {(changes.user_dirty_preserved?.length ?? 0) > 0 && (
             <p className="ev-note">
               {t("wsthread.preserved")} · {changes.user_dirty_preserved!.length}
@@ -92,7 +105,7 @@ export function RunEvidence({ run }: { run: RunView }) {
           )}
           {Object.entries(changes.diff ?? {}).map(([path, text]) => (
             <details className="ev-diff" key={path}>
-              <summary><code>{path}</code></summary>
+              <summary><ShortPath path={path} /></summary>
               <pre>{text}</pre>
             </details>
           ))}
@@ -101,7 +114,7 @@ export function RunEvidence({ run }: { run: RunView }) {
       )}
       {verifications.length > 0 && (
         <details className="ev-block">
-          <summary>{t("wsthread.verify")} · {verifications.length}</summary>
+          <summary>{t("wsthread.verify")} · {passed}/{verifications.length} {t(passed === verifications.length ? "wsthread.pass" : "wsthread.fail")}</summary>
           <ul className="ev-runs">
             {verifications.map((o, i) => (
               <li key={i}>
@@ -110,7 +123,7 @@ export function RunEvidence({ run }: { run: RunView }) {
                 </em>
                 <code className="ev-path">{o.input?.cmd ?? o.tool}</code>
                 {!!o.result?.content && (
-                  <pre className="ev-out">{o.result.content.slice(-1200)}</pre>
+                  <pre className="ev-out">{o.result.content}</pre>
                 )}
               </li>
             ))}

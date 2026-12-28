@@ -32,9 +32,11 @@ def test_e6_and_f7_release_note_and_failure_origin_classification():
     note = build_openable_release_note(
         candidate_commit="abcdef123456", base_commit="000011112222",
         open_command="python3 checklist.py add 护照",
-        sample_data="内置样例条目：护照、充电器",
+        sample_data="内置样例条目\n\n- 护照\n- 充电器",
     )
     md = note.render_markdown()
+    assert md.index("#### 完成说明") < md.index("#### 如何打开与测试") < md.index("#### 回退方式")
+    assert f"\n\n{note.sample_data}\n\n" in md
     assert "python3 checklist.py add 护照" in md and "git checkout 000011112222" in md
 
     # F7: Network / missing module fault is NOT sent back to programmer as a code defect

@@ -46,3 +46,8 @@ export async function createRecordSession(
  *  @-delegation: its derived child session stays unclaimed and therefore
  *  remains Omni-visible. */
 export const isOmniSession = (s: { planet?: string }): boolean => !s.planet || s.planet === "sun";
+
+export const isWorkItemSession = (sessionId?: string) => sessionId?.startsWith("item-") ?? false;
+export const workItemTaskId = (sessionId: string) => "task-" + sessionId.slice(5);
+export const isChatSession = (s: { sessionId: string; planet?: string }) =>
+  isOmniSession(s) && !isWorkItemSession(s.sessionId);

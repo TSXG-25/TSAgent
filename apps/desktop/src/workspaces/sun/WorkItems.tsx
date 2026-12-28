@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import { workItemLink } from "../../app/artifactLinks";
 import { t } from "../../app/i18n";
 import type { RunCtx } from "../../app/runCtx";
-import { Icon, StatusBadge } from "../../app/ui";
+import { Icon, MarkdownText, ShortPath, StatusBadge } from "../../app/ui";
 import { pickFolder } from "../../service/tauriBridge";
 import type { DirectoryListing, WorkItemAttempt, WorkItemDetail, WorkItemScope, WorkItemSummary, WorkspaceSummary } from "../../types/service";
 import WorkItemResult from "./WorkItemResult";
@@ -67,7 +67,7 @@ export function WorkItemList({ ctx, onChange, workspaces }: Props & { workspaces
       <summary>{t("wi.brief")} · {t("wi.brief-counts", {
         done: brief.completedCount, pending: brief.pendingDecisions.length, failed: brief.failedCount,
       })}</summary>
-      {brief.summary && <pre className="wi-brief-summary">{brief.summary}</pre>}
+      {brief.summary && <div className="wi-brief-summary"><MarkdownText text={brief.summary} /></div>}
       {brief.notifications.length > 0 && <ul>
         {brief.notifications.map((note, i) => <li key={i}>
           <Link to={workItemLink(note.taskId)}>{note.title || note.taskId}</Link>
@@ -99,7 +99,7 @@ export function WorkItemList({ ctx, onChange, workspaces }: Props & { workspaces
           if (mergeMode) { e.preventDefault(); void pickMerge(item.taskId); }
         }}>
           <div><strong>{item.goal.split("\n")[0] || item.originalText}</strong>
-            {item.repositoryRoot && <small>{item.repositoryRoot}</small>}
+            {item.repositoryRoot && <small><ShortPath path={item.repositoryRoot} /></small>}
             {item.nextStep && <span>{t("wi.next")} · {item.nextStep}</span>}
           </div>
           <em>{t(!item.scopeRequested ? "wi.captured" : !item.verificationCommand ? "wi.await-scope" : item.adoptedVerificationRunId ? "wi.adopted" : "wi.confirmed")}</em>
@@ -191,18 +191,18 @@ function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, improve }:
   return <form className="wi-work-card" onSubmit={e => { e.preventDefault(); if (ready) void submit(true); }}>
     <fieldset disabled={busy}>
       {!item && <h2>{t("wi.assign")}</h2>}
-      {item?.repositoryRoot ? <small className="wi-root"><Icon name="folder" />{item.repositoryRoot}</small> : <>
+      {item?.repositoryRoot ? <small className="wi-root"><Icon name="folder" /><ShortPath path={item.repositoryRoot} /></small> : <>
         <div className="wi-project-picker">
           <select required aria-label={t("wi.repo")} value={workspaceId}
             onChange={e => { setWorkspaceId(e.target.value); request.current = ""; setInitializeGit(false); }}>
             <option value="">{t("wi.choose")}</option>
-            {projects.map(w => <option key={w.workspaceId} value={w.workspaceId}>{w.displayName} · {w.path}</option>)}
+            {projects.map(w => <option key={w.workspaceId} value={w.workspaceId} title={w.path}>{w.displayName}</option>)}
           </select>
           <button type="button" className="btn secondary" onClick={() => void browse()}><Icon name="folder" />{t("wi.browse")}</button>
         </div>
         {directory && <div className="wi-folders">
           <div className="wi-root"><button type="button" className="btn compact" disabled={directory.path === directory.parent}
-            onClick={() => void browse(directory.parent)}>↑</button><code>{directory.path}</code></div>
+            onClick={() => void browse(directory.parent)}>↑</button><ShortPath path={directory.path} /></div>
           <div className="wi-folders-list">{directory.dirs.map(dir =>
             <button key={dir} type="button" className="btn compact" onClick={() => void browse(directory.path.replace(/\/$/, "") + "/" + dir)}>
               <Icon name="folder" />{dir}
@@ -280,9 +280,9 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
   }}>
     <fieldset disabled={busy}>
       <h3>{t("wi.reviewPlan")}</h3>
-      <pre className="wi-plan-body">{plan!.text}</pre>
+      <div className="wi-plan-body"><MarkdownText text={plan!.text} /></div>
       {item.workingCommit && <small>{t("wi.draftBase")} · <code>{item.workingCommit.slice(0, 10)}</code></small>}
-      <small className="wi-root"><Icon name="folder" />{item.repositoryRoot}</small>
+      <small className="wi-root"><Icon name="folder" /><ShortPath path={item.repositoryRoot} /></small>
       <label>{t("wi.paths")}<textarea rows={2} required value={paths} onChange={e => setPaths(e.target.value)} /></label>
       <label>{t("wi.command")}<textarea rows={2} required value={command} spellCheck={false} onChange={e => setCommand(e.target.value)} /></label>
       <CodexSelection ctx={ctx} />
@@ -402,7 +402,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
     {item && data && <>
       {!showReview && !showBrief && <header className="wi-minimal-head">
         <h2>{(plan?.prompt || item.goal || item.originalText).split("\n")[0]}</h2>
-        {item.repositoryRoot && <small className="wi-root"><Icon name="folder" />{item.repositoryRoot}</small>}
+        {item.repositoryRoot && <small className="wi-root"><Icon name="folder" /><ShortPath path={item.repositoryRoot} /></small>}
       </header>}
       {isRunning && <div className="wi-running-wave" role="status" aria-live="polite">
         <span className="wi-running-dot" aria-hidden="true" />
@@ -429,10 +429,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
       </div>}
       {showResult && attempt && <section className="wi-attempt" aria-label={t("wi.result")}>
         {attempt.prompt && <blockquote>{attempt.prompt}</blockquote>}
-        {attempt.status === "cancelled" && <p role="status">{t("wi.paused")}</p>}
         {active && active.runId !== attempt.runId && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
         {progress && <>
-          {progress.detail && <p>{progress.detail}</p>}
           {progress.error === "CODEX_QUOTA" && <p>{t("wi.retryAt")} {progress.retryAt || "—"}</p>}
           {recovered ? <Link to={workItemLink(taskId, recovered.runId)}>{t("wi.resumed")}</Link> :
             (!receipt || progress.error === "WORK_ITEM_VERIFICATION_FAILED") && !dispatch && item.verificationCommand &&
@@ -442,7 +440,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
               {t(progress.trial ? "wi.trialContinue" : progress.stage === "candidate" ? "wi.recheck" : "wi.recover")}
             </button>}
         </>}
-        {receipt && <><h4>{t(receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</h4>
+        <WorkItemResult key={attempt.runId} ctx={ctx} attempt={attempt} exitCode={receipt?.exitCode} />
+        {receipt && <>
           {receipt.exitCode !== 0 && progress?.canRework && !dispatch && !!item.verificationCommand &&
             <button className="btn secondary" disabled={busy || isRunning} type="button" onClick={() => launch(receipt.runId)}>{t("wi.rework")}</button>}
           {receipt.exitCode === 0 && <div className="wi-actions">
@@ -451,7 +450,6 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
             <button className="btn secondary" type="button" disabled={busy || isRunning} onClick={() => setDraft({ improve: attempt })}>{t("wi.improve")}</button>
           </div>}
         </>}
-        <WorkItemResult key={attempt.runId} ctx={ctx} attempt={attempt} />
       </section>}
       {dispatch && item.verificationCommand && <section className="wi-version">
         <div><CodexSelection ctx={ctx} /><p>{t("wi.quota")}</p>
@@ -468,9 +466,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
         <div className="wi-advanced-inner">
           <blockquote aria-label={t("wi.original")}>{item.originalText}</blockquote>
           <NextStep item={item} busy={busy} perform={perform} ctx={ctx} />
-          {plan && <button type="button" className="btn compact" onClick={() => ctx.openRun(plan.runId, plan.sessionId)}>{t("wi.planRun")}</button>}
-          {data.delivery && <button type="button" className="btn compact"
-            onClick={() => ctx.openRun(data.delivery!.runId, data.delivery!.sessionId)}>{t("wi.deliveryReport")}</button>}
+          {plan?.text.trim() && <details><summary>{t("wi.planRun")}</summary><MarkdownText text={plan.text} /></details>}
+          {data.delivery?.reportText.trim() && <details><summary>{t("wi.deliveryReport")}</summary><MarkdownText text={data.delivery.reportText} /></details>}
           {item.baselineCommit && <div className="wi-version">
             <Icon name="layers" /><div>
             {item.workingCommit && <p>{t("wi.draftBase")} · <code>{item.workingCommit}</code></p>}
@@ -488,10 +485,10 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange }: P
           {progress && <div className="wi-next">
             <strong>{t("wi.checkpoint")} · {progress.stage} · {codexLabel(progress.model, progress.effort)} × {progress.calls}</strong>
             {progress.parent && <Link to={workItemLink(taskId, progress.parent)}>{t("wi.from")} {progress.parent}</Link>}
-            {progress.plan && <details><summary>{t("wi.plan")}</summary><pre>{progress.plan}</pre></details>}
+            {progress.plan && <details><summary>{t("wi.plan")}</summary><MarkdownText text={progress.plan} /></details>}
             {progress.commit && <code>{progress.commit}</code>}
-            {progress.files.length > 0 && <pre>{progress.files.join("\n")}</pre>}
-            {progress.report && <details><summary>{t("wi.trialReport")}</summary><pre>{progress.report}</pre></details>}
+            {progress.files.length > 0 && <ul>{progress.files.map(path => <li key={path}><ShortPath path={path} /></li>)}</ul>}
+            {progress.report && <details><summary>{t("wi.trialReport")}</summary><MarkdownText text={progress.report} /></details>}
           </div>}
           {receipt && <dl className="wi-facts">
             <dt>{t("wi.base")}</dt><dd><code>{receipt.baseCommit}</code></dd>

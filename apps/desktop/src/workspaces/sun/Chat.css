@@ -30,11 +30,13 @@
 .wi-cloud[open] > * { margin-bottom: 8px; display: block; }
 .wi-cloud[open] .wi-option { display: flex; }
 .wi-work-card .wi-actions { justify-content: flex-end; }
-.wi-plan-body, .wi-activity { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; margin: 0; }
+.wi-plan-body, .wi-activity { overflow-wrap: anywhere; font: inherit; line-height: 1.7; margin: 0; }
 .wi-plan-body { max-height: 40vh; overflow: auto; }
 .wi-rewind, .wi-activity { border-inline-start: 2px solid var(--planet-accent); padding-inline-start: 12px; }
 .wi-activity { font-size: .86rem; }
-.wi-activity li { margin: 0 0 6px 15px; }
+.wi-commands { background: color-mix(in srgb, var(--text-muted) 9%, transparent); color: var(--text-muted); padding: 2px 9px; border-radius: 6px; font-size: .8rem; }
+.wi-commands summary { cursor: pointer; }
+.wi-activity > li { margin: 0 0 6px 15px; }
 .wi-work-card label > textarea { margin-top: 5px; }
 .wi-work-card small { line-height: 1.55; }
 @media (max-width: 740px) {

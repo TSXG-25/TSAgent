@@ -2,6 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { loadPlanetSessions, savePlanetSessions } from "../../src/app/workstationScopes";
 import App from "../../src/App";
 import { t } from "../../src/app/i18n";
 import { getWorkspaceRunId } from "../../src/app/workspaceSelection";
@@ -16,7 +17,7 @@ Object.assign(Element.prototype, { scrollTo: vi.fn() });
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 function RoutePath() {
-  return <output aria-label="current route">{useLocation().pathname}</output>;
+  return <output aria-label="current route">{useLocation().pathname + useLocation().search}</output>;
 }
 
 test("Omni opens the owning workstation and approves in that Run's session", async () => {
@@ -67,7 +68,6 @@ test("Omni opens the owning workstation and approves in that Run's session", asy
 test("the floating dock sends the workstation draft and leaves Omni's draft alone", async () => {
   vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
   const service = probe.service = new MockAgentServiceClient([]);
-  const { savePlanetSessions } = await import("../../src/app/workstationScopes");
   const { draftKey, saveDraft, loadDraft } = await import("../../src/app/draftStore");
   const { tenantId, userId, sessionId } = service.identity;
   savePlanetSessions(tenantId, userId, { sun: sessionId, mercury: "m-dock" });
@@ -91,18 +91,37 @@ test("the floating dock sends the workstation draft and leaves Omni's draft alon
   sessionStorage.clear();
 });
 
-test("opening an internal run without a destination keeps its session when Omni refreshes", async () => {
+test("opening a Work attempt keeps Chat selection unchanged", async () => {
   vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
   const internal = "item-hidden";
   const run = { ...createMockRuns()[0]!, sessionId: internal, originPlanet: "mars", status: "completed" as const };
   const service = probe.service = new MockAgentServiceClient([run]);
-  const { savePlanetSessions } = await import("../../src/app/workstationScopes");
   savePlanetSessions(service.identity.tenantId, service.identity.userId, { mars: internal });
   const ordinary = await service.createSession({ sessionId: "visible", planet: "sun" });
   vi.spyOn(service, "listSessions").mockResolvedValue([ordinary]);
   const { container } = render(<MemoryRouter initialEntries={["/w/mars"]}><App /><RoutePath /></MemoryRouter>);
   fireEvent.click(await screen.findByTitle(t("app.open-run") + " · " + run.runId));
-  await waitFor(() => expect(container.querySelector(".omni-chat .sess-run")?.getAttribute("data-run")).toBe(run.runId));
-  expect(screen.getByLabelText("current route").textContent).toBe("/w/sun");
-  expect(getWorkspaceRunId(service.identity.tenantId, internal, "sun")).toBe(run.runId);
+  await waitFor(() => expect(screen.getByLabelText("current route").textContent)
+    .toBe("/w/sun?item=task-hidden&attempt=" + run.runId));
+  expect(container.querySelector(".omni-chat")).toBeNull();
+  expect(loadPlanetSessions(service.identity.tenantId, service.identity.userId).sun).toBe(service.identity.sessionId);
+  expect(getWorkspaceRunId(service.identity.tenantId, internal, "sun")).not.toBe(run.runId);
+});
+
+test.each([true, false])("Chat recovers a persisted Work session, existing chat = %s", async (existing) => {
+  vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
+  const service = probe.service = new MockAgentServiceClient([]);
+  const { tenantId, userId } = service.identity;
+  savePlanetSessions(tenantId, userId, { sun: "item-hidden" });
+  const hidden = await service.createSession({ sessionId: "item-hidden", planet: "sun" });
+  const chats = existing ? [
+    { ...hidden, sessionId: "older", latestUpdatedAt: "2025-01-01" },
+    { ...hidden, sessionId: "recent", latestUpdatedAt: "2026-01-01" },
+  ] : [];
+  vi.spyOn(service, "listSessions").mockResolvedValue([hidden, ...chats]);
+  const { container } = render(<MemoryRouter initialEntries={["/w/sun?tab=chat"]}><App /></MemoryRouter>);
+  await screen.findByLabelText(t("sun.search-sessions"));
+  await waitFor(() => expect(loadPlanetSessions(tenantId, userId).sun).toMatch(existing ? /^recent$/ : /^session-sun-/));
+  await waitFor(() => expect(container.querySelectorAll(".omni-sess3")).toHaveLength(chats.length));
+  expect(container.querySelector(".omni-chat .sess-run")).toBeNull();
 });

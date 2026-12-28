@@ -13,6 +13,8 @@ import Launcher from "./app/Launcher";
 import PlanetSwitcher from "./app/PlanetSwitcher";
 import { draftKey, useDraft, clearDraftIfUnchanged } from "./app/draftStore";
 import { loadPlanetSessions, savePlanetSessions } from "./app/workstationScopes";
+import { isChatSession, isWorkItemSession, workItemTaskId } from "./app/sessionWorkspace";
+import { workItemLink } from "./app/artifactLinks";
 import { selectWorkspaceRun } from "./app/workspaceSelection";
 import { t, tk, useLang } from "./app/i18n";
 import { resolveScene } from "./app/scenes";
@@ -131,6 +133,7 @@ function App() {
   }, [modal, target, navigate]);
 
   function selectSessionFor(planet: string, id: string) {
+    if (planet === "sun" && isWorkItemSession(id)) return;
     // Claims an unclaimed session; a foreign-owned one keeps its owner
     // (first claim wins in the store) and is only viewed here.
     void service.createSession({
@@ -169,15 +172,23 @@ function App() {
     const unsubscribe = controller.subscribe(setControllerState);
     // Claim Sun's bootstrap session, then hydrate every known scope — each
     // loadScope only touches its own session's catalog entries.
-    void service.createSession({
-      sessionId,
-      planet: "sun",
-    }).catch((error) => setServiceError(toServiceError(error)));
-    void controller.loadScope(sessionId);
+    let disposed = false;
+    if (isWorkItemSession(sessionId)) {
+      void service.listSessions({}).then(sessions => {
+        if (disposed) return;
+        const recent = sessions.filter(isChatSession).sort((a, b) =>
+          (b.latestUpdatedAt || b.createdAt).localeCompare(a.latestUpdatedAt || a.createdAt))[0];
+        selectSessionFor("sun", recent?.sessionId ?? "session-sun-" + crypto.randomUUID());
+      }).catch(error => setServiceError(toServiceError(error)));
+    } else {
+      void service.createSession({ sessionId, planet: "sun" }).catch(error => setServiceError(toServiceError(error)));
+      void controller.loadScope(sessionId);
+    }
     for (const [planet, sid] of Object.entries(planetSessionsRef.current)) {
       if (planet !== "sun") void controller.loadScope(sid);
     }
     return () => {
+      disposed = true;
       unsubscribe();
       controller.dispose();
     };
@@ -188,7 +199,7 @@ function App() {
 
   const visibleServiceError = serviceError ?? controllerState.error;
 
-  if (controllerState.isInitializing && !activeRun) {
+  if (isWorkItemSession(sessionId) || (controllerState.isInitializing && !activeRun)) {
     return (
       <div className="app-loading">
         <div>{visibleServiceError ? `${visibleServiceError.code}: ${visibleServiceError.message}` : t("app.connecting", { runtime: runtimeLabel })}</div>
@@ -209,8 +220,12 @@ function App() {
     void controller.refreshRun(runId, runSessionId)
       .then((view) => {
         if (!view) return;
-        controller.selectRun(runId);
         const planet = resolveScene(destination?.planet)?.id ?? "sun";
+        if (planet === "sun" && isWorkItemSession(view.sessionId)) {
+          navigate(workItemLink(workItemTaskId(view.sessionId), runId));
+          return;
+        }
+        controller.selectRun(runId);
         setPlanetSessions((m) => ({ ...m, [planet]: view.sessionId }));
         selectWorkspaceRun(service.identity.tenantId, view.sessionId, planet, runId);
         setIsTaskTrayOpen(Boolean(destination?.showApprovals));

@@ -1489,6 +1489,7 @@ class SqliteRuntimeStore:
         schedule_fire: ScheduledFireRecord | None = None,
         work_item: tuple[str, WorkItemRecord] | None = None,
         continuation: tuple[str, str] | None = None,
+        verification_command: str = "",
     ) -> ServiceStartReservation:
         """Atomically reserve a public ``start_run`` request.
 
@@ -1590,6 +1591,12 @@ class SqliteRuntimeStore:
                         """UPDATE work_items SET working_commit=?, next_step=?, updated_at=?
                            WHERE tenant_id=? AND user_id=? AND task_id=?""",
                         (*continuation, _now(), tenant_id, user_id, approved.task_id),
+                    )
+                if verification_command:
+                    connection.execute(
+                        """UPDATE work_items SET verification_command=?, updated_at=?
+                           WHERE tenant_id=? AND user_id=? AND task_id=?""",
+                        (verification_command, _now(), tenant_id, user_id, approved.task_id),
                     )
                 self._insert_task_head_tx(
                     connection, tenant_id, session_id, task_id,

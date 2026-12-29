@@ -82,6 +82,26 @@ test("Omni scopes work item requests to their owner and selects a verification b
   ]);
 });
 
+test("Codex settings preserve an explicit false and corrected checks target the original attempt", async () => {
+  const transport = new SpyTransport();
+  const service = client(transport);
+  transport.responses.get_settings = { provider_mode: "llama_cpp", codex_external_access: true };
+  transport.responses.update_settings = { provider_mode: "llama_cpp", codex_external_access: false };
+  transport.responses.start_work_item = {
+    tenant_id: "t", session_id: "s", run_id: "check", task_id: "task",
+    status: "CREATED", request_id: "retry", revision: 1, created_at: "x",
+  };
+  assert.equal((await service.getSettings({ sessionId: "s" })).codexExternalAccess, true);
+  assert.equal((await service.updateSettings({ requestId: "save", codexExternalAccess: false })).codexExternalAccess, false);
+  await service.startWorkItem({ taskId: "task", requestId: "retry", approvedModel: "codex",
+    resumeRunId: "failed", verificationCommand: "node --test test" });
+  assert.deepEqual(transport.calls.slice(1), [
+    { method: "update_settings", params: { tenant_id: "t", user_id: "u", session_id: "s", request_id: "save", codex_external_access: false } },
+    { method: "start_work_item", params: { tenant_id: "t", user_id: "u", task_id: "task", request_id: "retry",
+      approved_model: "codex", feedback_run_id: "", resume_run_id: "failed", verification_command: "node --test test" } },
+  ]);
+});
+
 test("start_run params match the wire fixture", async () => {
   const t = new SpyTransport();
   t.responses.start_run = {

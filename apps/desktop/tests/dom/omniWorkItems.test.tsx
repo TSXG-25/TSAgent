@@ -4,6 +4,7 @@ import { HashRouter, MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import WorkItemResult from "../../src/workspaces/sun/WorkItemResult";
 import SunWorkspace from "../../src/workspaces/sun/SunWorkspace";
+import GlobalSettings from "../../src/app/GlobalSettings";
 import { MarkdownText } from "../../src/app/ui";
 import { t } from "../../src/app/i18n";
 import type { RunCtx } from "../../src/app/runCtx";
@@ -41,6 +42,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.reviewPlan"));
   await screen.findByText(t("wi.codex-default") + " · max");
+  expect(screen.getByText(t("wi.external")).closest("details")).toBeNull();
   expect(pending("Another idea")).toBeUndefined();
   expect(dispatch).not.toHaveBeenCalled();
   const scope = screen.getByText(t("wi.scopeSettings"));
@@ -251,6 +253,50 @@ test("editing an older request rewinds to its own base and requires a fresh plan
   expect(changed.item.verificationCommand).toBe("");
   expect(changed.runs).toHaveLength(1);
   expect(changed.plan?.prompt).toBe("Index only headings");
+});
+
+test.each([
+  { aeliaManaged: false, entry: "first attempt" },
+  { aeliaManaged: true, entry: "first attempt" },
+  { aeliaManaged: true, entry: "failed repair" },
+  { aeliaManaged: true, entry: "original after failed repair" },
+])("correcting a failed check from $entry reuses the candidate (managed $aeliaManaged)", async ({ aeliaManaged, entry }) => {
+  const { service, mount } = await setup();
+  const { taskId } = await service.createWorkItem({ originalText: "Test project" });
+  const approvedModel = aeliaManaged ? "aelia" : "codex";
+  await service.confirmWorkItem({ taskId, aeliaManaged, goal: "Test", workspaceId: "repo-a", allowedPaths: ["."],
+    verificationCommand: "node --test test/" });
+  const original = await service.startWorkItem({ taskId, approvedModel });
+  const repair = entry === "first attempt" ? undefined :
+    await service.startWorkItem({ taskId, approvedModel, feedbackRunId: original.runId });
+  const read = service.getWorkItem.bind(service);
+  vi.spyOn(service, "getWorkItem").mockImplementation(async request => {
+    const detail = await read(request);
+    detail.runs.find(r => r.runId === original.runId)!.status = "failed";
+    detail.verifications.find(v => v.runId === original.runId)!.exitCode = 1;
+    if (repair) {
+      detail.runs.find(r => r.runId === repair.runId)!.status = "failed";
+      detail.verifications = detail.verifications.filter(v => v.runId !== repair.runId);
+    }
+    return detail;
+  });
+  const launch = vi.spyOn(service, "startWorkItem");
+  mount(workItemLink(taskId, entry === "original after failed repair" ? original.runId : undefined));
+  fireEvent.click(await screen.findByText(t("wi.editCheck")));
+  const command = screen.getByLabelText<HTMLTextAreaElement>(t("wi.command"));
+  expect(command.value).toBe("node --test test/");
+  fireEvent.change(command, { target: { value: "  " } });
+  expect(button(t("wi.recheck")).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(command, { target: { value: " node --test test " } });
+  fireEvent.click(button(t("wi.recheck")));
+  await screen.findByText(t("wi.passed"));
+  expect(launch).toHaveBeenCalledExactlyOnceWith({ taskId, requestId: expect.any(String), approvedModel,
+    resumeRunId: original.runId, verificationCommand: "node --test test" });
+  const { verifications } = await service.getWorkItem({ taskId });
+  expect(verifications[0]!.candidateCommit).toBe(verifications[1]!.candidateCommit);
+  expect(verifications[0]!.command).toBe("node --test test");
+  expect(screen.queryByText(t("wi.quota"))).toBeNull();
+  expect(screen.queryByText(t("wi.editCheck"))).toBeNull();
 });
 
 test("a saved candidate resumes verification without buying a coding attempt", async () => {
@@ -589,9 +635,11 @@ test("Work continues directly, preserves drafts, lazily opens history and reveal
 
 async function answeredPlan() {
   const { service, mount } = await setup();
+  await service.updateSettings({ codexExternalAccess: false });
   const read = service.getWorkItem.bind(service);
   vi.spyOn(service, "getWorkItem").mockImplementation(async request => {
     const detail = await read(request);
+    if (detail.plan) detail.plan.paths = [];
     if (detail.plan?.prompt === "New layout") detail.plan.questions = [
       { question: "主题？", options: ["浅色", "深色"], default: "浅色" },
       { question: "布局？", options: ["单栏", "双栏"], default: "单栏" },
@@ -619,10 +667,18 @@ async function answeredPlan() {
 }
 
 test("plan confirmation carries recommended choices, overrides and notes separately from the approved plan", async () => {
-  const { read, confirm, answers } = await answeredPlan();
+  const { service, read, confirm, answers } = await answeredPlan();
+  await screen.findByText(t("wi.offline"));
+  expect(screen.getByLabelText<HTMLTextAreaElement>(t("wi.paths")).value).toBe(".");
+  const settings = render(<MemoryRouter><GlobalSettings service={service} sessionId="omni" onClose={() => {}} /></MemoryRouter>);
+  fireEvent.click(await screen.findByLabelText(t("settings.codex-external")));
+  fireEvent.click(button(t("settings.codex-save")));
+  await screen.findByText(t("wi.external"));
+  settings.unmount();
   fireEvent.click(button(t("wi.confirmWork")));
   await screen.findByText(t("wi.passed"));
   const request = confirm.mock.calls[0]![0];
+  expect(request.allowedPaths).toEqual(["."]);
   expect(request.goal).not.toContain("深色");
   expect(request.clarifications).toBe(answers);
   expect((await read(request)).item.goal).toBe(request.goal + "\n\n### 用户开工前确认\n" + request.clarifications);

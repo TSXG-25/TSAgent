@@ -12,6 +12,7 @@ function CodexSettings({ service, initial }: { service: DesktopAgentServiceClien
   const [pct, setPct] = useState(initial.codexMaxUsagePct);
   const [model, setModel] = useState(initial.codexModel);
   const [effort, setEffort] = useState(initial.codexReasoningEffort);
+  const [external, setExternal] = useState(initial.codexExternalAccess);
   const [custom, setCustom] = useState(false);
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof service.listCodexModels>>>();
   const lookup = useRef<ReturnType<typeof service.listCodexModels> | null>(null);
@@ -29,6 +30,7 @@ function CodexSettings({ service, initial }: { service: DesktopAgentServiceClien
     ...(pct !== saved.codexMaxUsagePct && { codexMaxUsagePct: pct }),
     ...(model !== saved.codexModel && { codexModel: model }),
     ...(effort !== saved.codexReasoningEffort && { codexReasoningEffort: effort }),
+    ...(external !== saved.codexExternalAccess && { codexExternalAccess: external }),
   };
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
@@ -47,7 +49,9 @@ function CodexSettings({ service, initial }: { service: DesktopAgentServiceClien
     setStatus("saving");
     setError("");
     try {
-      setSaved(await service.updateSettings(changes));
+      const next = await service.updateSettings(changes);
+      setSaved(next);
+      window.dispatchEvent(new CustomEvent("codex-settings-saved", { detail: next }));
       setStatus("saved");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -83,6 +87,12 @@ function CodexSettings({ service, initial }: { service: DesktopAgentServiceClien
         aria-labelledby="codex-quota-title" aria-valuetext={summary}
         onChange={e => setPct(e.currentTarget.valueAsNumber)} />
       <p className="demo-note">{t("settings.codex-note")}</p>
+      <label>
+        <input type="checkbox" checked={external} disabled={status === "saving"}
+          onChange={e => setExternal(e.target.checked)} aria-describedby="codex-access-note" />
+        {" "}{t("settings.codex-external")}
+      </label>
+      <small id="codex-access-note" className="demo-note">{t("settings.codex-external-note")}</small>
       {error && <p role="alert" className="omni-empty" style={{ color: "var(--st-danger)" }}>{error}</p>}
       {status === "saved" && <span role="status" className="demo-note">{t("settings.saved")}</span>}
       <button type="button" className="btn primary" disabled={status === "saving" || !Object.keys(changes).length || (manual && !model.trim())} onClick={save}>

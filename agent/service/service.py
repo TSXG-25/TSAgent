@@ -1699,7 +1699,7 @@ class AgentService:
         async with self._operation_lock:
             attempt = None
             execution_task_id = external_reference = ""
-            if request.resume_run_id:
+            if request.resume_run_id and not request.verification_command:
                 request = replace(request, request_id=f"work-recovery-{request.resume_run_id}")
             elif request.trial_run_id:
                 request = replace(request, request_id=f"work-trial-{request.trial_run_id}")
@@ -1733,6 +1733,7 @@ class AgentService:
                         "continuation_source_commit": continuation_source_commit} if continuation_instruction else {}),
                     **({"dispatch_reason": dispatch_reason} if dispatch_reason else {}),
                     **({"vision_model": request.vision_model} if request.vision_model else {}),
+                    **({"verification_command": request.verification_command} if request.verification_command else {}),
                     "resume_run_id": request.resume_run_id, "trial_run_id": request.trial_run_id, "review_run_id": review_run_id,
                     **({"visual_feedback": request.visual_feedback} if request.visual_feedback else {}),
                     "operation": "start_work_item", "tenant_id": request.tenant_id,
@@ -1763,14 +1764,20 @@ class AgentService:
                     if request.resume_run_id:
                         from .run_projector import _request_record
 
-                        original = self._store.work_item_progress(request.tenant_id, item.task_id).get(request.resume_run_id)
+                        original = self._store.work_item_progress(request.tenant_id, item.task_id).get(request.resume_run_id, {})
+                        if request.verification_command and original.get("stage") != "candidate":
+                            receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.resume_run_id)
+                            original = {"stage": "candidate", "commit": receipt.candidate_commit, "files": None}
                         if not original:
                             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Unknown work item recovery point")
                         old = self._store.read_run_snapshot(request.tenant_id, request.resume_run_id)
                         if old.head.run_status not in {"FAILED_TERMINAL", "CANCELLED", "TIMED_OUT"}:
                             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Resume an interrupted attempt only")
                         prior_attempt = _request_record(old)["metadata"]["work_item_attempt"]
-                        await validate_recovery(item, base_commit, prior_attempt, original, request.approved_model)
+                        await validate_recovery(item, base_commit, prior_attempt, original, request.approved_model,
+                                                reverify=bool(request.verification_command))
+                        if request.verification_command:
+                            item = replace(item, verification_command=request.verification_command)
                         feedback_run_id = prior_attempt["feedback_run_id"]
                         trial_run_id = prior_attempt["trial_run_id"]
                         vision_model = prior_attempt.get("vision_model", "")
@@ -1787,7 +1794,7 @@ class AgentService:
                         if (receipt.exit_code or scope["goal"] != item.goal or scope["repository_root"] != item.repository_root
                                 or tuple(scope["allowed_paths"]) != item.allowed_paths
                                 or receipt.command != item.verification_command or base_commit not in (receipt.base_commit, receipt.candidate_commit)
-                                or "index.html" not in item.allowed_paths):
+                                or not {".", "index.html"}.intersection(item.allowed_paths)):
                             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Trial scope or candidate changed")
                         source_commit = receipt.candidate_commit
                     if request.feedback_run_id:
@@ -1833,7 +1840,7 @@ class AgentService:
                     worktree = Path(self._store.path).resolve().parent / "work-item-attempts" / run_id
                     # J6: every coding attempt carries the same cross-model identity/style boundary
                     from agent.identity_context import render_identity_constraint
-                    model, effort = self._codex_selection(request.tenant_id, request.user_id)
+                    model, effort, external = self._codex_selection(request.tenant_id, request.user_id)
                     identity_ctx = await self.build_cross_model_identity_context(
                         tenant_id=request.tenant_id, user_id=request.user_id, task_id=item.task_id,
                         coordinator_model=model or "codex",
@@ -1854,7 +1861,7 @@ class AgentService:
                             "历史同类失败教训（仅供规避已知坑点，不扩大任务范围或授权）：\n" + lesson_lines
                         )
                     attempt = CodexWorkItemAttempt(
-                        codex_model=model, codex_reasoning_effort=effort,
+                        codex_model=model, codex_reasoning_effort=effort, allow_external=external,
                         task_id=item.task_id, goal=item.goal,
                         repository_root=item.repository_root, base_commit=base_commit,
                         allowed_paths=item.allowed_paths, verification_command=item.verification_command,
@@ -1918,6 +1925,7 @@ class AgentService:
                     request_id=request.request_id, request_digest=digest, writer_id=self._contexts.writer_id,
                     external_reference=external_reference,
                     work_item=(request.user_id, approved_item) if attempt is not None else None,
+                    verification_command=request.verification_command,
                     continuation=(item.working_commit, continuation_instruction) if continuation_instruction else None,
                 )
             except WorkItemExecutionError as error:
@@ -1964,6 +1972,7 @@ class AgentService:
             await self._await_worker_lease(view, asyncio.create_task(execute_work_item(view, attempt)))
             if (
                 attempt.managed_user
+                and not attempt.verify_only
                 and not self._closed
                 and not self._is_work_item_stopped(request.tenant_id, attempt.task_id)
                 and view.head().run_status not in {"CANCELLED", "CANCELLING"}
@@ -1980,7 +1989,7 @@ class AgentService:
                         request.tenant_id, request.user_id, f"visual-retest-{run_id}", attempt.task_id,
                         "aelia", trial_run_id=run_id,
                     ), auto_followup=True)
-                elif not attempt.verify_only and view.head().run_status == "FAILED_TERMINAL":
+                elif view.head().run_status == "FAILED_TERMINAL":
                     state = self._store.work_item_progress(request.tenant_id, attempt.task_id)[run_id]
                     if state.get("followup", {}).get("action") == "rework":
                         await self.start_work_item(StartWorkItemRequest(
@@ -2658,13 +2667,14 @@ class AgentService:
         except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
             return CodexModelList([], f"Codex 模型查询失败（{type(exc).__name__}）")
 
-    def _codex_selection(self, tenant_id: str, user_id: str) -> tuple[str, str]:
+    def _codex_selection(self, tenant_id: str, user_id: str) -> tuple[str, str, bool]:
         import os
 
         model = self._store.get_user_setting(tenant_id, user_id, "codex_model")
         effort = self._store.get_user_setting(tenant_id, user_id, "codex_reasoning_effort")
+        external = self._store.get_user_setting(tenant_id, user_id, "codex_external_access")
         return (model if model is not None else os.getenv("TSAGENT_CODEX_MODEL", "").strip(),
-                effort if effort is not None else "max")
+                effort if effort is not None else "max", external is None or external == "True")
 
     def _codex_max_usage_pct(self, tenant_id: str, user_id: str) -> int:
         import os
@@ -2688,9 +2698,9 @@ class AgentService:
             except RuntimeError:
                 name = "unavailable"
         baseline = application_llm.configuration
-        model, effort = self._codex_selection(request.tenant_id, request.user_id)
+        model, effort, external = self._codex_selection(request.tenant_id, request.user_id)
         return SettingsSummary(
-            codex_model=model, codex_reasoning_effort=effort,
+            codex_model=model, codex_reasoning_effort=effort, codex_external_access=external,
             provider_mode=baseline.provider_mode,
             active_provider=name,
             active_model=(
@@ -2716,7 +2726,7 @@ class AgentService:
         self._ensure_open()
         from agent.llm import application_llm
 
-        for key in ("codex_max_usage_pct", "codex_model", "codex_reasoning_effort"):
+        for key in ("codex_max_usage_pct", "codex_model", "codex_reasoning_effort", "codex_external_access"):
             value = getattr(request, key)
             if value is not None:
                 self._store.set_user_setting(request.tenant_id, request.user_id, key, str(value))

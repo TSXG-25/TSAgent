@@ -13,6 +13,8 @@ import inspect
 import textwrap
 import typing
 
+import pytest
+
 from agent.service.local_protocol import LocalTransportMethod
 from agent.service.local_sidecar.dispatcher import SidecarDispatcher
 from agent.service.wire_codegen import TS_OUTPUT, render_typescript, to_dict_keys, wire_properties
@@ -84,6 +86,22 @@ def _field_names(cls: type) -> set[str]:
 
 def test_every_transport_method_is_declared() -> None:
     assert set(WIRE_METHODS) == set(LocalTransportMethod)
+
+
+def test_codex_access_and_candidate_recheck_wire_contract() -> None:
+    ids = {"tenant_id": "tenant", "user_id": "user", "request_id": "request"}
+    update = WIRE_METHODS[LocalTransportMethod.UPDATE_SETTINGS].params.from_dict
+    settings = {**ids, "session_id": "session"}
+    assert update(settings).codex_external_access is None
+    assert update({**settings, "codex_external_access": False}).codex_external_access is False
+    with pytest.raises(ValueError, match="codex_external_access"):
+        update({**settings, "codex_external_access": "false"})
+
+    start = WIRE_METHODS[LocalTransportMethod.START_WORK_ITEM].params.from_dict
+    check = {**ids, "task_id": "task", "approved_model": "codex", "verification_command": "node --test"}
+    with pytest.raises(ValueError, match="candidate"):
+        start(check)
+    assert start({**check, "resume_run_id": "run"}).verification_command == "node --test"
 
 
 def test_generated_typescript_is_current() -> None:

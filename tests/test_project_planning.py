@@ -444,6 +444,14 @@ async def test_fresh_project_plan_recollects_for_answers_and_replaces_dossier(mo
         await service.close()
 
 
+def test_plan_shows_the_effective_write_scope():
+    from agent.project_planning import Proposal
+
+    plan = dict(applications={}, steps=[dict(task="导入模块", check="验证逻辑")], trial="试用")
+    assert Proposal(**plan, allowed_paths=[".", "src", "test"]).allowed_paths == ["."]
+    assert Proposal(**plan, allowed_paths=["src"]).allowed_paths == ["src"]
+
+
 def test_plan_question_limits_and_recommendation():
     from agent.project_planning import Proposal
 

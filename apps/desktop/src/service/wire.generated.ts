@@ -1378,6 +1378,7 @@ export interface WireSettingsSummary {
   codex_max_usage_pct: number;
   codex_model: string;
   codex_reasoning_effort: string;
+  codex_external_access: boolean;
 }
 
 export interface WireShutdownResult {
@@ -1419,6 +1420,7 @@ export interface WireStartWorkItemRequest {
   resume_run_id?: string;
   trial_run_id?: string;
   vision_model?: string;
+  verification_command?: string;
 }
 
 export interface WireStopWorkItemResult {
@@ -1498,6 +1500,7 @@ export interface WireUpdateSettingsRequest {
   codex_max_usage_pct?: number | null;
   codex_model?: string | null;
   codex_reasoning_effort?: string | null;
+  codex_external_access?: boolean | null;
 }
 
 export interface WireUpdateWorkItemRequest {

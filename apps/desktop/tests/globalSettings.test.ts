@@ -10,7 +10,7 @@ const base = {
   activeModel: "phi4",
   deepseekModel: "deepseek-chat",
   ollamaModel: "phi4",
-  codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max",
+  codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max", codexExternalAccess: true,
 };
 
 test("non-first ollama model reopens to itself", () => {

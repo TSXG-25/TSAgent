@@ -575,22 +575,25 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     return clone(item);
   }
 
-  async startWorkItem({ taskId, requestId, resumeRunId, trialRunId }: WorkItemDispatch) {
+  async startWorkItem({ taskId, requestId, resumeRunId, trialRunId, verificationCommand }: WorkItemDispatch) {
     const { item, runs, verifications } = this.workItem(taskId);
     if (!item.verificationCommand) throw clientError("INVALID_REQUEST", "Confirm scope first");
     const source = runs.find(r => r.runId === resumeRunId);
     if (trialRunId || source?.progress?.trial) throw clientError("INVALID_REQUEST", "Desktop trials require a real Mini sidecar");
-    if (resumeRunId && !source?.progress) throw clientError("INVALID_REQUEST", "Unknown checkpoint");
+    const receipt = verifications.find(v => v.runId === resumeRunId);
+    const candidate = source?.progress?.stage === "candidate" ? source.progress.commit : receipt?.candidateCommit;
+    if (verificationCommand && !candidate) throw clientError("INVALID_REQUEST", "No candidate");
+    if (resumeRunId && !source?.progress && !receipt) throw clientError("INVALID_REQUEST", "Unknown checkpoint");
     const handle = await this.startRun({ sessionId: item.sessionId, originPlanet: "mars", requestText: item.goal,
-      requestId: resumeRunId ? "work-recovery-" + resumeRunId : requestId });
+      requestId: resumeRunId && !verificationCommand ? "work-recovery-" + resumeRunId : requestId });
     const snapshot = this.snapshots.get(handle.runId)!;
     if (runs.some((r) => r.runId === handle.runId)) return toHandle(clone(snapshot));
     const now = new Date().toISOString();
     const { workingCommit, adoptedVerificationRunId } = item;
     this.workOrigins.set(handle.runId, { workingCommit, adoptedVerificationRunId });
-    const baseCommit = workingCommit || verifications.find(v => v.runId === adoptedVerificationRunId)?.candidateCommit || item.baselineCommit;
-    const verify = source?.progress?.stage === "candidate";
-    const candidateCommit = verify ? source.progress!.commit : `mock-${handle.runId}`;
+    if (verificationCommand) item.verificationCommand = verificationCommand;
+    const baseCommit = receipt?.baseCommit || workingCommit || verifications.find(v => v.runId === adoptedVerificationRunId)?.candidateCommit || item.baselineCommit;
+    const candidateCommit = candidate || `mock-${handle.runId}`;
     const output = "Mock verification";
     snapshot.status = "completed";
     snapshot.updatedAt = now;
@@ -600,7 +603,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     runs.unshift({ runId: handle.runId, sessionId: item.sessionId, status: snapshot.status, updatedAt: now,
       prompt: this.workItem(taskId).plan?.prompt || item.goal, baseCommit,
       progress: source?.progress && { ...source.progress, stage: "candidate", commit: candidateCommit,
-        calls: verify ? 0 : 1, parent: source.runId, error: "", detail: "", retryAt: "" } });
+        calls: candidate ? 0 : 1, parent: source.runId, error: "", detail: "", retryAt: "" } });
     verifications.unshift({ runId: handle.runId, baseCommit,
       candidateCommit, command: item.verificationCommand, exitCode: 0, checkedAt: now });
     return toHandle(clone(snapshot));
@@ -741,7 +744,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     providerMode: "deepseek",
     deepseekModel: "deepseek-chat",
     ollamaModel: "llama3.1",
-    codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max",
+    codexMaxUsagePct: 50, codexModel: "", codexReasoningEffort: "max", codexExternalAccess: true,
   };
 
   async updateSettings(request: UpdateSettingsRequest): Promise<SettingsSummary> {
@@ -753,6 +756,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       codexModel: request.codexModel ?? this.settings.codexModel,
       codexReasoningEffort: request.codexReasoningEffort ?? this.settings.codexReasoningEffort,
       codexMaxUsagePct: request.codexMaxUsagePct ?? this.settings.codexMaxUsagePct,
+      codexExternalAccess: request.codexExternalAccess ?? this.settings.codexExternalAccess,
     };
     return this.getSettings();
   }
@@ -1426,7 +1430,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       snapshot.status = "completed";
       detail.plan = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
         text: request.requestText + "\n\n演示方案 · 修改项目并独立核验", prompt: request.requestText,
-        paths: ["src"], command: "npm test", questions: [], options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
+        paths: ["."], command: "npm test", questions: [], options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
     }
     snapshot.taskId = request.taskId || `task-${snapshot.runId}`;
     snapshot.originPlanet = request.originPlanet ?? "";

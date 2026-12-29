@@ -55,6 +55,24 @@ describe("model registry in GlobalSettings", () => {
     expect(save.mock.calls).toEqual([[{ codexModel: "custom-id", codexMaxUsagePct: 65 }]]);
   });
 
+  test("Mini can disable Codex external access without changing the model or quota", async () => {
+    const service = new MockAgentServiceClient();
+    await service.updateSettings({ providerMode: "llama_cpp" });
+    const update = vi.spyOn(service, "updateSettings");
+    renderSettings(service);
+    const access = await screen.findByRole<HTMLInputElement>("checkbox", { name: t("settings.codex-external") });
+    expect(access.checked).toBe(true);
+    fireEvent.click(access);
+    fireEvent.click(screen.getByRole("button", { name: t("settings.codex-save") }));
+    await screen.findByText(t("settings.saved"));
+    expect(update).toHaveBeenCalledExactlyOnceWith({ codexExternalAccess: false });
+    cleanup();
+    renderSettings(service);
+    const restored = await screen.findByRole<HTMLInputElement>("checkbox", { name: t("settings.codex-external") });
+    expect(restored.checked).toBe(false);
+    expect(screen.getByDisplayValue("llama_cpp")).toBeTruthy();
+  });
+
   test("Mini can save just the Codex quota while its provider stays read-only", async () => {
     const service = new MockAgentServiceClient();
     const mini = {

@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agent import project_cloud, local_qwen
 from agent.project_decision import DecisionInput, Finding, decide
@@ -56,6 +56,12 @@ class Proposal(BaseModel):
     allowed_paths: list[str] = Field(default_factory=list)
     verification_command: str = ""
     questions: list[PlanQuestion] = Field(default_factory=list, max_length=5, description="按重要程度排序的开工前关键问题，明确时返回空列表")
+
+    @field_validator("allowed_paths")
+    @classmethod
+    def project_scope(cls, paths: list[str]) -> list[str]:
+        # The project root already includes every child. Show the actual grant.
+        return ["."] if "." in paths else paths
 
 
 def proposal_schema(skills: list[str], count: int) -> dict:
@@ -162,18 +168,20 @@ async def design(material: dict, *, allow_flash: bool, planner: str = DEEPSEEK_M
         '资料不足、未验证的模块须安排原型验证或补查，不能声称已验证。'
         '核验沿用源码可证的行为，未知数值不猜。只有视觉参考板能证明画面特征。每一步和试玩路线须写成完整句。'
         'Work 在用户选定的 Git 仓库独立副本中执行，提交和验证由宿主负责。'
-        'allowed_paths 提议最小可改范围，仅填相对仓库的文件名或目录名，不用通配符。'
         'verification_command 提议在仓库根目录可离线执行的一条非交互核验命令，以退出码判断任务是否完成。禁止安装、联网、修改仓库、操作 Git 或调用云端。'
-        '网页或前端项目必须用离线 Node 自动化测试实际导入并执行核心模块，断言业务状态流转和关键交互。allowed_paths 包含对应测试文件或目录。'
+        '网页或前端项目必须用离线 Node 自动化测试实际导入并执行核心模块，断言业务状态流转和关键交互。'
+        'Node 22 优先用 node --test 指定具体测试文件。仅当 test 有可执行入口时才用 node --test test，禁止写带尾部斜杠的 node --test test/。'
         '禁止仅查文件存在或匹配源码字符串（如 fs.existsSync、includes），不依赖 CDN、桌面浏览器或监听端口。'
         '方案完成后仅挑影响方向、架构、核心体验或范围取舍的关键问题，按重要性排序，最多 5 个。需求明确可少问或返回 []，不问实现琐事，不凑数。每题给 2–4 个清晰短选项，第一项为推荐项，default 填相同文字。'
         '用户在目标或确认记录中已明确回答的方向不要重复发问，只问新方案中仍有分歧的关键问题，无分歧则返回 []。'
-        '对于新建空项目，明确交付文件和配套的最小自动化测试，在范围中包含它们，建议能检查交付物的命令。'
+        '对于新建空项目，明确交付文件和配套的最小自动化测试，建议能检查交付物的命令。'
         '确实无法判断的字段留空并在步骤中解释缺少什么。'
-        '只输出 JSON {"applications":{"技能名":"具体采用方法"},'
-        '"steps":[{"task":"工作内容","check":"可观察的通过条件"}],"trial":"实际试玩或试用步骤","allowed_paths":["相对路径"],"verification_command":"核验命令","questions":[{"question":"问题","options":["推荐项","其他项"],"default":"推荐项"}]}。'
+        '只输出 JSON {"allowed_paths":["."],"applications":{"技能名":"具体采用方法"},'
+        '"steps":[{"task":"工作内容","check":"可观察的通过条件"}],"trial":"实际试玩或试用步骤","verification_command":"核验命令","questions":[{"question":"问题","options":["推荐项","其他项"],"default":"推荐项"}]}。'
         '逐一解释每个所选技能的具体应用。按依赖顺序分解最多六步，分清程序测试和用户体验。'
         '仅风格相似的图只参考色彩和材质，不据此推断交互或布局。结合参考板，把可见标准放进对应步骤，舍弃无关设计。重大审美分歧先做两份小样供用户选择。不得声称已执行。不得编造链接、创建、修改或安装技能，不得派人创建技能。摘要和线索不能当原文。视觉参考板的取舍写入 steps。'
+        'allowed_paths 只抄录用户明确限定的可写相对路径，不根据项目结构、测试位置或实施步骤猜测。'
+        '例如“只改 docs”填 ["docs"]。没说“只能改哪里”时一律只填 ["."]（整个项目）。"." 必须单独使用。'
         + ('在线资料逐条写入 references 字段，键是从1开始的序号，值为实际借鉴或舍弃理由。'
            if refs else '在线资料为空，禁止输出 references 字段。')
     )

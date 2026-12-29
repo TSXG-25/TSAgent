@@ -730,6 +730,7 @@ export interface SettingsSummary {
   codexMaxUsagePct: number;
   codexModel: string;
   codexReasoningEffort: string;
+  codexExternalAccess: boolean;
 }
 
 export interface GetSettingsRequest {
@@ -746,6 +747,7 @@ export interface UpdateSettingsRequest {
   codexMaxUsagePct?: number;
   codexModel?: string;
   codexReasoningEffort?: string;
+  codexExternalAccess?: boolean;
 }
 
 /** Runtime/provider settings surface. */
@@ -1359,6 +1361,7 @@ export interface WorkItemDispatch extends WorkItemLookup {
   trialRunId?: string;
   visionModel?: string;
   resumeRunId?: string;
+  verificationCommand?: string;
   approvedModel: "codex" | "aelia";
   feedbackRunId?: string;
 }

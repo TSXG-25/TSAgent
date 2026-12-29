@@ -17,6 +17,10 @@ _BUNDLED_CODEX = (
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
     "/Applications/Codex.app/Contents/Resources/codex",
 )
+EMPTY_API_KEYS = dict.fromkeys((
+    "OPENAI_API_KEY", "LLM_API_KEY", "P2_SECONDARY_API_KEY",
+    "DEEPSEEK_API_KEY", "OGROUTER_API_KEY", "TAVILY_API_KEY",
+), "")
 
 
 def codex_binary() -> str:
@@ -40,7 +44,7 @@ def _select_codex(override: str, path: str) -> str:
         try:
             output = subprocess.run(
                 [candidate, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                timeout=2, text=True, errors="replace",
+                timeout=2, text=True, errors="replace", env={**os.environ, **EMPTY_API_KEYS},
             ).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             output = ""
@@ -169,6 +173,7 @@ def account_snapshot(response: dict, now: int) -> CodexQuotaSnapshot:
 async def _query(method: str, timeout: int) -> list[dict[str, Any]]:
     process = await asyncio.create_subprocess_exec(
         await asyncio.to_thread(codex_binary), "app-server", "--listen", "stdio://", stdin=asyncio.subprocess.PIPE,
+        env={**os.environ, **EMPTY_API_KEYS},
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
     assert process.stdin and process.stdout
     writer, reader = process.stdin, process.stdout

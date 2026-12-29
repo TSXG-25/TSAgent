@@ -860,6 +860,7 @@ class StartWorkItemRequest(WorkItemLookupRequest):
     resume_run_id: str = ""
     trial_run_id: str = ""
     vision_model: str = ""
+    verification_command: str = ""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -881,12 +882,17 @@ class StartWorkItemRequest(WorkItemLookupRequest):
                 raise ValueError("Choose recovery or rework")
         if self.feedback_run_id != "":
             _required_identifier(self.feedback_run_id, "feedback_run_id")
+        if self.verification_command != "":
+            _required_identifier(self.verification_command, "verification_command")
+            if not self.resume_run_id:
+                raise ValueError("Changing the verification command requires a candidate Run")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "StartWorkItemRequest":
         return cls(value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
                    value.get("approved_model", ""), value.get("feedback_run_id", ""), value.get("visual_feedback", ""),
-                   value.get("resume_run_id", ""), value.get("trial_run_id", ""), value.get("vision_model", ""))
+                   value.get("resume_run_id", ""), value.get("trial_run_id", ""), value.get("vision_model", ""),
+                   value.get("verification_command", ""))
 
 
 @dataclass(frozen=True)
@@ -1645,6 +1651,7 @@ class SettingsSummary(_ToDictMixin):
     codex_max_usage_pct: int = 50
     codex_model: str = ""
     codex_reasoning_effort: str = "max"
+    codex_external_access: bool = True
 
 
 @dataclass(frozen=True)
@@ -1669,6 +1676,7 @@ class UpdateSettingsRequest:
     codex_max_usage_pct: int | None = None
     codex_model: str | None = None
     codex_reasoning_effort: str | None = None
+    codex_external_access: bool | None = None
 
     def __post_init__(self) -> None:
         _required_identifier(self.tenant_id, "tenant_id")
@@ -1686,6 +1694,8 @@ class UpdateSettingsRequest:
         pct = self.codex_max_usage_pct
         if pct is not None and (type(pct) is not int or not 0 <= pct <= 100):
             raise ValueError("codex_max_usage_pct must be an integer between 0 and 100")
+        if self.codex_external_access is not None and not isinstance(self.codex_external_access, bool):
+            raise ValueError("codex_external_access must be a boolean")
         check_deepseek_model(self.deepseek_model)
         if self.provider_mode and self.provider_mode not in (
             "auto", "deepseek", "ollama"
@@ -1706,6 +1716,7 @@ class UpdateSettingsRequest:
             codex_max_usage_pct=value.get("codex_max_usage_pct"),
             codex_model=value.get("codex_model"),
             codex_reasoning_effort=value.get("codex_reasoning_effort"),
+            codex_external_access=value.get("codex_external_access"),
         )
 
 

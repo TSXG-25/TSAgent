@@ -73,16 +73,30 @@ if 'selected model' in prompt:
 assert '--model' not in sys.argv
 assert 'model_reasoning_effort="max"' in sys.argv
 assert 'features.multi_agent=false' in sys.argv and 'features.multi_agent_v2=false' in sys.argv
-assert 'exec' in sys.argv and '--json' in sys.argv and 'workspace-write' in sys.argv
+assert 'exec' in sys.argv and '--json' in sys.argv
 assert Path(sys.argv[sys.argv.index('--cd') + 1]) == Path.cwd()
 settings = tomllib.loads(next(arg for arg in sys.argv if arg.startswith('shell_environment_policy.set=')))
 shell_env = settings['shell_environment_policy']['set']
-assert shell_env['OPENAI_API_KEY'] == ''
-assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
+for key in ('OPENAI_API_KEY', 'LLM_API_KEY', 'P2_SECONDARY_API_KEY', 'DEEPSEEK_API_KEY', 'OGROUTER_API_KEY', 'TAVILY_API_KEY'):
+    assert shell_env[key] == os.environ[key] == ''
+mode = sys.argv[sys.argv.index('--sandbox') + 1]
+if os.getenv('FIXTURE_OFFLINE'):
+    assert mode == 'workspace-write' and 'sandbox_workspace_write.network_access=false' in sys.argv
+    assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
+    assert shell_env['HF_HUB_OFFLINE'] == '1'
+    assert "禁止绑定本地监听端口" in prompt and "离线 Node 自动化测试" in prompt
+else:
+    assert mode == 'danger-full-access' and not any(arg.startswith('sandbox_workspace_write.') for arg in sys.argv)
+    assert 'HF_HUB_OFFLINE' not in shell_env and 'TRANSFORMERS_OFFLINE' not in shell_env
+    assert "禁止绑定本地监听端口" not in prompt
+    assert all(word in prompt for word in ('联网', 'Playwright', 'git push', '.gitignore', '关闭'))
+    checkout = str(Path(__file__).resolve().parents[1] / "project")
+    assert checkout not in prompt
+    assert all(checkout not in arg for arg in sys.argv)
+    assert all(checkout not in value for value in shell_env.values())
 assert Path(shell_env['TSAGENT_RUNTIME_DB']).parent == Path(shell_env['TMPDIR'])
 assert Path(shell_env['TMPDIR']).parent == Path.cwd().parent
 assert "Fix the fixture" not in prompt
-assert "禁止绑定本地监听端口" in prompt and "离线 Node 自动化测试" in prompt
 if os.getenv("EXPECTED_CLARIFICATION"):
     assert os.environ["EXPECTED_CLARIFICATION"] in prompt
 assert "允许修改的路径" in prompt and "交付后停止" in prompt
@@ -130,7 +144,8 @@ emit(type='turn.completed')
     monkeypatch.setattr(long_term, "FACTS_DB_PATH", tmp_path / "facts.db")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("TSAGENT_ALLOW_LOCAL_EXECUTION", "1")
-    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key-in-parent")
+    for key in ("OPENAI_API_KEY", "LLM_API_KEY", "P2_SECONDARY_API_KEY", "DEEPSEEK_API_KEY", "OGROUTER_API_KEY", "TAVILY_API_KEY"):
+        monkeypatch.setenv(key, "synthetic-key-in-parent")
     monkeypatch.setenv("FIXTURE_CODEX_PID", str(tmp_path / "codex.pid"))
     return repo
 
@@ -172,6 +187,155 @@ async def stopped_run(dispatcher, handle):
                 return snapshot
             await asyncio.sleep(0.02)
     return await asyncio.wait_for(wait(), timeout=15)
+
+
+@pytest.mark.parametrize("external", [True, False])
+async def test_codex_access_setting_controls_next_worker(tmp_path, project, monkeypatch, external):
+    from agent.service import codex_work_item as executor
+
+    # A wrapper is invisible in the worker's sys.argv. Check the actual launch.
+    launches = []
+    process = executor._process
+
+    def capture(*args, **kwargs):
+        if "--sandbox" in args:
+            launches.append(args)
+        return process(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "_process", capture)
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}{project}/tools")
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        initial = (await rpc(dispatcher, "get_settings", session_id="s"))["result"]
+        assert initial["codex_external_access"] is True
+        if not external:
+            monkeypatch.setenv("FIXTURE_OFFLINE", "1")
+            saved = await rpc(dispatcher, "update_settings", session_id="s", codex_external_access=False)
+            assert saved["result"] == {**initial, "codex_external_access": False}
+            await dispatcher.close()
+            store.close()
+            service, store = service_at(tmp_path)
+            dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+            assert (await rpc(dispatcher, "get_settings", session_id="s"))["result"] == saved["result"]
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+        await confirm(dispatcher, item, f"produce v2 in {project}/app.txt", allowed_paths=(".",))
+        final = await stopped_run(dispatcher, await start(dispatcher, item, "permissions"))
+        assert final["status"] == "COMPLETED", final
+        argv, = launches
+        assert Path(argv[0]) == tmp_path / "bin" / "codex"
+        assert (project / "app.txt").read_text() == "v1\n"
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("blocked", ["", ".env", "private.key", "SKILL.md", "outside-link"])
+async def test_project_scope_filters_candidate_and_saved_draft(tmp_path, project, monkeypatch, blocked):
+    from agent.service import codex_work_item as executor
+
+    async def worker(view, cancellation, attempt, root, scratch, progress):
+        (root / "app.txt").write_text("v2")
+        tests = root / "web/test"
+        tests.mkdir(parents=True)
+        (tests / "example.test.js").write_text("import 'node:test'")
+        dependency = root / "web/node_modules/example"
+        dependency.mkdir(parents=True)
+        (dependency / "index.js").write_text("installed")
+        if blocked == "outside-link":
+            (tests / blocked).symlink_to(project / "app.txt")
+        elif blocked:
+            (tests / blocked).write_text("excluded")
+        return "done"
+
+    async def assign(view, cancellation, attempt, root, progress):
+        return attempt
+
+    monkeypatch.setattr(executor, "_managed_assignment", assign)
+    monkeypatch.setattr(executor, "_codex", worker)
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="Add tests"))["result"]
+        task = item["task_id"]
+        managed = blocked == "SKILL.md"
+        confirmed = await rpc(dispatcher, "confirm_work_item", task_id=task, workspace_id="project",
+                              goal="Add tests", allowed_paths=["."], aelia_managed=managed,
+                              verification_command="python tests/verify.py")
+        assert confirmed["ok"]
+        started = await rpc(dispatcher, "start_work_item", task_id=task, approved_model="aelia" if managed else "codex")
+        final = await stopped_run(dispatcher, started["result"])
+        if blocked:
+            assert final["failure_summary"]["code"] == "WORK_ITEM_SCOPE_VIOLATION"
+            assert not git(project, "branch", "--list", "item/*")
+            commit = "refs/tsagent/drafts/" + final["run_id"]
+        else:
+            assert final["status"] == "COMPLETED"
+            commit = store.get_work_item_verification(TENANT, task, final["run_id"]).candidate_commit
+        assert git(project, "diff", "--name-only", "HEAD", commit).splitlines() == ["app.txt", "web/test/example.test.js"]
+        assert (project / "app.txt").read_text().strip() == "v1"
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("source", ["candidate", "receipt", "both"])
+async def test_corrected_command_rechecks_same_commit_without_dispatch(tmp_path, project, monkeypatch, source):
+    from agent.service import codex_work_item
+
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+        task = item["task_id"]
+        bad_command = "python tests/typo.py"
+        await confirm(dispatcher, item, "produce v2", verification_command=bad_command)
+        first = await start(dispatcher, item, "wrong-command")
+        assert (await stopped_run(dispatcher, first))["status"] == "FAILED_TERMINAL"
+        run = first["run_id"]
+        prior = store.get_work_item_verification(TENANT, task, run)
+        assert prior.exit_code != 0 and prior.command == bad_command
+        if source == "receipt":
+            store._connection.execute("DELETE FROM work_item_progress WHERE run_id=?", (run,))
+        elif source == "candidate":
+            store._connection.execute("DELETE FROM work_item_verifications WHERE run_id=?", (run,))
+
+        await rpc(dispatcher, "update_settings", session_id="s", codex_max_usage_pct=0)
+        monkeypatch.setattr(codex_work_item, "_codex", lambda *args: pytest.fail("unexpected Codex dispatch"))
+        command = "python tests/verify.py"
+        args = dict(task_id=task, request_id="correct-command", approved_model="codex",
+                    resume_run_id=run, verification_command=command)
+        if source == "both":
+            # Failure after the command update must roll back both it and Run creation.
+            store._connection.execute("""CREATE TEMP TRIGGER reject_recheck BEFORE INSERT ON task_heads
+                BEGIN SELECT RAISE(ABORT, 'injected reservation failure'); END""")
+            rejected = await rpc(dispatcher, "start_work_item", **args)
+            assert not rejected["ok"]
+            assert store.get_work_item(TENANT, USER, task).verification_command == bad_command
+            assert len(store.list_work_item_runs(TENANT, task)) == 1
+            store._connection.execute("DROP TRIGGER reject_recheck")
+        result = await rpc(dispatcher, "start_work_item", **args)
+        assert result["ok"], result
+        retried = result["result"]
+        assert (await stopped_run(dispatcher, retried))["status"] == "COMPLETED"
+        retry_id = retried["run_id"]
+        assert (await rpc(dispatcher, "start_work_item", **args))["result"]["run_id"] == retry_id
+        assert store.get_work_item(TENANT, USER, task).verification_command == command
+        progress = store.work_item_progress(TENANT, task)[retry_id]
+        assert progress["calls"] == progress["budget"] == 0
+        receipt = store.get_work_item_verification(TENANT, task, retry_id)
+        assert receipt.candidate_commit == prior.candidate_commit
+        assert receipt.command == command and receipt.exit_code == 0
+        if source != "candidate":
+            assert store.get_work_item_verification(TENANT, task, run) == prior
+        adopted = await rpc(dispatcher, "adopt_work_item_version", task_id=task, verification_run_id=retry_id)
+        assert adopted["result"]["adopted_verification_run_id"] == retry_id
+    finally:
+        await dispatcher.close()
+        store.close()
 
 
 def test_quota_gate_uses_updated_limit_on_the_next_dispatch(tmp_path, project, monkeypatch):
@@ -354,6 +518,10 @@ def test_unverified_exec_never_publishes_a_candidate(tmp_path, project, goal, co
             assert final["status"] == "FAILED_TERMINAL", final
             assert final["failure_summary"]["code"] == code, final["failure_summary"]
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
+            denied = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="codex",
+                               resume_run_id=final["run_id"], verification_command="python -V")
+            assert denied["error"]["code"] == "INVALID_REQUEST"
+            assert len(store.list_work_item_runs(TENANT, item["task_id"])) == 1
             assert not git(project, "branch", "--list", "item/*")
             assert not list((tmp_path / "work-item-attempts").iterdir())
         finally:

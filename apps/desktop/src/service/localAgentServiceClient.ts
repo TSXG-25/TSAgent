@@ -396,6 +396,7 @@ function mapSettings(raw: WireSettingsSummary): SettingsSummary {
     codexModel: raw.codex_model,
     codexReasoningEffort: raw.codex_reasoning_effort,
     codexMaxUsagePct: raw.codex_max_usage_pct,
+    codexExternalAccess: raw.codex_external_access,
   };
 }
 
@@ -946,6 +947,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.trialRunId && { trial_run_id: request.trialRunId }),
       ...(request.visionModel && { vision_model: request.visionModel }),
       ...(request.resumeRunId && { resume_run_id: request.resumeRunId }),
+      ...(request.verificationCommand && { verification_command: request.verificationCommand }),
       approved_model: request.approvedModel, feedback_run_id: request.feedbackRunId ?? "",
     }));
   }
@@ -1088,6 +1090,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.codexModel !== undefined && { codex_model: request.codexModel }),
       ...(request.codexReasoningEffort !== undefined && { codex_reasoning_effort: request.codexReasoningEffort }),
       ...(request.codexMaxUsagePct !== undefined && { codex_max_usage_pct: request.codexMaxUsagePct }),
+      ...(request.codexExternalAccess !== undefined && { codex_external_access: request.codexExternalAccess }),
     }));
   }
 

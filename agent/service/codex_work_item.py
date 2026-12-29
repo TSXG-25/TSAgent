@@ -58,6 +58,7 @@ class CodexWorkItemAttempt:
     user_id: str = ""
     codex_model: str = ""
     codex_reasoning_effort: str = "max"
+    allow_external: bool = True
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ async def verify_baseline_check(
             exit_code, output = await _verify(check_root, command, cancellation)
         else:
             env = {key: os.environ[key] for key in _VERIFICATION_ENV_KEYS if key in os.environ}
-            env.update(_offline_environment(check_root, check_root / ".tsagent" / "runtime.db"))
+            env.update(_work_environment(check_root, check_root / ".tsagent" / "runtime.db", offline=True))
             argv = await asyncio.to_thread(verification_shell_argv, command, check_root)
             async with _process(*argv, cwd=check_root, env=env) as process:
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=VERIFICATION_TIMEOUT_SECONDS)
@@ -134,6 +135,7 @@ async def _process(*argv: str, cwd: Path, env: dict[str, str] | None = None):
 
 async def _git(root: Path, *args: str) -> bytes:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(codex_quota.EMPTY_API_KEYS)
     async with _process("git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", *args, cwd=root, env=env) as process:
         stdout, stderr = await process.communicate()
         if process.returncode != 0:
@@ -213,13 +215,19 @@ async def _codex(
     root: Path, scratch: Path, progress: dict,
 ) -> str:
     cancellation.raise_if_requested(SafeCancellationBoundary.BEFORE_TOOL, CancellationSafetyClass.BOUNDARY_ONLY)
+    permissions = (
+        "已开放联网、查阅文档、npm install 和本地浏览器自测。可绑定本机端口，用无头 Chrome / Playwright 检查实际渲染、交互和控制台错误。"
+        "将 node_modules、依赖与构建缓存写入 .gitignore，验证后关闭自己启动的浏览器和后台服务。宿主独立核验仍离线运行。"
+        if attempt.allow_external else
+        "当前执行沙箱断网，禁止绑定本地监听端口、启动桌面浏览器或无头 Chrome。不要尝试 http.server、open -a 或无头 Chrome。\n"
+        "网页和前端项目用离线 Node 自动化测试导入并执行核心模块，断言状态流转与关键交互，不能只检查文件或匹配源码。交付时说明浏览器打开方式和外部资源限制。"
+    )
     prompt = (
         f"确认的目标：{attempt.goal}\n"
         f"允许修改的路径：{', '.join(attempt.allowed_paths)}\n"
         f"验收命令：{attempt.verification_command}\n"
-        "当前目录是隔离的 Git 工作树，提交与回退由宿主负责。不要直接修改用户仓库、执行 git reset 或自行推送。\n"
-        "当前执行沙箱断网，禁止绑定本地监听端口、启动桌面浏览器或无头 Chrome。不要尝试 http.server、open -a 或无头 Chrome。\n"
-        "网页和前端项目用离线 Node 自动化测试导入并执行核心模块，断言状态流转与关键交互，不能只检查文件或匹配源码。交付时说明浏览器打开方式和外部资源限制。\n"
+        "当前目录是隔离的 Git 工作树，只在此副本工作，提交与回退由宿主负责。禁止修改用户主仓库、执行 git reset 或 git push。\n"
+        f"{permissions}\n"
         "完成关键里程碑时用简明中文汇报进展、可观察的依据和下一步，避免罗列命令和绝对路径，无需输出思维过程。\n"
         "最终用 Markdown 分节说明完成了什么、如何打开或运行、如何测试验证、已知限制。\n"
         "交付当前副本中的修改及检查结果，说明如何打开和使用样例；没有样例时如实说明。交付后停止，遇到超出范围或需新增授权时停止并说明原因。候选提交和最终核验由 TSAgent 执行。"
@@ -230,21 +238,32 @@ async def _codex(
         prompt += "\n" + attempt.identity_context
     if attempt.feedback:
         prompt += "\n优先在当前工作树已有代码上完成本次续做要求，遵守已确认的范围与验收命令。\n" + attempt.feedback
-    shell_env = {**_offline_environment(root, scratch / "runtime.db"), "TMPDIR": str(scratch)}
+    # Goals and tool paths can name the original checkout. Point Codex at its copy.
+    prompt = prompt.replace(attempt.repository_root, str(root))
+    shell_env = _work_environment(root, scratch / "runtime.db", offline=not attempt.allow_external)
+    shell_env["PATH"] = os.pathsep.join(
+        path for path in shell_env["PATH"].split(os.pathsep)
+        if not Path(path).is_relative_to(attempt.repository_root)
+    )
+    shell_env["TMPDIR"] = str(scratch)
     settings = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in shell_env.items())
-    async with _process(
-        await asyncio.to_thread(codex_quota.codex_binary), "--ask-for-approval", "never",
+    sandbox_args = [] if attempt.allow_external else [
         "-c", f"sandbox_workspace_write.writable_roots=[{json.dumps(str(scratch), ensure_ascii=False)}]",
         "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
         "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
         "-c", "sandbox_workspace_write.network_access=false",
+    ]
+    async with _process(
+        await asyncio.to_thread(codex_quota.codex_binary), "--ask-for-approval", "never",
+        *sandbox_args,
         "-c", f"shell_environment_policy.set={{{settings}}}",
         "exec", "--json", "--ignore-user-config",
         *(["--model", attempt.codex_model] if attempt.codex_model else []),
         *(["-c", f"model_reasoning_effort={json.dumps(attempt.codex_reasoning_effort)}"]
           if attempt.codex_reasoning_effort else []),
         "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
-        "--sandbox", "workspace-write", "--cd", str(root), "-", cwd=root,
+        "--sandbox", "danger-full-access" if attempt.allow_external else "workspace-write",
+        "--cd", str(root), "-", cwd=root, env={**os.environ, **shell_env},
     ) as process:
         _record(view, attempt, progress, "coding", calls=1)
         from agent.flash_budget import allocation_for_store, record_work_item_cost
@@ -332,9 +351,10 @@ def _changed_files(raw: bytes) -> dict[str, str]:
 
 
 def _in_scope(path: str, allowed_paths: tuple[str, ...], *, managed: bool) -> bool:
-    if managed and PurePosixPath(path).name.casefold() == "skill.md":
+    file = PurePosixPath(path)
+    if is_sensitive_path(path) or (managed and file.name.casefold() == "skill.md"):
         return False
-    return any(PurePosixPath(path).is_relative_to(allowed) for allowed in allowed_paths)
+    return any(file.is_relative_to(allowed) for allowed in allowed_paths)
 
 
 def _verification_file(path: str, command: str) -> bool:
@@ -393,20 +413,18 @@ async def _change_evidence(
     }
 
 
-def _offline_environment(root: Path, database: Path) -> dict[str, str]:
-    return {
+def _work_environment(root: Path, database: Path, *, offline: bool) -> dict[str, str]:
+    env = {
         "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
         "PYTHONPATH": "",
         "TSAGENT_RUNTIME_DB": str(database),
         "TSAGENT_WORKSPACE_ROOT": str(root),
-        "OPENAI_API_KEY": "",
-        "LLM_API_KEY": "",
-        "P2_SECONDARY_API_KEY": "",
-        "TSAGENT_LLM_PROVIDER": "ollama",
-        "OLLAMA_BASE_URL": "http://127.0.0.1:1/v1",
-        "HF_HUB_OFFLINE": "1",
-        "TRANSFORMERS_OFFLINE": "1",
+        **codex_quota.EMPTY_API_KEYS,
     }
+    if offline:
+        env.update(TSAGENT_LLM_PROVIDER="ollama", OLLAMA_BASE_URL="http://127.0.0.1:1/v1",
+                   HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    return env
 
 
 async def _verify(
@@ -415,7 +433,7 @@ async def _verify(
     from agent.sandbox import verification_shell_argv
 
     env = {key: os.environ[key] for key in _VERIFICATION_ENV_KEYS if key in os.environ}
-    env.update(_offline_environment(root, root / ".tsagent" / "runtime.db"))
+    env.update(_work_environment(root, root / ".tsagent" / "runtime.db", offline=True))
     argv = await asyncio.to_thread(verification_shell_argv, command, root)
     cancellation.raise_if_requested(SafeCancellationBoundary.BEFORE_TOOL, CancellationSafetyClass.BOUNDARY_ONLY)
     async with _process(*argv, cwd=root, env=env) as process:
@@ -454,23 +472,33 @@ async def _manifest(repo, base, commit):
             for path, status in files.items()}
 
 
-async def _save_draft(view, attempt, edit, progress):
+async def _stage_changes(edit: Path, attempt: CodexWorkItemAttempt, *, draft: bool) -> bool:
     # Rebuild the index from the approved base. Never trust a worker's staged files.
     await _git(edit, "read-tree", attempt.base_commit)
     paths = await _git(edit, "ls-files", "-z", "--modified", "--deleted", "--others",
-                       "--exclude-standard", "--", *attempt.allowed_paths)
+                       "--exclude-standard", "--exclude=node_modules/")
+    root = edit.resolve()
     allowed = []
+    outside = []
     for path in sorted(set(paths.decode().split("\0")) - {""}):
-        target = edit / path
-        if not _in_scope(path, attempt.allowed_paths, managed=bool(attempt.managed_user)):
-            continue
-        if is_sensitive_path(path) or target.resolve() != target or target.is_dir():
-            continue
-        allowed.append(path)
+        target = root / path
+        if (not _in_scope(path, attempt.allowed_paths, managed=bool(attempt.managed_user))
+                or target.is_symlink() or target.resolve() != target or target.is_dir()):
+            outside.append(path)
+        else:
+            allowed.append(path)
+    if outside and not draft:
+        raise WorkItemExecutionError("WORK_ITEM_SCOPE_VIOLATION", ", ".join(outside))
     if not allowed:
+        return False
+    await _git(edit, "add", "-A", "--", *allowed)
+    return bool(await _git(edit, "diff", "--cached", "--name-only", attempt.base_commit, "--"))
+
+
+async def _save_draft(view, attempt, edit, progress):
+    if not await _stage_changes(edit, attempt, draft=True):
         _record(view, attempt, progress, "interrupted")
         return
-    await _git(edit, "add", "-A", "--", *allowed)
     tree = (await _git(edit, "write-tree")).decode().strip()
     draft = (await _git(edit, "-c", "user.name=TSAgent", "-c", "user.email=tsagent@localhost",
                         "commit-tree", tree, "-p", attempt.base_commit, "-m", f"Draft {view.run_id}")).decode().strip()
@@ -482,7 +510,7 @@ async def _save_draft(view, attempt, edit, progress):
     _record(view, attempt, progress, "draft", artifact=artifact, commit=draft, files=manifest)
 
 
-async def validate_recovery(item, base, prior, progress, model):
+async def validate_recovery(item, base, prior, progress, model, *, reverify=False):
     if (prior["base_commit"] != base or prior["goal"] != item.goal
             or prior["repository_root"] != item.repository_root
             or tuple(prior["allowed_paths"]) != item.allowed_paths
@@ -495,14 +523,15 @@ async def validate_recovery(item, base, prior, progress, model):
         if when.tzinfo is None or when > datetime.now(timezone.utc):
             raise WorkItemExecutionError("CODEX_QUOTA", f"额度尚未恢复或缺少时区：{retry}")
     stage = progress["stage"]
-    if progress.get("followup"):
+    if progress.get("followup") and not reverify:
         raise WorkItemExecutionError("NOT_RESUMABLE", "该候选已完成核验，请按核验结果返工或修改要求")
     if stage not in ("trial", "trial_paused", "planned", "draft", "interrupted", "candidate"):
         raise WorkItemExecutionError("NOT_RESUMABLE", "没有可用的恢复点")
     if stage in ("candidate", "draft"):
         repo = Path(item.repository_root)
         ref = progress["commit"]
-        if await _manifest(repo, base, ref) != progress["files"]:
+        # A durable verification receipt can outlive its progress manifest.
+        if progress["files"] is not None and await _manifest(repo, base, ref) != progress["files"]:
             raise WorkItemExecutionError("DIGEST_CHANGED", "恢复文件与记录不一致")
 
 
@@ -606,7 +635,7 @@ async def _execute_attempt(
                 model=progress["model"], budget=progress["budget"], source=attempt.source_commit or attempt.base_commit, scope=attempt.allowed_paths,
                 command=attempt.verification_command, baseline_exit_code=baseline_exit,
                 **({"baseline_error": baseline_error} if baseline_error else {}))
-        if attempt.saved_plan:
+        if attempt.saved_plan and not attempt.verify_only:
             original = view.store.work_item_progress(view.tenant_id, attempt.task_id)[attempt.resume_run_id]
             _record(view, attempt, progress, "planned", plan=attempt.saved_plan, proposal=original["proposal"])
         if attempt.verify_only:
@@ -623,15 +652,10 @@ async def _execute_attempt(
                 answer = await _codex(view, cancellation, attempt, edit, scratch, progress)
                 if (await _git(edit, "rev-parse", "HEAD")).decode().strip() != attempt.base_commit:
                     raise WorkItemExecutionError("CODEX_MOVED_HEAD", "Codex moved the worktree off the approved base")
-                await _git(edit, "add", "--all", "--", ".")
-                files = _changed_files(await _git(edit, "diff", "--cached", "--no-renames", "--name-status", "-z", attempt.base_commit, "--"))
+                if not await _stage_changes(edit, attempt, draft=False):
+                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", f"未产生可核验的 Git 修改。{answer}")
                 if attempt.source_commit and not attempt.resume_run_id and not await _git(edit, "diff", "--cached", "--name-only", attempt.source_commit, "--"):
                     raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", f"候选没有新修改。{answer}")
-                outside = [path for path in files if not _in_scope(path, attempt.allowed_paths, managed=bool(attempt.managed_user))]
-                if outside:
-                    raise WorkItemExecutionError("WORK_ITEM_SCOPE_VIOLATION", ", ".join(outside))
-                if not files:
-                    raise WorkItemExecutionError("WORK_ITEM_NO_CHANGES", f"未产生可核验的 Git 修改。{answer}")
                 await _git(edit, "-c", "user.name=TSAgent", "-c", "user.email=tsagent@localhost",
                            "-c", "commit.gpgsign=false", "commit", "-m", f"Work item {attempt.task_id} Run {view.run_id}")
                 candidate = (await _git(edit, "rev-parse", "HEAD")).decode().strip()
@@ -825,7 +849,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
         else:
             if attempt.feedback_run_id and not attempt.review_run_id:
                 prior = view.store.get_work_item_verification(view.tenant_id, attempt.task_id, attempt.feedback_run_id)
-                if prior.exit_code != 0:
+                if prior.exit_code != 0 and prior.command == receipt.command:
                     from agent.memory.long_term import record_failure_lesson
                     await asyncio.to_thread(
                         record_failure_lesson, f"{view.tenant_id}:{attempt.user_id}", task_id=attempt.task_id,

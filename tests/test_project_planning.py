@@ -361,8 +361,8 @@ async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_plan
 
     observed = []
 
-    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds):
-        assert collaborative and topic == "设计新的计数器"
+    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds, fresh):
+        assert collaborative and not fresh and topic == "设计新的计数器"
         observed.append(query_kinds)
         raise ModelOutputError("未能取得资料")
 
@@ -394,6 +394,52 @@ async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_plan
         detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "lookup", item.task_id))
         assert detail.plan_status == "COMPLETED" and "制作最小原型" in detail.plan_text
         assert "视觉参考板" not in detail.plan_text and not detail.runs
+    finally:
+        await service.close()
+
+
+async def test_fresh_project_plan_recollects_for_answers_and_replaces_dossier(monkeypatch, tmp_path):
+    from agent import project_research as research
+
+    collected = []
+
+    async def collect(topic, **kwargs):
+        collected.append(topic)
+        return research.ResearchPacket(topic=topic, facts=[research.EvidenceFact(
+            fact=f"资料{len(collected)}", quote="计数器", url="https://example.org/counter",
+            kind="web", version="1", accessed_at="2026-12-26",
+        )])
+
+    async def review(topic, **kwargs):
+        return research.ReviewOutput(accepted_ids=[1]), {}, "qwen"
+
+    async def ask(system, data, *, stage, schema):
+        assert stage == "plan"
+        fact = data["已有调研"]["accepted_facts"][0]["fact"]
+        return json.dumps(dict(applications={}, steps=[dict(task=fact, check="点击后加一")], trial="试用")), {}
+
+    setup_provider(monkeypatch, [])
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    service, store = service_at(tmp_path)
+    try:
+        item = store.create_work_item("t", "u", "new", "设计新的计数器")
+        updated = item.original_text + "\n\n### 用户开工前确认\n- 平台？手机"
+        for version, goal in enumerate((item.original_text, updated), 1):
+            store.update_work_item("t", "u", item.task_id, goal=goal, next_step="")
+            spec = dict(task_id=item.task_id, research=True, skills=False, examples=False, fresh=version == 2)
+            run = await service.start_run(StartRunRequest(
+                "t", "u", item.session_id, f"plan-{version}", goal, origin_planet="sun", metadata={"project_plan": spec},
+            ))
+            async for _ in service.stream_events(EventStreamRequest(
+                    tenant_id="t", user_id="u", session_id=item.session_id, request_id="events", run_id=run.run_id)):
+                pass
+            detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "lookup", item.task_id))
+            assert detail.plan_status == "COMPLETED" and f"资料{version}" in detail.plan_text
+            dossier = research.load_research_dossier(tmp_path / "research-dossiers" / f"{item.task_id}.json")
+            assert (dossier["research_version"], dossier["run_id"], dossier["topic"]) == (version, run.run_id, goal)
+        assert collected == [item.original_text, updated]
     finally:
         await service.close()
 

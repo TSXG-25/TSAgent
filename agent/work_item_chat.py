@@ -146,7 +146,7 @@ class WorkItemChat:
             persist("preparing", {"sources": list(kinds)})
             topic = public_topic.strip() or redact_sensitive_text(item.goal.strip() or item.original_text)
             try:
-                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds)
+                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds, fresh=bool(spec.get("fresh")))
             except (ModelOutputError, httpx.HTTPError) as exc:
                 # Optional material may fail. Tell the planner what is missing and why.
                 reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)

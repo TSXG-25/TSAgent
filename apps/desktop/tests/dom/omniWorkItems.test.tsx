@@ -587,32 +587,64 @@ test("Work continues directly, preserves drafts, lazily opens history and reveal
   await waitFor(() => expect(history.querySelector(".wi-delivery-card")).toBeTruthy());
 });
 
-test("plan confirmation carries recommended choices, overrides and notes separately from the approved plan", async () => {
+async function answeredPlan() {
   const { service, mount } = await setup();
   const read = service.getWorkItem.bind(service);
   vi.spyOn(service, "getWorkItem").mockImplementation(async request => {
     const detail = await read(request);
-    if (detail.plan) detail.plan.questions = [
+    if (detail.plan?.prompt === "New layout") detail.plan.questions = [
       { question: "主题？", options: ["浅色", "深色"], default: "浅色" },
       { question: "布局？", options: ["单栏", "双栏"], default: "单栏" },
     ];
     return detail;
   });
   const confirm = vi.spyOn(service, "confirmWorkItem");
+  const dispatch = vi.spyOn(service, "startWorkItem");
   mount();
   await screen.findByRole("option", { name: /Project A/ });
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "New layout" } });
   fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.click(screen.getByLabelText(t("wi.skillsOpt")));
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText(t("wi.questions"));
   expect((screen.getByRole("radio", { name: /浅色/ }) as HTMLInputElement).checked).toBe(true);
   fireEvent.click(screen.getByRole("radio", { name: "深色" }));
-  fireEvent.change(screen.getByLabelText("主题？ " + t("wi.answerNote")), { target: { value: " 低对比 " } });
+  const note = screen.getByLabelText("主题？ " + t("wi.answerNote"));
+  fireEvent.change(note, { target: { value: " 低对比 " } });
+  expect(fireEvent.keyDown(note, { key: "Enter" })).toBe(false);
+  expect(confirm).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText(t("wi.direction")), { target: { value: "保留导航" } });
+  const answers = "- 主题？ 深色 — 低对比\n- 布局？ 单栏\n- " + t("wi.extra") + " — 保留导航";
+  return { service, read, confirm, dispatch, answers };
+}
+
+test("plan confirmation carries recommended choices, overrides and notes separately from the approved plan", async () => {
+  const { read, confirm, answers } = await answeredPlan();
   fireEvent.click(button(t("wi.confirmWork")));
   await screen.findByText(t("wi.passed"));
   const request = confirm.mock.calls[0]![0];
   expect(request.goal).not.toContain("深色");
-  expect(request.clarifications).toBe("- 主题？ 深色 — 低对比\n- 布局？ 单栏\n- " + t("wi.extra") + " — 保留导航");
+  expect(request.clarifications).toBe(answers);
   expect((await read(request)).item.goal).toBe(request.goal + "\n\n### 用户开工前确认\n" + request.clarifications);
+});
+
+test("research again saves the answers and opens a fresh plan without dispatching Codex", async () => {
+  const { service, read, confirm, dispatch, answers } = await answeredPlan();
+  const [item] = await service.listWorkItems();
+  const revise = vi.spyOn(service, "reviseWorkItemGoal");
+  const start = vi.spyOn(service, "startRun");
+  const newGoal = "New layout\n\n### " + t("wi.confirmedAnswers") + "\n" + answers;
+  fireEvent.click(button(t("wi.researchAgain")));
+  await waitFor(() => expect(document.querySelector(".wi-plan-body")?.textContent).toContain("低对比"));
+  expect(revise).toHaveBeenCalledExactlyOnceWith({
+    taskId: item!.taskId, workspaceId: "repo-a", newGoal, revisionNote: item!.nextStep,
+  });
+  expect(start).toHaveBeenCalledExactlyOnceWith({
+    sessionId: item!.sessionId, originPlanet: "sun", requestText: newGoal,
+    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, fresh: true } },
+  });
+  expect((await read(item!)).item.goal).toBe(newGoal);
+  expect(screen.queryByText(t("wi.questions"))).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
 });

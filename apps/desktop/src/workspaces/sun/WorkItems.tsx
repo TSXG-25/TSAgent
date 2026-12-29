@@ -121,6 +121,14 @@ export function WorkItemList({ ctx, onChange, selected, running, revision }: Pro
 const choices = ["deepseek-flash", "kimi-k3", "qwen3.8-max"].map(m => <option key={m}>{m}</option>);
 const preparing = ["research", "skills", "examples"] as const;
 
+async function startPlan(service: RunCtx["service"], work: WorkItemSummary, requestText: string, options: Record<string, unknown>) {
+  const run = await service.startRun({
+    sessionId: work.sessionId, originPlanet: "sun", requestText,
+    metadata: { project_plan: { task_id: work.taskId, ...options } },
+  });
+  return workItemLink(work.taskId) + "&planning=" + encodeURIComponent(run.runId);
+}
+
 export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, improve }: Props & {
   workspaces: WorkspaceSummary[];
   detail?: WorkItemDetail;
@@ -181,14 +189,10 @@ export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, imp
         taskId: item.taskId, newGoal: text, workspaceId, rewindRunId: retry?.runId, improveRunId: improve?.runId, revisionNote: item.nextStep,
       }) : await service.createWorkItem({ originalText: text, workspaceId, initializeGit, requestId: request.current });
       if (plan) {
-        const run = await service.startRun({
-          sessionId: work.sessionId, originPlanet: "sun", requestText: text.trim(),
-          metadata: { project_plan: {
-            task_id: work.taskId, research: !!options.research, skills: !!options.skills, examples: !!options.examples,
-            ...(flash && { public_topic: topic.trim(), flash_design_review: true, planner, coordinator, allow_ogrouter: gateway }),
-          } },
-        });
-        navigate(workItemLink(work.taskId) + "&planning=" + encodeURIComponent(run.runId));
+        navigate(await startPlan(service, work, text.trim(), {
+          research: !!options.research, skills: !!options.skills, examples: !!options.examples,
+          ...(flash && { public_topic: topic.trim(), flash_design_review: true, planner, coordinator, allow_ogrouter: gateway }),
+        }));
       } else navigate(workItemLink(work.taskId));
       close?.(); onChange();
     } catch (e) { setError(message(e)); }
@@ -280,9 +284,10 @@ function CodexSelection({ ctx }: { ctx: RunCtx }) {
   return <strong>{label}</strong>;
 }
 
-function Confirmation({ ctx, detail, busy, submit, edit }: {
+function Confirmation({ ctx, detail, busy, submit, edit, research }: {
   ctx: RunCtx;
   detail: WorkItemDetail; busy: boolean; submit: (scope: WorkItemScope) => void; edit: () => void;
+  research: (newGoal: string) => void;
 }) {
   const { item, plan } = detail;
   const [paths, setPaths] = useState((plan!.paths?.length ? plan!.paths : item.allowedPaths).join("\n"));
@@ -290,9 +295,8 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
   const [managed, setManaged] = useState(true);
   const questions = plan!.questions ?? [];
   const allowedPaths = paths.split("\n").map(s => s.trim()).filter(Boolean);
-  return <form className="wi-work-card" onSubmit={e => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
+  function collectAnswers(element: HTMLFormElement) {
+    const form = new FormData(element);
     const answers = questions.map((q, i) => {
       const note = String(form.get("note-" + i)).trim();
       const choice = form.get("choice-" + i);
@@ -300,8 +304,15 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
     });
     const extra = String(form.get("direction")).trim();
     if (extra) answers.push("- " + t("wi.extra") + " — " + extra);
-    submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: answers.join("\n"),
+    return answers.join("\n");
+  }
+  return <form className="wi-work-card" onSubmit={e => {
+    e.preventDefault();
+    submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: collectAnswers(e.currentTarget),
       allowedPaths, verificationCommand: command.trim(), aeliaManaged: managed, planRunId: plan!.runId });
+  }} onKeyDown={e => {
+    if (e.target instanceof HTMLInputElement && e.target.type === "text" &&
+        e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault();
   }}>
     <fieldset disabled={busy}>
       <h3>{t("wi.reviewPlan")}</h3>
@@ -332,6 +343,11 @@ function Confirmation({ ctx, detail, busy, submit, edit }: {
       </details>
       <div className="wi-actions">
         <button type="button" className="btn secondary" onClick={edit}>{t("wi.editPlan")}</button>
+        <button type="button" className="btn secondary" onClick={e => {
+          const base = plan!.prompt || item.goal || item.originalText;
+          const answers = collectAnswers(e.currentTarget.form!);
+          research(answers ? base + "\n\n### " + t("wi.confirmedAnswers") + "\n" + answers : base);
+        }}>{t("wi.researchAgain")}</button>
         <button className="btn primary" disabled={!allowedPaths.length || !command.trim()}>{t("wi.confirmWork")}</button>
       </div>
     </fieldset>
@@ -522,6 +538,18 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
     });
   }
 
+  async function researchAgain(newGoal: string) {
+    await perform(async () => {
+      const work = await service.reviseWorkItemGoal({
+        taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
+      });
+      const link = await startPlan(service, work, newGoal, {
+        research: true, fresh: true, skills: !!plan!.options?.skills, examples: !!plan!.options?.examples,
+      });
+      if (mounted.current) navigate(link);
+    });
+  }
+
   const adopted = data?.verifications.find(v => v.runId === data.item.adoptedVerificationRunId);
   const attempt = linkedRun ? data?.runs.find(r => r.runId === linkedRun) : data?.runs[0];
   const receipt = attempt && data?.verifications.find(v => v.runId === attempt.runId);
@@ -582,7 +610,8 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
         <WorkBrief key={draft?.retry?.runId ?? plan?.runId ?? taskId} detail={data} workspaces={workspaces} ctx={ctx}
           retry={draft?.retry} improve={draft?.improve} onChange={refresh} close={draft ? () => setDraft(undefined) : undefined} />
       </>}
-      {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy} submit={confirm} edit={() => setDraft({})} />}
+      {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy}
+        submit={confirm} research={researchAgain} edit={() => setDraft({})} />}
       {showResult && !linkedRun && data.runs.slice(1).reverse().map(round =>
         <EarlierRound key={round.runId} ctx={ctx} attempt={round} detail={data} />)}
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>

@@ -5,7 +5,7 @@ import json
 import argparse
 from pathlib import Path
 
-from agent.desktop_trial import exclusive_trial, save
+from agent.visual_review import exclusive_lock as exclusive_trial, save_json_atomic as save
 from agent.project_research import ResearchBrief, visual_search
 from evals.aelia.lantern.run import check_vision
 

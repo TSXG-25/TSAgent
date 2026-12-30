@@ -8,7 +8,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from agent import project_research as pr, visual_browser as vb
-from agent.desktop_trial import digest
+from agent.visual_review import sha256_bytes as digest
 from evals.aelia.lantern import research as mini
 
 

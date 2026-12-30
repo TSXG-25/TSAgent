@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from agent.local_qwen import metrics
-from agent.desktop_trial import digest, exclusive_trial, save
+from agent.visual_review import exclusive_lock as exclusive_trial, save_json_atomic as save, sha256_bytes as digest
 from agent.project_planning import Proposal, Review, _ask, decide_assignment, planning_context
 from agent.project_decision import Decision
 from evals.aelia.lantern.project import prepare_item, read

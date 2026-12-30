@@ -8,7 +8,7 @@ from PIL import Image, ImageChops
 from pydantic import BaseModel, Field
 
 from agent.desktop import local_vision
-from agent.desktop_trial import digest, save
+from agent.visual_review import save_json_atomic as save, sha256_bytes as digest
 from evals.aelia.lantern.project import read
 
 STATES = {"open": 0, "bought": 1, "saved": 3, "withdrawn": 4}

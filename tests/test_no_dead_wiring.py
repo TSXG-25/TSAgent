@@ -37,6 +37,7 @@ WIRED_SYMBOLS = {
     "enforce_blackhole_isolation": "memory/long_term.py",
     "record_failure_lesson": "memory/long_term.py",
     "recall_failure_lessons": "memory/long_term.py",
+    "review_web_candidate": "visual_review.py",
 }
 
 SAME_FILE_WIRED = {
@@ -47,7 +48,7 @@ SAME_FILE_WIRED = {
     "verify_baseline_check": "service/codex_work_item.py",
 }
 
-DELETED_MODULES = ("aesthetic.py", "duty.py")
+DELETED_MODULES = ("aesthetic.py", "duty.py", "desktop_trial.py", "freefall_trial.py")
 
 
 def _production_files() -> list[Path]:

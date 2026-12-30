@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from agent.desktop_trial import save
+from agent.visual_review import save_json_atomic as save
 from agent.runtime_store.sqlite import SqliteRuntimeStore
 from agent.service.contracts import EventStreamRequest, StartWorkItemRequest, WorkItemLookupRequest
 from agent.service.errors import AgentServiceError, ServiceErrorCode

@@ -3,7 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from agent.desktop_trial import digest, save
+from agent.visual_review import save_json_atomic as save, sha256_bytes as digest
 from agent.project_decision import decide
 from agent.project_planning import Proposal, Review, design, planning_context, review_design
 from evals.aelia.lantern.project import read

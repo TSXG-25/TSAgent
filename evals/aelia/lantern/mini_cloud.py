@@ -9,7 +9,7 @@ from contextlib import closing
 from pydantic import BaseModel
 
 from agent import flash_budget, project_cloud
-from agent.desktop_trial import digest, save
+from agent.visual_review import save_json_atomic as save, sha256_bytes as digest
 from agent.security import redact_sensitive_text
 
 KEYS = ("DEEPSEEK_API_KEY", "OGROUTER_API_KEY")

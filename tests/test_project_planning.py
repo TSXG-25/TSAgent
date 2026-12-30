@@ -195,9 +195,10 @@ def test_chat_plan_for_existing_item(monkeypatch, tmp_path):
 
 
 def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path, caplog):
+    from PIL import Image
     from agent.project_planning import decide_assignment
     from evals.aelia.lantern.run import check_vision
-    from agent.desktop_trial import assess
+    from agent.visual_review import CaptureTelemetry, evaluate_visual_screenshots
 
     caplog.set_level("INFO", logger="aelia.inference")
 
@@ -223,7 +224,7 @@ def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path,
             '{"color":"blue"}', '{"action":"plan","reason":"需调研"}', '{"skills":["card-roguelike"],"public_skill":"","facts":[]}',
             '{"goal":"game","applications":{"card-roguelike":"成长"},"steps":[{"task":"试用","check":"有两条路"}],"trial":"选择路线"}',
             '{"action":"dispatch","reason":"ready","brief":"implement"}',
-            '{"action":"pass","finding":"clean","check":"clear"}',
+            '{"verdict":"pass","summary":"clean","defects":[]}',
         ][len(sent)-1]
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "model":json["model"], "choices":[{"finish_reason":"stop","message":{"content":content}}]})
@@ -234,16 +235,18 @@ def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path,
     item = WorkItemRecord("game", "s", "idea", "goal", "", None, "", "", "", "", "", ("index.html",), True, "verify")
     asyncio.run(check_vision())
     asyncio.run(decide_assignment(item, ["index.html"], ""))
-    (tmp_path / "trial.json").write_text("{}")
-    (tmp_path / "opening.png").write_bytes(b"fixture")
-    asyncio.run(assess(tmp_path, {"evidence":{"opening":{"frame":"opening.png"}},"sha256":"test"}, {}))
+    init_png = tmp_path / "initial.png"
+    act_png = tmp_path / "active.png"
+    Image.new("RGB", (64, 48), "blue").save(init_png)
+    Image.new("RGB", (64, 48), "green").save(act_png)
+    asyncio.run(evaluate_visual_screenshots(init_png, act_png, goal="goal", telemetry=CaptureTelemetry()))
     assert limits == [256, 2048, 1024, 4096, 2048, 1536]
     calls = [json.loads(r.message) for r in caplog.records if r.name == "aelia.inference"]
     assert [r["stage"] for r in calls] == ["preflight", "assignment", "skills", "plan", "assignment", "review"]
     assert all(r["elapsed_ms"] >= 0 and r["finish_reason"] == "stop" for r in calls)
     vision, initial, selection, proposal, assignment, review = sent
     assert "plan" in initial["properties"]["action"]["enum"]
-    assert "action" in review["required"]
+    assert "verdict" in review["required"]
     assert "color" in vision["required"]
     assert "card-roguelike" in selection["properties"]["skills"]["items"]["enum"]
     assert "trial" in proposal["required"]

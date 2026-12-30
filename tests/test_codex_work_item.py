@@ -920,8 +920,9 @@ def test_failed_save_keeps_worktree(tmp_path, project, monkeypatch):
 
 @pytest.mark.parametrize("cloud_plan", [False, True])
 def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, cloud_plan):
+    from PIL import Image
     from tests.test_project_planning import research_reply
-    from agent import desktop_trial
+    from agent import visual_review
     from tests.test_ha_r1_harness import setup_provider
     setup_provider(monkeypatch, [])
     stages = []
@@ -930,14 +931,61 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
     git(project, "add", "index.html")
     git(project, "commit", "-qm", "game")
     stub = tmp_path / "bin" / "codex"
-    stub.write_text(stub.read_text().replace("    Path('app.txt').write_text(value",
-        "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value"))
+    stub.write_text(
+        stub.read_text()
+        .replace(
+            "    if 'FIX-LAYOUT' in prompt:\n        assert old == 'v2', old",
+            "    if 'FIX-LAYOUT' in prompt:\n"
+            "        images = [item for item in turn['input'] if item.get('type') == 'localImage']\n"
+            "        assert len(images) == 2 and all(item['path'].endswith('.png') and Path(item['path']).is_file() for item in images), images\n"
+            "        assert old == 'v2', old",
+        )
+        .replace(
+            "    Path('app.txt').write_text(value",
+            "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value",
+        )
+    )
     frames = []
 
-    async def trial(html, folder, *, prior, cancellation, design):
-        assert "视觉参考板" in design
-        frames.append((html,prior))
-        return {"complete":True,"evidence":{}}, {"seed":{"finding":html.decode()}}, "fix","FIX-LAYOUT"
+    async def fake_review(
+        base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit,
+        visual_criteria=(), visual_check_actions=None, vision_model="", cache_dir=None, allocation=None,
+    ):
+        assert "视觉参考板" in goal
+        cand_text = (candidate_root / "index.html").read_text().strip()
+        base_text = (base_root / "index.html").read_text().strip()
+        frames.append((cand_text, base_text))
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for name, color in (
+            ("before-initial.png", "navy"),
+            ("before-active.png", "blue"),
+            ("after-initial.png", "teal"),
+            ("after-active.png", "green"),
+        ):
+            Image.new("RGB", (64, 48), color).save(output_dir / name)
+        return visual_review.VisualReviewResult(
+            status="fix",
+            summary=f"发现布局问题（{cand_text}）",
+            defects=[visual_review.VisualDefect(
+                severity="blocking", dimension="craft", screen="initial",
+                issue=f"FIX-LAYOUT:{cand_text}", fix_hint="修复文字裁切",
+            )],
+            telemetry={"page_errors": [], "console_errors": [], "failed_assets": []},
+            screenshots={
+                "before_initial": "before-initial.png",
+                "before_active": "before-active.png",
+                "after_initial": "after-initial.png",
+                "after_active": "after-active.png",
+            },
+            base_commit=base_commit,
+            candidate_commit=candidate_commit,
+            model="local_vision",
+            rework_feedback=f"FIX-LAYOUT ({cand_text}): 修复文字裁切",
+            rework_images=[
+                str((output_dir / "after-initial.png").resolve()),
+                str((output_dir / "after-active.png").resolve()),
+            ],
+        )
 
     async def ask(system, data, *, stage, schema, allocation=None):
         stages.append(stage)
@@ -961,7 +1009,7 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
     monkeypatch.setattr("agent.project_planning.research", research)
     monkeypatch.setattr("agent.project_cloud.ask", coordinate)
     monkeypatch.setattr("agent.project_planning._ask", ask)
-    monkeypatch.setattr(desktop_trial, "play_candidate", trial)
+    monkeypatch.setattr(visual_review, "review_web_candidate", fake_review)
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -990,19 +1038,132 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
 
             first = await launch("first")
             assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
-            trial_handle = await launch("trial",trial_run_id=first["run_id"])
-            assert (await launch("again",trial_run_id=first["run_id"]))["run_id"] == trial_handle["run_id"]
+            # Auto visual review deduplicates with explicit trial_run_id request
+            trial_handle = await launch("trial", trial_run_id=first["run_id"])
+            assert (await launch("again", trial_run_id=first["run_id"]))["run_id"] == trial_handle["run_id"]
             async with asyncio.timeout(25):
                 while service._runs:
                     await asyncio.sleep(.05)
+            errs = [(k, repr(v), repr(v.__cause__)) for k, v in service._task_errors.items()]
             if cloud_plan:
                 # Initial dispatch uses the adopted decision, only repair gets new feedback.
-                assert stages == ["skills", "flash_research", "flash_design", "flash_review", "coordination", "assignment"]
+                assert stages == ["skills", "flash_research", "flash_design", "flash_review", "coordination", "assignment"], (stages, frames, errs)
             else:
-                assert stages == ["skills", "plan", "assignment", "assignment"]
-            assert frames == [(b"v2",{}), (b"v4",{"seed":{"finding":"v2"}})], service._task_errors
-            assert len(store.list_work_item_verifications(TENANT,key)) == 2
+                assert stages == ["skills", "plan", "assignment", "assignment"], (stages, frames, errs)
+            assert frames == [("v2", "original"), ("v4", "original")], service._task_errors
+            assert len(store.list_work_item_verifications(TENANT, key)) == 2
             assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id is None
+            arts = await rpc(dispatcher, "list_artifacts", session_id=trial_handle["session_id"], run_id=trial_handle["run_id"])
+            assert arts["ok"]
+            ids = {a["artifact_id"] for a in arts["result"]}
+            assert ids == {
+                f"visual-before_initial-{trial_handle['run_id']}",
+                f"visual-before_active-{trial_handle['run_id']}",
+                f"visual-after_initial-{trial_handle['run_id']}",
+                f"visual-after_active-{trial_handle['run_id']}",
+            }
+            preview = await rpc(
+                dispatcher, "read_artifact_preview",
+                session_id=trial_handle["session_id"], run_id=trial_handle["run_id"],
+                artifact_id=f"visual-after_initial-{trial_handle['run_id']}",
+            )
+            assert preview["ok"] and preview["result"]["result"] == "ok", preview
+            assert preview["result"]["mime"] == "image/png" and preview["result"]["data_b64"]
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypatch):
+    from PIL import Image
+    from agent import visual_review
+
+    (project / "index.html").write_text("original")
+    git(project, "add", "index.html")
+    git(project, "commit", "-qm", "web-init")
+    stub = tmp_path / "bin" / "codex"
+    stub.write_text(
+        stub.read_text()
+        .replace(
+            "    if 'FIX-LAYOUT' in prompt:\n        assert old == 'v2', old",
+            "    if 'FIX-LAYOUT' in prompt:\n"
+            "        images = [item for item in turn['input'] if item.get('type') == 'localImage']\n"
+            "        assert len(images) == 2 and all(item['path'].endswith('.png') for item in images), images\n"
+            "        assert old == 'v2', old",
+        )
+        .replace(
+            "    Path('app.txt').write_text(value",
+            "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value",
+        )
+    )
+    calls = []
+
+    async def fake_review(
+        base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit, **kwargs,
+    ):
+        calls.append((candidate_root / "index.html").read_text().strip())
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("before-initial.png", "before-active.png", "after-initial.png", "after-active.png"):
+            Image.new("RGB", (40, 30), "gray").save(output_dir / name)
+        return visual_review.VisualReviewResult(
+            status="fix",
+            summary="首屏按钮裁切",
+            defects=[visual_review.VisualDefect(
+                severity="blocking", dimension="craft", screen="initial",
+                issue="FIX-LAYOUT", fix_hint="调整按钮宽度",
+            )],
+            screenshots={
+                "before_initial": "before-initial.png",
+                "before_active": "before-active.png",
+                "after_initial": "after-initial.png",
+                "after_active": "after-active.png",
+            },
+            base_commit=base_commit,
+            candidate_commit=candidate_commit,
+            model="local_vision",
+            rework_feedback="FIX-LAYOUT: 调整按钮宽度",
+            rework_images=[
+                str((output_dir / "after-initial.png").resolve()),
+                str((output_dir / "after-active.png").resolve()),
+            ],
+        )
+
+    monkeypatch.setattr(visual_review, "review_web_candidate", fake_review)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="web"))["result"]
+            confirm_res = await rpc(
+                dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
+                goal="produce v2", allowed_paths=["."], verification_command="python tests/verify.py",
+                aelia_managed=False,
+            )
+            assert confirm_res["ok"], confirm_res
+            first = (await rpc(
+                dispatcher, "start_work_item", task_id=item["task_id"], request_id="direct-1", approved_model="codex",
+            ))["result"]
+            assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+            assert calls == []  # Direct mode does not auto-trigger visual review
+
+            trial = (await rpc(
+                dispatcher, "start_work_item", task_id=item["task_id"], request_id="manual-trial",
+                approved_model="codex", trial_run_id=first["run_id"],
+            ))["result"]
+            assert (await stopped_run(dispatcher, trial))["status"] == "FAILED_TERMINAL"
+            assert calls == ["v2"]
+
+            rework = (await rpc(
+                dispatcher, "start_work_item", task_id=item["task_id"], request_id="manual-fix",
+                approved_model="codex", feedback_run_id=first["run_id"], visual_feedback="FIX-LAYOUT: 调整按钮宽度",
+            ))["result"]
+            rework_done = await stopped_run(dispatcher, rework)
+            assert rework_done["status"] == "COMPLETED", rework_done.get("failure_summary") or rework_done.get("output")
+            assert len(store.list_work_item_verifications(TENANT, item["task_id"])) == 2
         finally:
             await dispatcher.close()
             store.close()

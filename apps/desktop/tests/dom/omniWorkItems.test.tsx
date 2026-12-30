@@ -1153,3 +1153,80 @@ test("delivery card clearly distinguishes unadopted vs applied-to-folder status"
   await screen.findByText(t("wi.appliedToFolder"));
   expect(screen.queryByText(t("wi.unadopted"))).toBeNull();
 });
+
+test("delivery card exposes manual visual review and renders Before/After comparison with visual rework", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "优化游戏界面" });
+  await service.confirmWorkItem({
+    taskId: item.taskId, goal: "优化游戏界面", workspaceId: "repo-a", allowedPaths: ["."],
+    verificationCommand: "pytest", aeliaManaged: false,
+  });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
+  const detail = await service.getWorkItem(item);
+  const codingRun = detail.runs[0]!;
+  const startWork = vi.spyOn(service, "startWorkItem");
+
+  // 1) Before visual review exists, manual "视觉审图" button is visible for "." scope
+  mount(workItemLink(item.taskId));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.visualReview") }));
+  await waitFor(() => expect(startWork).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: item.taskId, trialRunId: codingRun.runId, approvedModel: "codex",
+  })));
+
+  // 2) Once visual review finishes (and is newer than codingRun in detail.runs),
+  //    the main delivery card stays on codingRun, renders Before/After 2x2 images, and offers visual rework.
+  cleanup();
+  startWork.mockClear();
+  const trialRun = {
+    runId: "run-visual-1",
+    sessionId: codingRun.sessionId,
+    status: "failed" as const,
+    updatedAt: "2026-12-31T01:00:00Z",
+    progress: {
+      stage: "review", calls: 0, files: [], plan: "", parent: "", commit: detail.verifications[0]!.candidateCommit,
+      error: "", detail: "首屏按钮文字重叠，请下移 16px", retryAt: "", trial: codingRun.runId,
+    },
+  };
+  vi.spyOn(service, "getWorkItem").mockResolvedValue({
+    ...detail,
+    runs: [trialRun, codingRun],
+  });
+  const realGetRun = service.getRun.bind(service);
+  vi.spyOn(service, "getRun").mockImplementation(async req => {
+    if (req.runId === trialRun.runId) {
+      return {
+        tenantId: "t", sessionId: trialRun.sessionId, runId: trialRun.runId, status: "failed",
+        createdAt: "now", updatedAt: "now", currentRevision: 1,
+        output: { text: "### 视觉审图发现需修复的明显缺陷\n\n首屏按钮文字重叠", evidenceIds: [], artifactIds: [] },
+      };
+    }
+    return realGetRun(req);
+  });
+  vi.spyOn(service, "listArtifacts").mockImplementation(async req => {
+    if (req.runId === trialRun.runId) {
+      return ["before_initial", "after_initial", "before_active", "after_active"].map(role => ({
+        artifactId: `visual-${role}-${trialRun.runId}`, artifactType: "visual_review_screenshot",
+        reference: `artifact://t/${trialRun.runId}/visual-${role}-${trialRun.runId}`,
+        digest: "sha", producerRunId: trialRun.runId, stageId: "visual_review", verified: true, createdAt: "now",
+      }));
+    }
+    return [];
+  });
+  vi.spyOn(service, "readArtifactPreview").mockResolvedValue({
+    result: "ok", mime: "image/png", dataB64: "iVBORw0KGgo=", sizeBytes: 8,
+  });
+
+  mount(workItemLink(item.taskId));
+  await screen.findByText(t("wi.visualCompare"));
+  await waitFor(() => expect(document.querySelectorAll(".wi-visual-cell img")).toHaveLength(4));
+  expect(screen.getByText(/首屏按钮文字重叠/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: t("wi.visualRework") }));
+  // Direct mode opens authorization bar before calling startWorkItem
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.authorize") }));
+  await waitFor(() => expect(startWork).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: item.taskId,
+    feedbackRunId: codingRun.runId,
+    visualFeedback: "首屏按钮文字重叠，请下移 16px",
+  })));
+});

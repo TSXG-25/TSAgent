@@ -3,7 +3,7 @@ import asyncio
 from pathlib import Path
 import sys
 
-from agent.desktop_trial import save
+from agent.visual_review import save_json_atomic as save
 from agent.project_planning import plan_research
 
 TOPIC = "暖色纸面风格卡牌肉鸽游戏的商店界面，商品售价、可用金币与存款利息的视觉层次。"

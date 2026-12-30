@@ -950,6 +950,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       ...(request.visionModel && { vision_model: request.visionModel }),
       ...(request.resumeRunId && { resume_run_id: request.resumeRunId }),
       ...(request.verificationCommand && { verification_command: request.verificationCommand }),
+      ...(request.visualFeedback && { visual_feedback: request.visualFeedback }),
       approved_model: request.approvedModel, feedback_run_id: request.feedbackRunId ?? "",
     }));
   }

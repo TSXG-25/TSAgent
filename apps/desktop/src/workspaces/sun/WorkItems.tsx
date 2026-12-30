@@ -700,13 +700,14 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   }
 
   const adopted = data?.verifications.find(v => v.runId === data.item.adoptedVerificationRunId);
-  const attempt = linkedRun ? data?.runs.find(r => r.runId === linkedRun) : data?.runs[0];
+  const latestCoding = data?.runs.find(r => !r.progress?.trial) ?? data?.runs[0];
+  const attempt = linkedRun ? data?.runs.find(r => r.runId === linkedRun) : latestCoding;
   const receipt = attempt && data?.verifications.find(v => v.runId === attempt.runId);
   // An automatic repair can fail before producing a new candidate.
-  const target = receipt ?? (attempt === data?.runs[0] ? data?.verifications[0] : undefined);
+  const target = receipt ?? (attempt === latestCoding ? data?.verifications[0] : undefined);
   const item = data?.item;
   const progress = attempt?.progress;
-  const trial = attempt && data?.runs.find(r => r.progress?.trial === attempt.runId);
+  const trial = attempt && !attempt.progress?.trial ? data?.runs.find(r => r.progress?.trial === attempt.runId) : undefined;
   const recovered = attempt && data?.runs.find(r => r.progress?.parent === attempt.runId);
   const active = data?.runs.find(r => ["active", "pending", "cancelling", "blocked"].includes(r.status));
   const planning = plan && ["active", "pending", "cancelling", "blocked"].includes(plan.status);
@@ -733,7 +734,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   const showAttempt = attempt && !draft && !showReview && !planning && !awaitingPlan;
   const showResult = showAttempt && (linkedRun || confirmed);
   const retryable = attempt?.baseCommit && attempt.prompt && !isRunning;
-  function launch(options: Pick<WorkItemDispatch, "feedbackRunId" | "resumeRunId" | "trialRunId" | "verificationCommand"> = {}) {
+  function launch(options: Pick<WorkItemDispatch, "feedbackRunId" | "resumeRunId" | "trialRunId" | "verificationCommand" | "visualFeedback"> = {}) {
     const { resumeRunId, trialRunId, verificationCommand } = options;
     const request: WorkItemDispatch = { taskId, requestId: crypto.randomUUID(), ...options,
       approvedModel: item?.aeliaManaged ? "aelia" : "codex",
@@ -809,16 +810,17 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       </>}
       {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy}
         submit={confirm} research={researchAgain} clarify={submitClarification} revisePlan={updatePlanWithEdits} edit={() => setDraft({})} />}
-      {showResult && !linkedRun && data.runs.slice(1).reverse().map(round =>
+      {showResult && !linkedRun && data.runs.filter(r => r.runId !== attempt?.runId && !r.progress?.trial).reverse().map(round =>
         <EarlierRound key={round.runId} ctx={ctx} attempt={round} detail={data} />)}
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>
         {attempt.prompt && <RoundPrompt text={attempt.prompt} />}
-        {active && active.runId !== attempt.runId && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
+        {active && active.runId !== attempt.runId && !active.progress?.trial && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
         {attempt.status === "blocked" && <CodexInteraction ctx={ctx} attempt={attempt} refresh={refresh} />}
         <WorkItemResult ctx={ctx} attempt={attempt} onStage={activeId === attempt.runId ? reportStage : undefined}
-          root={item.repositoryRoot} receipt={receipt} adopted={item.adoptedVerificationRunId === receipt?.runId}>
+          root={item.repositoryRoot} receipt={receipt} adopted={item.adoptedVerificationRunId === receipt?.runId}
+          visualReview={trial}>
         {progress && <>
-          {attempt === data.runs[0] && !isRunning && !item.allowedPaths.includes(".") &&
+          {attempt === latestCoding && !isRunning && !item.allowedPaths.includes(".") &&
             (progress.stage === "awaiting_reply" || progress.error === "WORK_ITEM_SCOPE_VIOLATION") &&
             <button type="button" className="btn secondary" disabled={busy} onClick={() => void perform(async () => {
               await service.confirmWorkItem({ taskId, workspaceId: item.workspaceId, goal: item.goal, allowedPaths: ["."],
@@ -844,6 +846,12 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
             <button className="btn secondary" disabled={busy || isRunning} type="button" onClick={() => launch({ feedbackRunId: receipt.runId })}>{t("wi.rework")}</button>}
           {receipt.exitCode === 0 && <div className="wi-actions">
             <VersionActions ctx={ctx} item={item} runId={receipt.runId} disabled={busy || isRunning} perform={perform} />
+            {!trial && (item.allowedPaths.includes(".") || item.allowedPaths.includes("index.html")) &&
+              <button type="button" className="btn secondary" disabled={busy || isRunning}
+                onClick={() => launch({ trialRunId: attempt.runId })}>{t("wi.visualReview")}</button>}
+            {trial?.status === "failed" && trial.progress?.detail && !isRunning &&
+              <button type="button" className="btn secondary" disabled={busy}
+                onClick={() => launch({ feedbackRunId: attempt.runId, visualFeedback: trial.progress!.detail })}>{t("wi.visualRework")}</button>}
             <button className="btn secondary" type="button" disabled={busy || isRunning} onClick={() => setDraft({ improve: attempt })}>{t("wi.replan")}</button>
           </div>}
         </>}
@@ -902,14 +910,14 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
               <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
             </>}
           </dl>}
-            {receipt?.exitCode === 0 && attempt && item.allowedPaths.includes("index.html") && (trial ?
-              <Link to={workItemLink(taskId, trial.runId)}>{t("wi.trialReport")}</Link> :
+            {receipt?.exitCode === 0 && attempt && (item.allowedPaths.includes(".") || item.allowedPaths.includes("index.html")) && (trial ?
+              <Link to={workItemLink(taskId, trial.runId)}>{t("wi.visualReview")}</Link> :
               <><label>{t("wi.mentor")}<select disabled={busy || isRunning} value={vision} onChange={e => setVision(e.target.value)}>
                 <option value="">{t("wi.localOnly")}</option>{choices}
               </select></label>
               {vision && <small>{t("wi.shareWindow")} {vision !== "deepseek-flash" && t("wi.gateway")}</small>}
               <button type="button" className="btn secondary" disabled={busy || isRunning}
-                onClick={() => launch({ trialRunId: attempt.runId })}>{t(item.aeliaManaged ? "wi.managedTrial" : "wi.trial")}</button></>)}
+                onClick={() => launch({ trialRunId: attempt.runId })}>{t("wi.visualReview")}</button></>)}
         </div>
       </details>
     </>}

@@ -61,6 +61,7 @@ class CodexWorkItemAttempt:
     allow_external: bool = True
     thread_id: str = ''
     previous_answer: str = ''
+    visual_attachments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -403,7 +404,17 @@ async def _codex(
                             if key == 3 and attempt.previous_answer:
                                 text = "上一轮答复（仅作上下文）：" + attempt.previous_answer + "\n" + text
                             text = text.replace(attempt.repository_root, str(root))
-                            turn = {"threadId": thread_id, "input": [{"type": "text", "text": text}]}
+                            turn_input: list[dict[str, Any]] = [{"type": "text", "text": text}]
+                            allowed_img_root = Path(attempt.worktree_path).resolve().parent
+                            for img in attempt.visual_attachments[:2]:
+                                try:
+                                    img_path = Path(img).resolve()
+                                    if (img_path.is_file() and img_path.suffix.lower() == ".png"
+                                            and img_path.is_relative_to(allowed_img_root)):
+                                        turn_input.append({"type": "localImage", "path": str(img_path)})
+                                except OSError:
+                                    continue
+                            turn = {"threadId": thread_id, "input": turn_input}
                             if attempt.codex_reasoning_effort:
                                 turn["effort"] = attempt.codex_reasoning_effort
                             await send(id=4, method="turn/start", params=turn)
@@ -848,59 +859,130 @@ async def _execute_attempt(
     return receipt, answer, evidence, output
 
 
-async def _trial_attempt(view, attempt, cancellation):
-    from agent.desktop_trial import digest, exclusive_trial, play_candidate
+async def _trial_attempt(
+    view: DurableRuntimeStoreView, attempt: CodexWorkItemAttempt, cancellation: CancellationView,
+) -> None:
+    from agent.flash_budget import allocation_for_store
+    from agent.project_decision import Finding, triage_review_findings
+    from agent.visual_review import render_visual_review_markdown, review_web_candidate, sha256_bytes
 
-    folder = Path(attempt.worktree_path).parent / ("trial-" + attempt.trial_run_id)
-    html = await _git(Path(attempt.repository_root), "show", attempt.source_commit + ":index.html")
-    progress = {"calls": 0, "trial_run_id": attempt.trial_run_id, "resume_run_id": attempt.resume_run_id,
-                "commit": attempt.source_commit, "sha256": digest(html)}
+    output_dir = Path(attempt.worktree_path)
+    output_dir.mkdir(parents=True, exist_ok=True)
     records = view.store.work_item_progress(view.tenant_id, attempt.task_id)
-    prior_id = records[attempt.trial_run_id].get("review_run_id", "")
-    prior = records[prior_id]["reviews"] if prior_id else {}
-    _record(view, attempt, progress, "trial", prior_review_id=prior_id, prior_reviews=prior)
-    candidate_plan = records[attempt.trial_run_id].get("plan", "")
-    with exclusive_trial(folder):
-        trial, reviews, action, reason = await play_candidate(html, folder, prior=prior, cancellation=cancellation, design=candidate_plan+"\n"+attempt.goal)
-    if attempt.vision_model and trial.get("complete"):
-        from agent.desktop_trial import mentor_review
-        try:
-            progress["mentor"] = await await_interruptibly(
-                mentor_review(folder, trial, digest(html), attempt.vision_model), view=cancellation)
-        except (ValueError, PermissionError, httpx.HTTPError) as exc:
-            raise WorkItemExecutionError("VISION_REVIEW_UNAVAILABLE", str(exc)) from exc
-    # F5: grade review verdicts — reproducible defects on required milestones block delivery;
-    # subjective or under-evidenced asks stay advisory
-    if reviews:
-        from agent.desktop_trial import MILESTONES
-        from agent.project_decision import Finding, triage_review_findings
-        findings = []
-        for name, verdict in reviews.items():
-            if verdict.get("action") == "fix":
-                findings.append(Finding(
-                    detail=f"{name}：{verdict.get('finding', '')}。复测：{verdict.get('check', '')}",
-                    criterion=name,
-                    risk="none",
-                    evidence=str(verdict.get("frame") or ""),
-                ))
-            elif verdict.get("action") == "ask":
-                findings.append(Finding(
-                    detail=f"{name}：{verdict.get('finding', '') or '视觉证据不充分或涉及主观取舍'}",
-                    criterion="",
-                    risk="none",
-                    evidence=str(verdict.get("frame") or ""),
-                ))
-        confirmed = {name: name for name in MILESTONES}
+    candidate_state = records.get(attempt.trial_run_id, {})
+    prior_id = str(candidate_state.get("review_run_id") or "")
+    progress: dict[str, Any] = {
+        "calls": 0,
+        "trial_run_id": attempt.trial_run_id,
+        "resume_run_id": attempt.resume_run_id,
+        "commit": attempt.source_commit,
+        "base_commit": attempt.base_commit,
+        "prior_review_id": prior_id,
+    }
+    _record(view, attempt, progress, "trial", prior_review_id=prior_id)
+
+    plan_id = view.store.work_item_plan(view.tenant_id, attempt.user_id, attempt.task_id)
+    proposal = view.store.work_item_plan_proposal(view.tenant_id, plan_id) if plan_id else {}
+    visual_criteria = proposal.get("visual_criteria") or ()
+    visual_actions = proposal.get("visual_check_actions") or []
+    store_dir = Path(view.store.path).resolve().parent
+    repository = Path(attempt.repository_root)
+
+    async with AsyncExitStack() as stack:
+        tmp_dir = Path(stack.enter_context(TemporaryDirectory(prefix="tsagent-visual-"))).resolve()
+        base_root = tmp_dir / "base"
+        cand_root = tmp_dir / "candidate"
+        await _add_worktree(stack, repository, base_root, attempt.base_commit)
+        await _add_worktree(stack, repository, cand_root, attempt.source_commit)
+        result = await await_interruptibly(
+            review_web_candidate(
+                base_root,
+                cand_root,
+                output_dir,
+                goal=attempt.goal,
+                base_commit=attempt.base_commit,
+                candidate_commit=attempt.source_commit,
+                visual_criteria=visual_criteria,
+                visual_check_actions=visual_actions,
+                vision_model=attempt.vision_model,
+                cache_dir=store_dir,
+                allocation=allocation_for_store(view.store.path),
+            ),
+            view=cancellation,
+        )
+
+    if result.defects:
+        findings = [
+            Finding(
+                detail=f"[{d.dimension} · {d.screen}] {d.issue} → {d.fix_hint}",
+                criterion=d.dimension if d.severity == "blocking" else "",
+                risk="none",
+                evidence=d.screen,
+            )
+            for d in result.defects
+        ]
+        confirmed = {
+            "craft": "清晰与排版",
+            "design_quality": "整体协调",
+            "originality": "视觉要求一致性",
+            "functionality": "基础可见可用性",
+        }
         progress["triage"] = triage_review_findings(findings, confirmed).model_dump(mode="json")
-    _record(view, attempt, progress, "review" if trial.get("complete") else "trial_paused",
-            decision=action, detail=reason, evidence=trial["evidence"], reviews=reviews, experience=trial.get("experience"))
-    passed = action == "pass"
+
+    artifact_facts: list[ArtifactCommitFact] = []
+    for role, filename in result.screenshots.items():
+        file_path = output_dir / filename
+        if file_path.is_file():
+            artifact_facts.append(ArtifactCommitFact(
+                artifact_id=f"visual-{role}-{view.run_id}",
+                artifact_type="visual_review_screenshot",
+                reference=filename,
+                digest=sha256_bytes(file_path.read_bytes()),
+                producer_workflow_id="work_item_visual_review",
+                producer_stage_id="visual_review",
+                verified=True,
+                producer_task_id=attempt.task_id,
+            ))
+
+    rendered = render_visual_review_markdown(result)
+    rework_detail = result.rework_feedback or result.summary
+    _record(
+        view, attempt, progress, "review",
+        decision=result.status,
+        detail=rework_detail,
+        summary=result.summary,
+        screenshots=result.screenshots,
+        rework_images=result.rework_images,
+        telemetry=result.telemetry,
+        defects=[d.model_dump(mode="json") for d in result.defects],
+        vision_model=result.model,
+    )
+    ok = result.status in ("pass", "skipped")
     view.transition_run_with_event(
-        run_status="COMPLETED" if passed else "FAILED_TERMINAL", expected_status="RUNNING",
-        event_id=f"trial:{view.run_id}", event_type="run_completed" if passed else "run_failed",
-        timestamp=_timestamp(), payload={"candidate_commit":attempt.source_commit, "decision":action,
-            **({} if passed else {"failure_code":"TRIAL_UNVERIFIED", "failure_class":"trial", "failure_detail":reason})},
-        run_output={"text":reason, "evidence_ids":[], "artifact_ids":[]},
+        run_status="COMPLETED" if ok else "FAILED_TERMINAL",
+        expected_status="RUNNING",
+        event_id=f"trial:{view.run_id}",
+        event_type="run_completed" if ok else "run_failed",
+        timestamp=_timestamp(),
+        payload={
+            "candidate_commit": attempt.source_commit,
+            "base_commit": attempt.base_commit,
+            "decision": result.status,
+            "screenshots": result.screenshots,
+            "telemetry": result.telemetry,
+            "defects": [d.model_dump(mode="json") for d in result.defects],
+            **({} if ok else {
+                "failure_code": "VISUAL_REVIEW_DEFECTS",
+                "failure_class": "visual",
+                "failure_detail": rework_detail,
+            }),
+        },
+        artifacts=tuple(artifact_facts) or None,
+        run_output={
+            "text": rendered,
+            "evidence_ids": [],
+            "artifact_ids": [a.artifact_id for a in artifact_facts],
+        },
     )
 
 

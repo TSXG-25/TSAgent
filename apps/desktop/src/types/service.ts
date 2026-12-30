@@ -1366,6 +1366,7 @@ export interface WorkItemDispatch extends WorkItemLookup {
   visionModel?: string;
   resumeRunId?: string;
   verificationCommand?: string;
+  visualFeedback?: string;
   approvedModel: "codex" | "aelia";
   feedbackRunId?: string;
 }

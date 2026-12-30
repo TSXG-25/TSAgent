@@ -7,7 +7,7 @@ import httpx
 from PIL import Image
 import pytest
 
-from agent import desktop_trial, flash_budget, project_cloud, project_planning
+from agent import flash_budget, project_cloud, project_planning, visual_review
 from agent.project_decision import Decision, DecisionInput, Finding, decide
 from agent.service.contracts import StartRunRequest, StartWorkItemRequest
 from evals.aelia.lantern.replay import cases, replay
@@ -119,27 +119,24 @@ def test_ogrouter_protocol_and_price_accounting(tmp_path, monkeypatch, route):
     assert len(calls)==int(route not in ("text-only","absent"))
 
 
-def test_mentor_only_bound_purchase_candidate(tmp_path, monkeypatch):
-    raw=tmp_path/"screen.png"
-    Image.new("RGB",(5,5)).save(raw)
-    sha=desktop_trial.digest(raw.read_bytes())
-    trial=dict(complete=True,sha256="v2",steps=[dict(window=42,image=raw.name,digest=sha)],
-               evidence={"purchase":dict(frame=raw.name,digest=sha)})
-    calls=[]
+def test_cloud_vision_review_passes_composite_sheet(tmp_path, monkeypatch):
+    initial = tmp_path / "after-initial.png"
+    active = tmp_path / "after-active.png"
+    Image.new("RGB", (64, 48), "navy").save(initial)
+    Image.new("RGB", (64, 48), "teal").save(active)
+    calls = []
+
     async def ask(*args, **kwargs):
-        calls.append(kwargs["image"])
-        return '{"action":"pass","finding":"readable","check":"ok"}',{}
-    monkeypatch.setattr(project_cloud,"ask",ask)
-    def run():
-        return asyncio.run(desktop_trial.mentor_review(tmp_path,trial,"v2","kimi-k3"))
-    with pytest.raises(PermissionError):
-        run()
-    desktop_trial.save(tmp_path/"startup-1.json",dict(stage="completed",sha256="v2",window=42,usage={}))
-    assert run()["source_sha256"]==sha
-    raw.write_bytes(b"changed")
-    with pytest.raises(PermissionError):
-        run()
-    assert len(calls)==1
+        calls.append((kwargs["stage"], kwargs["model"], kwargs["image"]))
+        return '{"verdict":"pass","summary":"布局清晰无缺陷","defects":[]}', {}
+
+    monkeypatch.setattr(project_cloud, "ask", ask)
+    verdict, used_model = asyncio.run(visual_review.evaluate_visual_screenshots(
+        initial, active, goal="检查页面", telemetry=visual_review.CaptureTelemetry(), vision_model="kimi-k3",
+    ))
+    assert verdict.verdict == "pass" and used_model == "kimi-k3"
+    assert len(calls) == 1 and calls[0][0] == "visual_review" and calls[0][1] == "kimi-k3"
+    assert calls[0][2].startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_replay_resume_blinding_and_missing_key(tmp_path, monkeypatch):

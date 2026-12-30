@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from agent.desktop_trial import digest, save
+from agent.visual_review import save_json_atomic as save, sha256_bytes as digest
 from agent.project_planning import Assignment
 from agent.service import codex_quota as quota
 from evals.aelia.lantern import handoff

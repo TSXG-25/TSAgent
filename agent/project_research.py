@@ -694,7 +694,7 @@ async def visual_search(jobs: list[tuple[str, str]], root: Path, *, window_id=No
 
 async def _search_jobs(get_browser, jobs, root):
     """Completed queries and captured previews survive separate invocations."""
-    from agent.desktop_trial import save
+    from agent.visual_review import save_json_atomic as save
     from agent.execution_errors import StaleFrame
 
     manifest = root/"jobs.json"

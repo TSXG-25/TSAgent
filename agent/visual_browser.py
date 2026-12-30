@@ -13,7 +13,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from agent.desktop import desktop_session, local_vision
-from agent.desktop_trial import save
+from agent.visual_review import save_json_atomic as save
 from agent.services.workspace_service import WorkspaceService
 
 

@@ -81,8 +81,68 @@ export function WorkLocation({ path }: { path: string }) {
   </small>;
 }
 
+const VISUAL_SLOTS = [
+  { role: "before_initial", file: "before-initial.png", col: "before", row: "initial" },
+  { role: "after_initial", file: "after-initial.png", col: "after", row: "initial" },
+  { role: "before_active", file: "before-active.png", col: "before", row: "active" },
+  { role: "after_active", file: "after-active.png", col: "after", row: "active" },
+] as const;
+
+function VisualComparison({ ctx, reviewRun }: { ctx: RunCtx; reviewRun: WorkItemAttempt }) {
+  const { service } = ctx;
+  const [images, setImages] = useState<Record<string, string>>({});
+  const [summary, setSummary] = useState("");
+  const [expanded, setExpanded] = useState("");
+  useEffect(() => {
+    let alive = true;
+    const req = { runId: reviewRun.runId, sessionId: reviewRun.sessionId };
+    void service.getRun(req).then(snap => {
+      if (alive && snap.output?.text) setSummary(snap.output.text);
+    }, () => {});
+    void service.listArtifacts(req).then(async list => {
+      const next: Record<string, string> = {};
+      for (const slot of VISUAL_SLOTS) {
+        const match = list.find(a =>
+          a.artifactId.startsWith(`visual-${slot.role}-`) || (a.reference || a.artifactId).endsWith(slot.file),
+        );
+        if (!match) continue;
+        try {
+          const preview = await service.readArtifactPreview({ ...req, artifactId: match.artifactId });
+          if (preview.result === "ok" && preview.dataB64 && preview.mime) {
+            next[slot.file] = `data:${preview.mime};base64,${preview.dataB64}`;
+          }
+        } catch { /* ignore unavailable preview */ }
+      }
+      if (alive) setImages(next);
+    }, () => {});
+    return () => { alive = false; };
+  }, [service, reviewRun.runId, reviewRun.sessionId, reviewRun.status]);
+
+  const hasAnyImage = VISUAL_SLOTS.some(s => images[s.file]);
+  if (!hasAnyImage && !summary && !reviewRun.progress?.detail) return null;
+  const badgeKey = reviewRun.status === "failed" ? "wi.visualFix"
+    : summary.includes("未审查") ? "wi.visualSkipped" : "wi.visualPass";
+  return <section className="wi-visual-compare" aria-label={t("wi.visualCompare")}>
+    <header className="wi-visual-head">
+      <strong>{t("wi.visualCompare")}</strong>
+      <span className="wi-delivery-badge" data-status={reviewRun.status}>{t(badgeKey)}</span>
+    </header>
+    {hasAnyImage && <div className="wi-visual-grid">
+      {VISUAL_SLOTS.map(slot => images[slot.file] ? <figure key={slot.file} className="wi-visual-cell">
+        <figcaption>{t(slot.col === "before" ? "wi.visualBefore" : "wi.visualAfter")} · {t(slot.row === "initial" ? "wi.visualInitial" : "wi.visualActive")}</figcaption>
+        <img src={images[slot.file]} alt={`${slot.col}-${slot.row}`}
+          className={expanded === slot.file ? "is-expanded" : undefined}
+          onClick={() => setExpanded(cur => cur === slot.file ? "" : slot.file)} />
+      </figure> : null)}
+    </div>}
+    {(summary || reviewRun.progress?.detail) && <div className="wi-visual-summary">
+      <MarkdownText text={summary || reviewRun.progress?.detail || ""} />
+    </div>}
+  </section>;
+}
+
 /** The selected attempt owns the event cursor, including when two attempts share a session. */
-export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, root, adopted, children }: { root?: string; adopted?: boolean; children?: ReactNode; receipt?: WorkItemVerification; ctx: RunCtx; attempt: WorkItemAttempt; onStage?: (stage: string) => void; onEnd?: (id: string) => void }) {
+export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, root, adopted, visualReview, children }: { root?: string; adopted?: boolean; visualReview?: WorkItemAttempt; children?: ReactNode; receipt?: WorkItemVerification; ctx: RunCtx; attempt: WorkItemAttempt; onStage?: (stage: string) => void; onEnd?: (id: string) => void }) {
   const { service } = ctx;
   const { runId, sessionId } = attempt;
   const [view, setView] = useState<RunView | null>(null);
@@ -174,6 +234,7 @@ export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, 
           {root && <WorkLocation path={root} />}
           {view.failure && <small>{view.failure.code}</small>}
           <MarkdownText text={view.output?.text || attempt.progress?.detail || view.failure?.message || ""} />
+          {visualReview && <VisualComparison ctx={ctx} reviewRun={visualReview} />}
         </div>
         {children && <footer className="wi-delivery-actions">{children}</footer>}
       </section>}

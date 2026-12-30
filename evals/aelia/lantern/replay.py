@@ -8,7 +8,7 @@ import secrets
 
 import httpx
 
-from agent.desktop_trial import save, exclusive_trial
+from agent.visual_review import exclusive_lock as exclusive_trial, save_json_atomic as save
 from agent.model_policy import PROJECT_MODELS
 from agent.project_decision import DecisionInput, Finding, decide
 

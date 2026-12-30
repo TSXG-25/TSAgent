@@ -9,7 +9,7 @@ import httpx
 from PIL import Image
 import pytest
 
-from agent import desktop_trial, project_planning as planning, project_research as research, skills
+from agent import project_planning as planning, project_research as research, skills, visual_review
 from agent.runtime_store.contracts import WorkItemRecord
 
 
@@ -64,12 +64,27 @@ def test_local_board_through_assignment_and_review(monkeypatch, tmp_path):
     assert calls[2]["stage"] == "reference" and not (tmp_path/"skills").exists()
 
     async def review(raw, mime, prompt, **kwargs):
-        assert "蓝底价格可辨" in prompt and raw == b"candidate"
-        return dict(action="fix", finding="价格不可见", check="显示价格"), {}
-    monkeypatch.setattr(desktop_trial, "local_vision", review)
-    (tmp_path/"candidate.png").write_bytes(b"candidate")
-    trial = dict(evidence=dict(purchase=dict(frame="candidate.png")), sha256="test")
-    assert asyncio.run(desktop_trial.assess(tmp_path, trial, {}, design=plan))["purchase"]["action"] == "fix"
+        assert "蓝底价格可辨" in prompt and raw.startswith(b"\x89PNG\r\n\x1a\n")
+        return {
+            "verdict": "fix",
+            "summary": "价格文字不可见",
+            "defects": [{
+                "severity": "blocking",
+                "dimension": "craft",
+                "screen": "initial",
+                "issue": "价格不可见",
+                "fix_hint": "提高价格文字对比度",
+            }],
+        }, {}
+    monkeypatch.setattr(visual_review, "local_vision", review)
+    init_png = tmp_path / "after-initial.png"
+    act_png = tmp_path / "after-active.png"
+    init_png.write_bytes(image())
+    act_png.write_bytes(image())
+    verdict, _ = asyncio.run(visual_review.evaluate_visual_screenshots(
+        init_png, act_png, goal=plan, telemetry=visual_review.CaptureTelemetry(), visual_criteria=["蓝底价格可辨"],
+    ))
+    assert verdict.verdict == "fix" and verdict.defects[0].issue == "价格不可见"
 
 
 def test_public_reads_only_named_hosts_and_distinguishes_snippets(tmp_path, monkeypatch):
@@ -140,7 +155,7 @@ def test_browser_preview_not_grid(monkeypatch, enlarged):
         assert query == goal == "paper shop"
         (folder/"preview.png").write_bytes(image())
         return dict(url=visual_browser.image_search_url(query), outcome="preview",
-                    frames={"preview": desktop_trial.digest(image())})
+                    frames={"preview": visual_review.sha256_bytes(image())})
     async def vision(raw, *args, **kw):
         return dict(choice(), enlarged=enlarged, relevance="无关"), {}
     monkeypatch.setattr(visual_browser,"search_window",frames)

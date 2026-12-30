@@ -877,8 +877,8 @@ class StartWorkItemRequest(WorkItemLookupRequest):
             raise ValueError("Select Aelia management or approve Codex")
         if not isinstance(self.visual_feedback, str) or len(self.visual_feedback) > 4000:
             raise ValueError("Invalid visual feedback")
-        if self.visual_feedback and (not self.visual_feedback.strip() or not self.feedback_run_id or self.approved_model != "aelia"):
-            raise ValueError("Visual rework requires a managed source Run")
+        if self.visual_feedback and (not self.visual_feedback.strip() or not self.feedback_run_id):
+            raise ValueError("Visual rework requires a source Run and feedback")
         if self.vision_model != "" and (self.vision_model not in PROJECT_MODELS or not self.trial_run_id):
             raise ValueError("Cloud vision requires an explicit candidate trial")
         if self.trial_run_id:

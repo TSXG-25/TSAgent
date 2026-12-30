@@ -245,26 +245,60 @@ def _is_blank_image(path: Path) -> bool:
         return True
 
 
-def _locate_click_target(page: Any, target: str) -> Any | None:
-    """Resolve an explicit CSS selector or accessible name/text target without substituting unrelated elements."""
-    # 1. Try CSS selector when it looks like a selector or matches directly
-    try:
-        loc = page.locator(target)
-        if loc.count() > 0:
-            return loc.first
-    except Exception:
-        pass
-    # 2. Try accessible button role by name, then visible text
-    for candidate in (
-        page.get_by_role("button", name=target, exact=False),
-        page.get_by_text(target, exact=False),
+def _looks_like_css_selector(target: str) -> bool:
+    return (
+        target.startswith(("#", ".", "["))
+        or any(ch in target for ch in (">", ":", "=", "~", "+"))
+    )
+
+
+def _describe_element(loc: Any, fallback: str) -> str:
+    for getter in (
+        lambda: loc.inner_text(timeout=500),
+        lambda: loc.get_attribute("aria-label", timeout=500),
+        lambda: loc.get_attribute("value", timeout=500),
     ):
         try:
-            if candidate.count() > 0:
-                return candidate.first
+            text = (getter() or "").strip()
+            if text:
+                return " ".join(text.split())[:40]
         except Exception:
             continue
-    return None
+    return fallback
+
+
+def _locate_click_target(page: Any, target: str) -> tuple[Any | None, str]:
+    """Resolve an explicit CSS selector or exact accessible button/text target.
+
+    Returns (locator, failure_reason). Refuses fuzzy substring matches (e.g. 'Start' -> 'Restart')
+    and ambiguous multi-element matches.
+    """
+    if _looks_like_css_selector(target):
+        try:
+            loc = page.locator(target)
+            count = loc.count()
+            if count == 1:
+                return loc.first, ""
+            if count > 1:
+                return None, f"匹配到 {count} 个元素，无法唯一确定目标"
+        except Exception:
+            pass
+        return None, "未找到匹配的目标元素"
+
+    for candidate in (
+        page.get_by_role("button", name=target, exact=True),
+        page.get_by_role("link", name=target, exact=True),
+        page.get_by_text(target, exact=True),
+    ):
+        try:
+            count = candidate.count()
+            if count == 1:
+                return candidate.first, ""
+            if count > 1:
+                return None, f"精确匹配到 {count} 个同名元素，无法唯一确定目标"
+        except Exception:
+            continue
+    return None, "未找到精确匹配的目标元素"
 
 
 def _run_interaction_actions(page: Any, actions: list[dict[str, Any]]) -> tuple[str, list[str], list[str]]:
@@ -283,20 +317,21 @@ def _run_interaction_actions(page: Any, actions: list[dict[str, Any]]) -> tuple[
             if kind == "click" and target:
                 label = f"click:{target}"
                 requested.append(label)
-                loc = _locate_click_target(page, target)
+                loc, locate_error = _locate_click_target(page, target)
                 if loc is None:
-                    failed.append(f"{label}（未找到目标元素）")
+                    failed.append(f"{label}（{locate_error}）")
                 else:
+                    actual_name = _describe_element(loc, target)
                     try:
                         if not loc.is_visible(timeout=1500):
-                            failed.append(f"{label}（目标元素不可见）")
+                            failed.append(f"{label}[{actual_name}]（目标元素不可见）")
                         elif not loc.is_enabled(timeout=1000):
-                            failed.append(f"{label}（目标元素被禁用，无法点击）")
+                            failed.append(f"{label}[{actual_name}]（目标元素被禁用，无法点击）")
                         else:
                             loc.click(timeout=2000)
-                            performed.append(label)
+                            performed.append(f"{label}[{actual_name}]" if actual_name != target else label)
                     except Exception as exc:
-                        failed.append(f"{label}（点击失败：{redact_sensitive_text(str(exc)).splitlines()[0][:100]}）")
+                        failed.append(f"{label}[{actual_name}]（点击失败：{redact_sensitive_text(str(exc)).splitlines()[0][:100]}）")
             elif kind == "key" and target:
                 label = f"key:{target}"
                 requested.append(label)

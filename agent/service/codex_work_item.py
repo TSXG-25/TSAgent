@@ -888,12 +888,9 @@ async def _trial_attempt(
     if plan_id:
         plan_snap = view.store.read_run_snapshot(view.tenant_id, plan_id)
         orig_plan = plan_snap.output.text.strip() if plan_snap.output and plan_snap.output.text else ""
-        goal_body = attempt.goal.split("\n\n### 用户开工前确认\n", 1)[0].strip()
-        plan_unmodified = bool(orig_plan) and (
-            goal_body == orig_plan
-            or (not item.confirmed_plan_run_id and goal_body.endswith(orig_plan))
-        )
-        if plan_unmodified:
+        # Only inherit pre-confirmation visual criteria/actions when the user confirmed the exact plan verbatim.
+        # Any Markdown edit or supplementary clarification supersedes them via attempt.goal.
+        if orig_plan and attempt.goal.strip() == orig_plan:
             proposal = view.store.work_item_plan_proposal(view.tenant_id, plan_id)
             visual_criteria = proposal.get("visual_criteria") or ()
             visual_actions = proposal.get("visual_check_actions") or []

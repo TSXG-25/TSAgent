@@ -200,6 +200,8 @@ class WorkItemChat:
         selected = any(key in spec for key in options)
         allocation = allocation_for_store(self.store.path)
         roles: dict[str, Any] = {k: spec[k] for k in ("planner", "coordinator") if k in spec}
+        if previous_plan_text:
+            roles["previous_plan"] = previous_plan_text
         if allow_flash:
             roles["on_review"] = lambda record: persist("review", record)
             roles["on_decision"] = lambda record: persist("decision", record)

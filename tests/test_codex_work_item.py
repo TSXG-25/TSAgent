@@ -2114,8 +2114,8 @@ def test_sqlite_migrates_confirmed_plan_run_id_on_legacy_db(tmp_path):
         reopened.close()
 
 
-@pytest.mark.parametrize("user_edited", [False, True])
-def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, project, monkeypatch, user_edited):
+@pytest.mark.parametrize("mode", ["unmodified", "edited", "clarified"])
+def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, project, monkeypatch, mode):
     from PIL import Image
     from agent import visual_review
 
@@ -2176,11 +2176,12 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
             assert (await stopped_run(dispatcher, plan_run["result"]))["status"] == "COMPLETED"
             detail = (await rpc(dispatcher, "get_work_item", task_id=item["task_id"]))["result"]
             orig_plan = detail["plan_text"]
-            confirmed_goal = "produce v2\n不要顶部状态栏，只要干净主界面" if user_edited else orig_plan
+            confirmed_goal = "produce v2\n不要顶部状态栏，只要干净主界面" if mode == "edited" else orig_plan
+            clarifications = "- 补充方向 — 取消顶部状态栏，不要渲染它" if mode == "clarified" else ""
             confirmed = await rpc(
                 dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
                 goal=confirmed_goal, allowed_paths=["."], verification_command="python tests/verify.py",
-                aelia_managed=True, plan_run_id=plan_run["result"]["run_id"],
+                aelia_managed=True, plan_run_id=plan_run["result"]["run_id"], clarifications=clarifications,
             )
             assert confirmed["ok"], confirmed
             first = (await rpc(
@@ -2191,8 +2192,12 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
                 while service._runs:
                     await asyncio.sleep(0.05)
             assert len(seen) == 1
-            if user_edited:
+            if mode == "edited":
                 assert "不要顶部状态栏" in seen[0]["goal"]
+                assert seen[0]["visual_criteria"] == []
+                assert seen[0]["visual_check_actions"] == []
+            elif mode == "clarified":
+                assert "取消顶部状态栏" in seen[0]["goal"]
                 assert seen[0]["visual_criteria"] == []
                 assert seen[0]["visual_check_actions"] == []
             else:

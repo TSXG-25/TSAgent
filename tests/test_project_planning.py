@@ -981,3 +981,72 @@ async def test_revise_plan_rejects_foreign_previous_plan_run_id(monkeypatch, tmp
     finally:
         await service.close()
         store.close()
+
+
+async def test_revise_plan_passes_previous_plan_to_design_stage(monkeypatch, tmp_path):
+    from agent.service.contracts import CreateWorkItemRequest, EventStreamRequest, StartRunRequest
+    from tests.test_ha_r1_harness import setup_provider
+    from tests.test_work_items import service_at
+
+    seen_stages: list[tuple[str, dict]] = []
+
+    async def fake_ask(system, data, *, stage, schema, **kwargs):
+        seen_stages.append((stage, data if isinstance(data, dict) else {}))
+        if stage == "triage":
+            return json.dumps({
+                "action": "plan_directly",
+                "project_diagnosis": "已有项目结构清晰",
+                "reason": "按用户意见调整原方案",
+            }), {}
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        return json.dumps({
+            "goal": "更新后的方案",
+            "applications": {},
+            "steps": [
+                {"task": "保留第一步", "check": "检查一"},
+                {"task": "保留第二步", "check": "检查二"},
+            ],
+            "trial": "open",
+            "allowed_paths": ["."],
+            "verification_command": "",
+            "questions": [],
+        }), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", fake_ask)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        item = await service.create_work_item(CreateWorkItemRequest("t", "u1", "c-rev", "原计划任务"))
+        plan1 = await service.start_run(StartRunRequest(
+            tenant_id="t", user_id="u1", session_id=item.session_id,
+            request_id="plan-1", request_text="原计划任务", origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": False, "skills": False, "examples": False, "clarified": True}},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+            tenant_id="t", user_id="u1", session_id=item.session_id, request_id="ev-1", run_id=plan1.run_id,
+        )):
+            pass
+
+        seen_stages.clear()
+        plan2 = await service.start_run(StartRunRequest(
+            tenant_id="t", user_id="u1", session_id=item.session_id,
+            request_id="plan-2", request_text="删除第三步，其他保持不变", origin_planet="sun",
+            metadata={"project_plan": {
+                "task_id": item.task_id, "research": False, "skills": False, "examples": False,
+                "clarified": True, "revise_plan": True, "previous_plan_run_id": plan1.run_id,
+            }},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+            tenant_id="t", user_id="u1", session_id=item.session_id, request_id="ev-2", run_id=plan2.run_id,
+        )):
+            pass
+
+        triage_data = next(d for st, d in seen_stages if st == "triage")
+        plan_data = next(d for st, d in seen_stages if st == "plan")
+        assert "保留第一步" in triage_data.get("原方案", "")
+        assert "保留第一步" in plan_data.get("上一版方案（按用户补充修改）", "")
+        assert [st for st, _ in seen_stages] == ["triage", "plan"]
+    finally:
+        await service.close()
+        store.close()

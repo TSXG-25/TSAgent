@@ -316,3 +316,65 @@ def test_planning_and_visual_review_share_baseline_cache_across_worktrees(tmp_pa
         wt_a, cand, tmp_path / "rev2", goal="优化画面", base_commit=commit, candidate_commit="new999", cache_dir=cache,
     ))
     assert res2.status == "pass" and state_calls == [cand]
+
+
+def test_exact_click_target_rejects_fuzzy_substring_and_ambiguous_matches(tmp_path):
+    if not Path(vr._CHROME_EXECUTABLE).is_file():
+        pytest.skip("Local Google Chrome not installed")
+
+    # Case 1 & 2: Disabled "Start" / "开始" with enabled substring decoy ("Restart" / "开始设置") placed FIRST
+    for label, decoy, disabled_btn in (
+        ("en", "Restart", "Start"),
+        ("zh", "开始设置", "开始"),
+    ):
+        site = tmp_path / f"site-{label}"
+        site.mkdir()
+        (site / "index.html").write_text(
+            "<!doctype html><html><head><meta charset='utf-8'></head>"
+            "<body style='margin:0;background:#101828;color:#fff;font:24px sans-serif'>"
+            f"<main id='view' style='padding:40px'><h1>Demo {label}</h1>"
+            f"<button id='decoy'>{decoy}</button>"
+            f"<button id='real' disabled>{disabled_btn}</button></main>"
+            "<script>document.getElementById('decoy').onclick=()=>{"
+            "document.getElementById('view').innerHTML='<h1>WRONG DECOY CLICKED</h1>';};</script>"
+            "</body></html>",
+            encoding="utf-8",
+        )
+        tel = vr.capture_web_states_sync(
+            site, tmp_path / f"{label}-init.png", tmp_path / f"{label}-act.png",
+            actions=[{"kind": "click", "target": disabled_btn, "wait_ms": 150}],
+        )
+        if tel.error and ("Operation not permitted" in tel.error or "Permission" in tel.error):
+            pytest.skip(f"Headless Chrome blocked by sandbox: {tel.error}")
+        assert tel.error == "", tel
+        assert tel.interaction_performed == "none", (label, tel)
+        assert tel.interaction_changed_screen is False, (label, tel)
+        assert len(tel.failed_actions) == 1 and "禁用" in tel.failed_actions[0], (label, tel)
+
+    # Case 3: Ambiguous duplicate buttons fail instead of clicking .first; CSS selector logs actual label
+    dup_site = tmp_path / "site-dup"
+    dup_site.mkdir()
+    (dup_site / "index.html").write_text(
+        "<!doctype html><html><head><meta charset='utf-8'></head>"
+        "<body style='margin:0;background:#101828;color:#fff;font:24px sans-serif'>"
+        "<main id='view' style='padding:40px'><button>Play</button><button>Play</button>"
+        "<button id='go'>立即出发</button></main>"
+        "<script>document.getElementById('go').onclick=()=>{"
+        "document.getElementById('view').innerHTML='<h1>PLAYING</h1>';};</script>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    amb_tel = vr.capture_web_states_sync(
+        dup_site, tmp_path / "dup-init.png", tmp_path / "dup-act.png",
+        actions=[{"kind": "click", "target": "Play", "wait_ms": 150}],
+    )
+    assert amb_tel.interaction_performed == "none"
+    assert len(amb_tel.failed_actions) == 1 and "无法唯一确定" in amb_tel.failed_actions[0]
+
+    sel_tel = vr.capture_web_states_sync(
+        dup_site, tmp_path / "sel-init.png", tmp_path / "sel-act.png",
+        actions=[{"kind": "click", "target": "#go", "wait_ms": 150}],
+    )
+    assert sel_tel.failed_actions == []
+    assert sel_tel.interaction_performed == "click:#go[立即出发]"
+    assert sel_tel.interaction_changed_screen is True

@@ -437,6 +437,7 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
         '- 计划书聚焦「做成什么体验/功能 + 怎么验收 + 不做什么（non_goals）」，不要越权替编程模型写死底层数据结构、内部类名或超出项目规模的过度工程（例如给只有几个实体的 2D 小游戏硬上四叉树、5 万容量对象池或无意义性能监控）。\n'
         '- 已有调研仅作参考输入，凡不适用当前技术栈或超出项目体量的内容一律舍弃，绝不能为了迎合调研把无关项写进 steps。\n'
         '- 依据项目画像（含目录树、关键源码与视觉现状诊断），按目标拆成 1 到 6 条可交付结果与可观察验收标准。每条 task 和 check 用 1–2 句完整短句。\n'
+        '- 如果资料中包含「上一版方案（按用户补充修改）」，请在其基础上严格落实用户的增删改要求，保留用户未要求改动的部分，不要凭空重写整份方案。\n'
         '- 文档自述不等于实测；资料不足、未验证的模块须安排最小原型验证，不能声称已验证。\n'
         '- Web/前端/游戏项目须把可观察的页面排版、清晰度、交互与风格约束写入 visual_criteria（尊重已有刻意风格如像素风，不把合法像素边界当低清缺陷），并可在 visual_check_actions 给出 1–3 步轻交互动作（click/key/wait）供截屏进入运行态；后端/CLI 项目两者留空数组。\n'
         '- Work 在用户选定的 Git 仓库独立副本中执行，提交和验证由宿主负责。\n'
@@ -533,7 +534,7 @@ async def make_plan(
     identity_context: str = "", prior_research: dict[str, Any] | None = None,
     use_skills: bool = True, use_examples: bool = True, compact: bool = False,
     profile: dict[str, Any] | None = None, research_plan: ResearchPlan | None = None,
-    can_reject_research: bool = False,
+    can_reject_research: bool = False, previous_plan: str = "",
 ) -> tuple[str, list[dict]]:
     if planner is None:
         planner = DEEPSEEK_MODEL if allow_flash else "local"
@@ -545,6 +546,8 @@ async def make_plan(
     catalog = merged_skills(item.repository_root or None) if use_skills else {}
     goal = item.goal.strip() or (prior_research or {}).get("topic") or item.original_text
     brief: dict[str, Any] = {"本次要求": instruction, "目标": goal, "备忘": item.next_step, "公开主题": public_topic}
+    if previous_plan.strip():
+        brief["上一版方案（按用户补充修改）"] = redact_sensitive_text(previous_plan.strip())[:6000]
     if prior_research:
         brief["原始想法"] = item.original_text
         brief["已有调研"] = prior_research
@@ -629,6 +632,8 @@ async def make_plan(
             material["已有调研"] = prior_research
         if research_plan is not None:
             material["调研方案"] = research_plan.model_dump(mode="json")
+        if previous_plan.strip():
+            material["上一版方案（按用户补充修改）"] = brief["上一版方案（按用户补充修改）"]
         material.update({"目标": brief["目标"], "公开主题": public_topic, "项目事实": route.facts, "技能": methods})
     else:
         material.update(brief)

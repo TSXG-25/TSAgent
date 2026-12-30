@@ -378,3 +378,56 @@ def test_exact_click_target_rejects_fuzzy_substring_and_ambiguous_matches(tmp_pa
     assert sel_tel.failed_actions == []
     assert sel_tel.interaction_performed == "click:#go[立即出发]"
     assert sel_tel.interaction_changed_screen is True
+
+    # Case 4: Valid CSS selectors (button#go, button.play) AND button text containing '+' ("继续 +1") all work
+    combo_site = tmp_path / "site-combo"
+    combo_site.mkdir()
+    (combo_site / "index.html").write_text(
+        "<!doctype html><html><head><meta charset='utf-8'></head>"
+        "<body style='margin:0;background:#101828;color:#fff;font:24px sans-serif'>"
+        "<main id='view' style='padding:40px'>"
+        "<button id='go' class='play'>继续 +1</button></main>"
+        "<script>document.getElementById('go').onclick=()=>{"
+        "document.getElementById('view').innerHTML='<h1>CLICKED OK</h1>';};</script>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    for target in ("#go", "button#go", "button.play", "继续 +1"):
+        t_res = vr.capture_web_states_sync(
+            combo_site, tmp_path / f"c-{abs(hash(target))}-i.png", tmp_path / f"c-{abs(hash(target))}-a.png",
+            actions=[{"kind": "click", "target": target, "wait_ms": 150}],
+        )
+        assert t_res.failed_actions == [], (target, t_res)
+        assert t_res.interaction_changed_screen is True, (target, t_res)
+
+    # Case 5: Empty click/key target is recorded as a failure rather than silently skipped
+    empty_tel = vr.capture_web_states_sync(
+        combo_site, tmp_path / "empty-i.png", tmp_path / "empty-a.png",
+        actions=[{"kind": "click", "target": ""}],
+    )
+    assert empty_tel.requested_actions == ["click:"]
+    assert len(empty_tel.failed_actions) == 1 and "缺少" in empty_tel.failed_actions[0]
+
+
+def test_long_plan_preserves_tail_clarifications_in_visual_review_prompt(tmp_path, monkeypatch):
+    init_png = tmp_path / "init.png"
+    act_png = tmp_path / "act.png"
+    _write_png(init_png, (20, 40, 80))
+    _write_png(act_png, (80, 40, 20))
+
+    seen_prompts: list[str] = []
+
+    async def capture_prompt(sheet, mime, prompt, **kwargs):
+        seen_prompts.append(prompt)
+        return {"verdict": "pass", "summary": "ok", "defects": []}, {}
+
+    monkeypatch.setattr(vr, "local_vision", capture_prompt)
+    tail = "\n\n### 用户开工前确认\n- 补充方向 — 维护期间取消进入游戏的要求，Start 必须保持禁用。只验收 Settings 展示 Volume: 50%。"
+    for padding_len in (1_500, 15_000):
+        long_goal = ("实施步骤详情说明。" * (padding_len // 9 + 1))[:padding_len] + tail
+        verdict, _ = asyncio.run(vr.evaluate_visual_screenshots(
+            init_png, act_png, goal=long_goal, telemetry=vr.CaptureTelemetry(),
+        ))
+        assert verdict.verdict == "pass"
+        assert "维护期间取消进入游戏的要求" in seen_prompts[-1]
+        assert "Volume: 50%" in seen_prompts[-1]

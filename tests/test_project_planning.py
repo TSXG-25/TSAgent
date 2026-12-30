@@ -1050,3 +1050,16 @@ async def test_revise_plan_passes_previous_plan_to_design_stage(monkeypatch, tmp
     finally:
         await service.close()
         store.close()
+
+
+def test_visual_check_action_requires_non_empty_target_for_click_and_key():
+    from pydantic import ValidationError
+    from agent.project_planning import VisualCheckAction
+
+    assert VisualCheckAction(kind="wait", target="").kind == "wait"
+    assert VisualCheckAction(kind="click", target="Start").target == "Start"
+    for kind in ("click", "key"):
+        with pytest.raises(ValidationError):
+            VisualCheckAction(kind=kind, target="")
+        with pytest.raises(ValidationError):
+            VisualCheckAction(kind=kind, target="   ")

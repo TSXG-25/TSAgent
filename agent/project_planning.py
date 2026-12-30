@@ -55,6 +55,12 @@ class VisualCheckAction(BaseModel):
     target: str = ""
     wait_ms: int = Field(default=600, ge=0, le=5000)
 
+    @model_validator(mode="after")
+    def require_target_for_click_and_key(self) -> "VisualCheckAction":
+        if self.kind in ("click", "key") and not self.target.strip():
+            raise ValueError(f"{self.kind} 交互步骤必须提供非空 target")
+        return self
+
 
 class ExplorationStep(BaseModel):
     action: Literal["read_file", "search_text", "done"]

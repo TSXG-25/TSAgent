@@ -48,7 +48,7 @@ def test_local_board_through_assignment_and_review(monkeypatch, tmp_path):
         if stage == "assignment" and not data["计划"]:
             return '{"action":"plan","reason":"需要审图"}', {}
         if stage == "skills":
-            assert data["项目节选"]["index.html"] == "existing"
+            assert data["项目画像"]["files"]["index.html"] == "existing"
             return '{"skills":[],"public_skill":"","facts":[]}', {}
         if stage == "plan":
             assert len(data["视觉参考板"]) == 1
@@ -116,7 +116,7 @@ def test_saved_plan_review_sees_source_and_cannot_rewrite_brief(monkeypatch, tmp
     (tmp_path/"index.html").write_text("余额按 2% 结算")
     async def ask(system, data, *, stage, schema):
         assert stage == "assignment" and "brief" not in schema["properties"]
-        assert "2%" in data["项目节选"]["index.html"]
+        assert "2%" in data["项目画像"]["files"]["index.html"]
         assert data["计划"] == "改用 7%"
         return '{"action":"hold","reason":"未经授权更改利率"}', {}
     monkeypatch.setattr(planning, "_ask", ask)

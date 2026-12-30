@@ -45,12 +45,17 @@ class WorkItemChat:
         max_collab_rounds: int = 3,
         fresh: bool = False,
         query_kinds: tuple[str, ...] = (),
+        research_plan: Any | None = None,
+        project_summary: str = "",
+        rework_attempt: int = 0,
     ) -> str:
         from datetime import datetime, timezone
         from agent.interruption import await_interruptibly
         from agent.project_research import (
             collaborative_research,
             collect_topic_evidence,
+            format_public_tech_summary,
+            inspect_project_profile,
             render_collaborative_report,
             render_research_report,
             save_research_dossier,
@@ -65,32 +70,46 @@ class WorkItemChat:
             item = self.store.update_work_item(
                 self.tenant, self.user, task_id, goal=goal, next_step="", draft_if_empty=True,
             )
+        if not project_summary and item.repository_root:
+            project_summary = format_public_tech_summary(
+                inspect_project_profile(item.repository_root, public_topic, byte_budget=4096)
+            )
+        effective_goals = list(goal_items)
+        if research_plan is not None and not effective_goals:
+            effective_goals = list(research_plan.goals)
         checkpoint_path = (
             Path(self.store.path).resolve().parent
             / "research-checkpoints"
             / f"{item.task_id}.json"
         )
-        if collaborative or allow_flash or goal_items or fresh:
+        event_suffix = f":rework{rework_attempt}" if rework_attempt else ""
+        if collaborative or allow_flash or effective_goals or fresh:
             from time import monotonic
             started = monotonic()
             def report_round(summary: dict[str, int]) -> None:
                 self.store.append_event(
                     self.tenant, ctx.session_id, self.run_id,
-                    event_id=f"research-round:{self.run_id}:{summary['round']}",
+                    event_id=f"research-round:{self.run_id}:{summary['round']}{event_suffix}",
                     event_type="project.research_round", timestamp=datetime.now(timezone.utc).isoformat(),
-                    payload={"task_id": item.task_id, **summary},
+                    payload={"task_id": item.task_id, "rework_attempt": rework_attempt, **summary},
                 )
 
+            extra_research: dict[str, Any] = {}
+            if research_plan is not None:
+                extra_research["research_plan"] = research_plan
+            if project_summary:
+                extra_research["project_summary"] = project_summary
             draft = await await_interruptibly(
                 collaborative_research(
                     public_topic,
-                    goal_items=list(goal_items),
+                    goal_items=effective_goals,
                     allow_flash=allow_flash,
                     max_rounds=max_collab_rounds,
                     on_round=report_round,
                     checkpoint_path=checkpoint_path,
                     fresh=fresh,
                     query_kinds=query_kinds,
+                    **extra_research,
                 ),
                 view=ctx.cancellation_view,
             )
@@ -100,7 +119,10 @@ class WorkItemChat:
                 / "research-dossiers"
                 / f"{item.task_id}.json"
             )
-            save_research_dossier(draft, dossier_path, run_id=self.run_id)
+            save_research_dossier(
+                draft, dossier_path, run_id=self.run_id,
+                research_plan=research_plan, rework_attempt=rework_attempt,
+            )
             record_work_item_cost(
                 item.task_id,
                 model_micro_cny=draft.new_model_micro_cny,
@@ -110,40 +132,60 @@ class WorkItemChat:
                 allocation=allocation_for_store(self.store.path),
             )
             self.store.append_event(
-                self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
+                self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}{event_suffix}",
                 event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
                 payload=dict(
                     draft.model_dump(mode="json"),
                     task_id=item.task_id,
+                    rework_attempt=rework_attempt,
                     checkpoint_path=str(checkpoint_path),
                     dossier_path=str(dossier_path),
                 ),
             )
             return render_collaborative_report(draft)
 
+        extra_collect: dict[str, Any] = {}
+        if research_plan is not None:
+            extra_collect["research_plan"] = research_plan
+        if project_summary:
+            extra_collect["project_summary"] = project_summary
         packet = await await_interruptibly(
-            collect_topic_evidence(public_topic, max_retry_rounds=max_retry_rounds),
+            collect_topic_evidence(public_topic, max_retry_rounds=max_retry_rounds, **extra_collect),
             view=ctx.cancellation_view,
         )
         self.store.append_event(
-            self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}",
+            self.tenant, ctx.session_id, self.run_id, event_id=f"project-research:{self.run_id}{event_suffix}",
             event_type="project.research", timestamp=datetime.now(timezone.utc).isoformat(),
-            payload=dict(packet.model_dump(mode="json"), task_id=item.task_id),
+            payload=dict(packet.model_dump(mode="json"), task_id=item.task_id, rework_attempt=rework_attempt),
         )
         return render_research_report(packet)
 
     async def plan(self, ctx: Any, task_id: str, public_topic: str = "", allow_flash: bool = False) -> str:
         from datetime import datetime, timezone
         from agent.interruption import await_interruptibly
-        from agent.project_planning import make_plan, prior_research_for_item
-        from agent.project_research import ModelOutputError, network_error
+        from agent.model_policy import DEEPSEEK_MODEL
+        from agent.project_planning import (
+            MAX_RESEARCH_REWORKS,
+            ResearchReworkRequested,
+            explore_project_profile,
+            make_plan,
+            prior_research_for_item,
+            triage_and_brief,
+        )
+        from agent.project_research import (
+            ModelOutputError,
+            capture_web_baseline_diagnosis,
+            format_public_tech_summary,
+            inspect_project_profile,
+            network_error,
+        )
 
         item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
         base = self.store.work_item_base_commit(self.tenant, item)
 
-        def persist(kind: str, record: dict) -> None:
+        def persist(kind: str, record: dict, *, suffix: str = "") -> None:
             self.store.append_event(
-                self.tenant, ctx.session_id, self.run_id, event_id=f"{kind}:{self.run_id}",
+                self.tenant, ctx.session_id, self.run_id, event_id=f"{kind}:{self.run_id}{suffix}",
                 event_type=f"project.{kind}", timestamp=datetime.now(timezone.utc).isoformat(),
                 payload=dict(record, task_id=task_id, baseline=base),
             )
@@ -151,22 +193,7 @@ class WorkItemChat:
         spec = self.plan_request or {}
         options = {"research": "mechanism", "skills": "skill", "examples": "project"}
         kinds = tuple(kind for flag, kind in options.items() if spec.get(flag))
-        preparation_note = ""
-        if kinds:
-            persist("preparing", {"sources": list(kinds)})
-            topic = public_topic.strip() or item.goal.strip() or item.original_text
-            try:
-                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds,
-                                    allow_flash=False, fresh=bool(spec.get("fresh")))
-            except (ModelOutputError, httpx.HTTPError) as exc:
-                # Optional material may fail. Tell the planner what is missing and why.
-                reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
-                preparation_note = f"准备资料未完成。{reason} 请在方案中安排补查或原型验证，不得声称已核实。"
-
         selected = any(key in spec for key in options)
-        prior_research = {}
-        if not selected or spec.get("reuse_research") or (kinds and not preparation_note):
-            prior_research = prior_research_for_item(self.store, self.tenant, task_id)
         allocation = allocation_for_store(self.store.path)
         roles: dict[str, Any] = {k: spec[k] for k in ("planner", "coordinator") if k in spec}
         if allow_flash:
@@ -175,16 +202,32 @@ class WorkItemChat:
         scope: dict[str, Any] = {}
         if self.plan_request is not None:
             def on_plan(text: str, result: dict) -> None:
-                scope.update(allowed_paths=result["allowed_paths"], verification_command=result["verification_command"],
-                             questions=result["questions"])
+                scope.update(
+                    allowed_paths=result["allowed_paths"],
+                    verification_command=result["verification_command"],
+                    questions=result["questions"],
+                    non_goals=result.get("non_goals", []),
+                    visual_criteria=result.get("visual_criteria", []),
+                    visual_check_actions=result.get("visual_check_actions", []),
+                )
 
             roles.update(use_skills=spec.get("skills", True), use_examples=spec.get("examples", True), on_plan=on_plan)
             if selected:
                 roles["compact"] = True
-                persist("designing", {"preparation_note": preparation_note})
 
         from agent.identity_context import load_cross_model_identity_context, render_identity_constraint
         identity_ctx = await load_cross_model_identity_context(self.store, self.tenant, self.user, task_id=task_id)
+        planner_name = str(roles.get("planner") or (DEEPSEEK_MODEL if allow_flash else "local"))
+        previous_plan_text = ""
+        if prev_id := str(spec.get("previous_plan_run_id") or "").strip():
+            prev_snap = self.store.read_run_snapshot(self.tenant, prev_id)
+            if prev_snap.output and prev_snap.output.text:
+                previous_plan_text = prev_snap.output.text
+
+        all_calls: list[dict] = []
+        preparation_note = ""
+        diagnosis = ""
+        prior_research: dict[str, Any] = {}
         try:
             async with AsyncExitStack() as stack:
                 if base:
@@ -195,23 +238,160 @@ class WorkItemChat:
                     root = Path(stack.enter_context(TemporaryDirectory(prefix="work-plan-"))) / "project"
                     await _add_worktree(stack, Path(item.repository_root), root, base)
                     item = replace(item, repository_root=str(root))
-                plan, calls = await await_interruptibly(
-                    make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
-                              prior_research=prior_research, allocation=allocation,
-                              instruction=self.text if self.plan_request is None else preparation_note,
-                              identity_context=render_identity_constraint(identity_ctx), **roles),
-                    view=ctx.cancellation_view,
-                )
+
+                goal_text = item.goal.strip() or item.original_text
+                profile = inspect_project_profile(item.repository_root, goal_text)
+                if selected:
+                    if profile["summary"].get("has_web_entry"):
+                        visual_diag, _ = await capture_web_baseline_diagnosis(
+                            item.repository_root, base, cache_dir=Path(self.store.path).resolve().parent,
+                        )
+                        if visual_diag:
+                            profile["visual_diagnosis"] = visual_diag
+                    if item.repository_root and not profile["summary"].get("full_source_included", True):
+                        profile, explore_calls = await await_interruptibly(
+                            explore_project_profile(
+                                item.repository_root, goal_text, profile,
+                                planner=planner_name, allocation=allocation,
+                            ),
+                            view=ctx.cancellation_view,
+                        )
+                        all_calls.extend(explore_calls)
+
+                    existing_research = (
+                        prior_research_for_item(self.store, self.tenant, task_id)
+                        if spec.get("reuse_research") else {}
+                    )
+                    persist("triaging", {"requested_research": bool(kinds), "has_web_entry": bool(profile["summary"].get("has_web_entry"))})
+                    decision, triage_call = await await_interruptibly(
+                        triage_and_brief(
+                            goal_text, profile, planner=planner_name,
+                            requested_research=bool(kinds), research_kinds=kinds,
+                            clarified=bool(spec.get("clarified")),
+                            revise_plan=bool(spec.get("revise_plan")),
+                            previous_plan=previous_plan_text,
+                            prior_research=existing_research or None,
+                            instruction=self.text if self.text != goal_text else "",
+                            allocation=allocation,
+                        ),
+                        view=ctx.cancellation_view,
+                    )
+                    all_calls.append(triage_call)
+                    diagnosis = decision.project_diagnosis
+
+                    if decision.action == "ask_user":
+                        cost = sum(call.get("upper_micro_cny", 0) for call in all_calls)
+                        if cost:
+                            record_work_item_cost(task_id, model_micro_cny=cost, note="方向澄清", allocation=allocation)
+                        clarify_text = redact_sensitive_text(decision.project_diagnosis)
+                        self.store.append_event(
+                            self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
+                            event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
+                            payload={
+                                "task_id": task_id, "baseline": base, "phase": "clarify",
+                                "diagnosis": clarify_text, "reason": decision.reason,
+                                "calls": all_calls, "allowed_paths": [], "verification_command": "",
+                                "questions": [q.model_dump(mode="json") for q in decision.questions],
+                            },
+                        )
+                        return clarify_text
+
+                    active_research_plan = (
+                        decision.research_plan if decision.action == "research_and_plan" else None
+                    )
+                    effective_kinds = kinds or ("mechanism", "project")
+                    tech_summary = format_public_tech_summary(profile)
+                    if active_research_plan is not None:
+                        persist("research_plan", {
+                            "public_topic": active_research_plan.public_topic,
+                            "goals": list(active_research_plan.goals),
+                            "out_of_scope": list(active_research_plan.out_of_scope),
+                            "reason": decision.reason,
+                        })
+                        persist("preparing", {"sources": list(effective_kinds)})
+                        try:
+                            await self.research(
+                                ctx, task_id, active_research_plan.public_topic,
+                                collaborative=True, query_kinds=effective_kinds, allow_flash=False,
+                                fresh=bool(spec.get("fresh")),
+                                research_plan=active_research_plan, project_summary=tech_summary,
+                            )
+                        except (ModelOutputError, httpx.HTTPError) as exc:
+                            reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+                            preparation_note = f"准备资料未完成。{reason} 请在方案中安排补查或原型验证，不得声称已核实。"
+
+                    if spec.get("reuse_research") or (active_research_plan is not None and not preparation_note):
+                        prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+
+                    rework_count = 0
+                    while True:
+                        persist("designing", {"preparation_note": preparation_note}, suffix=f":r{rework_count}" if rework_count else "")
+                        try:
+                            plan, calls = await await_interruptibly(
+                                make_plan(
+                                    item, public_topic=public_topic.strip(), allow_flash=allow_flash,
+                                    prior_research=prior_research, allocation=allocation,
+                                    instruction=preparation_note,
+                                    identity_context=render_identity_constraint(identity_ctx),
+                                    profile=profile, research_plan=active_research_plan,
+                                    can_reject_research=bool(
+                                        active_research_plan is not None
+                                        and not preparation_note
+                                        and rework_count < MAX_RESEARCH_REWORKS
+                                    ),
+                                    **roles,
+                                ),
+                                view=ctx.cancellation_view,
+                            )
+                            all_calls.extend(calls)
+                            break
+                        except ResearchReworkRequested as rework:
+                            all_calls.extend(rework.calls)
+                            rework_count += 1
+                            active_research_plan = rework.revised_plan
+                            persist("research_rework", {
+                                "attempt": rework_count,
+                                "reason": rework.reason,
+                                "revised_topic": active_research_plan.public_topic,
+                                "out_of_scope": list(active_research_plan.out_of_scope),
+                            }, suffix=f":{rework_count}")
+                            try:
+                                await self.research(
+                                    ctx, task_id, active_research_plan.public_topic,
+                                    collaborative=True, query_kinds=effective_kinds, allow_flash=False,
+                                    fresh=True, research_plan=active_research_plan,
+                                    project_summary=tech_summary, rework_attempt=rework_count,
+                                )
+                                prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                            except (ModelOutputError, httpx.HTTPError) as exc:
+                                reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+                                preparation_note = f"调研补查未完成。{reason} 请按已有信息与项目现状直接制订方案。"
+                else:
+                    prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                    plan, calls = await await_interruptibly(
+                        make_plan(
+                            item, public_topic=public_topic.strip(), allow_flash=allow_flash,
+                            prior_research=prior_research, allocation=allocation,
+                            instruction=self.text if self.plan_request is None else preparation_note,
+                            identity_context=render_identity_constraint(identity_ctx),
+                            **roles,
+                        ),
+                        view=ctx.cancellation_view,
+                    )
+                    all_calls.extend(calls)
         except httpx.HTTPError as exc:
             raise ValueError(f"规划服务未完成请求（{network_error(exc)}）。请检查模型连接后重试，或改选本地千问并关闭云端独立复审。") from exc
-        cost = sum(call.get("upper_micro_cny", 0) for call in calls)
+        cost = sum(call.get("upper_micro_cny", 0) for call in all_calls)
         if cost:
             record_work_item_cost(task_id, model_micro_cny=cost, note="项目规划", allocation=allocation)
         self.store.append_event(
             self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
             event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
-            payload={"task_id": task_id, "baseline": base, "calls": calls, "prior_research": prior_research,
-                     "preparation_note": preparation_note, **scope},
+            payload={
+                "task_id": task_id, "baseline": base, "phase": "plan", "diagnosis": diagnosis,
+                "calls": all_calls, "prior_research": prior_research,
+                "preparation_note": preparation_note, **scope,
+            },
         )
         return plan
 

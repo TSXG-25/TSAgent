@@ -1101,6 +1101,7 @@ class AgentService:
             ) if k in spec},
             plan_paths=tuple(proposal.get("allowed_paths", ())),
             plan_command=proposal.get("verification_command", ""),
+            plan_phase=str(proposal.get("phase") or "plan"),
             plan_questions=tuple(
                 WorkItemPlanQuestion(q["question"], tuple(q["options"]), q["default"])
                 for q in proposal.get("questions", ())
@@ -1186,6 +1187,9 @@ class AgentService:
                 plan_id = self._store.work_item_plan(request.tenant_id, request.user_id, request.task_id)
                 if plan_id != request.plan_run_id:
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "方案已变更，请查看最新版本。")
+                proposal = self._store.work_item_plan_proposal(request.tenant_id, plan_id)
+                if proposal.get("phase") == "clarify":
+                    raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先回答方向问题并生成正式方案，再开始执行。")
                 snapshot = self._store.read_run_snapshot(request.tenant_id, plan_id)
                 if snapshot.head.run_status != "COMPLETED" or not snapshot.output or snapshot.output.text != request.goal:
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先生成并确认当前方案。")

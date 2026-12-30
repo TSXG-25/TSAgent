@@ -1452,6 +1452,10 @@ async def test_work_edit_rewinds_git_from_earlier_prompt_without_touching_checko
     calls = []
 
     async def ask(system, data, *, stage, schema):
+        import json
+        if stage == "triage":
+            return json.dumps(dict(action="plan_directly", project_diagnosis="简单文本项目",
+                                   questions=[], research_plan=None, reason="目标明确")), {}
         assert stage == "plan"
         assert not data.get("已有调研") and not data["技能"]
         calls.append(data)
@@ -1463,11 +1467,15 @@ async def test_work_edit_rewinds_git_from_earlier_prompt_without_touching_checko
     monkeypatch.setattr("agent.project_planning._ask", ask)
     planned_versions = []
 
-    def project_context(root, goal):
+    def fake_profile(root, goal="", **kwargs):
         planned_versions.append((Path(root) / "app.txt").read_text().strip())
-        return {}
+        return {"summary": {"total_files": 1, "total_code_lines": 1, "extensions": {".txt": 1},
+                            "manifests": [], "has_web_entry": False, "image_assets": [],
+                            "full_source_included": True}, "tree": ["app.txt (1L, 2B)"],
+                "files": {"app.txt": "v1"}, "omitted_files": []}
 
-    monkeypatch.setattr("agent.project_planning.project_context", project_context)
+    monkeypatch.setattr("agent.project_research.inspect_project_profile", fake_profile)
+    monkeypatch.setattr("agent.project_planning.inspect_project_profile", fake_profile)
     baseline = git(project, "rev-parse", "HEAD")
     (project / "app.txt").write_text("my dirty checkout")
     try:
@@ -1729,6 +1737,9 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
 
     async def ask(system, data, *, stage, schema):
         stages.append(stage)
+        if stage == "triage":
+            return json.dumps(dict(action="plan_directly", project_diagnosis="简单文本项目",
+                                   questions=[], research_plan=None, reason="目标明确")), {}
         assert "离线 Node" in system and "questions" in schema["required"]
         return json.dumps(dict(applications={}, steps=[dict(task="更新文本", check="检查值")],
                                trial="读取文本", questions=[question], allowed_paths=["app.txt", "tests"],
@@ -1761,7 +1772,7 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
         result = await stopped_run(dispatcher, started["result"])
         assert result["status"] == "COMPLETED", result
         assert "未配置宿主独立核验命令" in result["output"]["text"]
-        assert stages == ["plan"]
+        assert stages == ["triage", "plan"]
     finally:
         await dispatcher.close()
         store.close()

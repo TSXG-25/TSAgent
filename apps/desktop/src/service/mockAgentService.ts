@@ -1430,6 +1430,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       snapshot.status = "completed";
       detail.item.scopeRequested = true;
       detail.plan = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
+        phase: "plan",
         text: request.requestText + "\n\n演示方案 · 修改项目并独立核验", prompt: request.requestText,
         paths: ["."], command: "npm test", questions: [], options: Object.fromEntries(
           Object.entries(spec).filter((entry): entry is [string, string | boolean] =>

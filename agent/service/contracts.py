@@ -478,9 +478,11 @@ class StartRunRequest:
             topic = spec.get("public_topic", "")
             if not isinstance(topic, str) or len(topic) > 120:
                 raise ValueError("Expected a public topic up to 120 characters")
-            for option in ("research", "skills", "examples", "reuse_research"):
+            for option in ("research", "skills", "examples", "reuse_research", "clarified", "revise_plan"):
                 if not isinstance(spec.get(option, False), bool):
                     raise ValueError(f"project_plan.{option} must be boolean")
+            if "previous_plan_run_id" in spec and spec["previous_plan_run_id"]:
+                _required_identifier(spec.get("previous_plan_run_id"), "previous_plan_run_id")
             cloud = spec.get("flash_design_review", False)
             if not isinstance(cloud, bool) or (cloud and not topic.strip()):
                 raise ValueError("Flash requires an explicit public topic")
@@ -1223,6 +1225,7 @@ class WorkItemDetail:
     plan_options: dict[str, bool | str] = field(default_factory=dict)
     plan_paths: tuple[str, ...] = ()
     plan_command: str = ""
+    plan_phase: str = "plan"
     plan_questions: tuple[WorkItemPlanQuestion, ...] = ()
     delivery: WorkItemDeliverySummary | None = None
 
@@ -1237,6 +1240,7 @@ class WorkItemDetail:
             "plan_options": dict(self.plan_options),
             "plan_paths": list(self.plan_paths),
             "plan_command": self.plan_command,
+            "plan_phase": self.plan_phase,
             "plan_questions": [q.to_dict() for q in self.plan_questions],
             "delivery": self.delivery.to_dict() if self.delivery is not None else None,
             "runs": [run.to_dict() for run in self.runs],

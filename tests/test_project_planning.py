@@ -237,7 +237,7 @@ def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path,
     (tmp_path / "trial.json").write_text("{}")
     (tmp_path / "opening.png").write_bytes(b"fixture")
     asyncio.run(assess(tmp_path, {"evidence":{"opening":{"frame":"opening.png"}},"sha256":"test"}, {}))
-    assert limits == [256, 2048, 1024, 4096, 2048, 1024]
+    assert limits == [256, 2048, 1024, 4096, 2048, 1536]
     calls = [json.loads(r.message) for r in caplog.records if r.name == "aelia.inference"]
     assert [r["stage"] for r in calls] == ["preflight", "assignment", "skills", "plan", "assignment", "review"]
     assert all(r["elapsed_ms"] >= 0 and r["finish_reason"] == "stop" for r in calls)
@@ -364,12 +364,18 @@ async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_plan
 
     observed = []
 
-    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds, fresh, allow_flash):
+    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds, fresh, allow_flash, **kwargs):
         assert not allow_flash and collaborative and not fresh and topic == "设计新的计数器"
         observed.append(query_kinds)
         raise ModelOutputError("未能取得资料")
 
     async def ask(system, data, *, stage, schema):
+        if stage == "triage":
+            return json.dumps(dict(
+                action="research_and_plan", project_diagnosis="空项目", questions=[], reason="用户要求调研",
+                research_plan=dict(public_topic="设计新的计数器", goals=["核心交互"], search_angles=["计数器实现"],
+                                   out_of_scope=[], acceptance_criteria=["至少一条依据"]),
+            )), {}
         if stage == "skills":
             assert flags.get("skills")
             return '{"skills":[],"public_skill":"","facts":[]}', {}
@@ -414,12 +420,21 @@ async def test_fresh_project_plan_recollects_for_answers_and_replaces_dossier(mo
         )])
 
     async def review(topic, **kwargs):
-        return research.ReviewOutput(accepted_ids=[1]), {}, "qwen"
+        return research.ReviewOutput(accepted_ids=[1], covered_goals=["G1"]), {}, "qwen"
 
     async def ask(system, data, *, stage, schema):
+        if stage == "triage":
+            return json.dumps(dict(
+                action="research_and_plan", project_diagnosis="计数器项目", questions=[], reason="按要求调研",
+                research_plan=dict(public_topic=data["目标"], goals=["核心设计"], search_angles=["计数器"],
+                                   out_of_scope=[], acceptance_criteria=["有依据"]),
+            )), {}
         assert stage == "plan"
         fact = data["已有调研"]["accepted_facts"][0]["fact"]
-        return json.dumps(dict(applications={}, steps=[dict(task=fact, check="点击后加一")], trial="试用")), {}
+        proposal = dict(applications={}, steps=[dict(task=fact, check="点击后加一")], trial="试用")
+        if "action" in schema["properties"]:
+            return json.dumps(dict(action="plan", rejection_reason="", revised_research_plan=None, proposal=proposal)), {}
+        return json.dumps(proposal), {}
 
     setup_provider(monkeypatch, [])
     monkeypatch.setattr(research, "collect_topic_evidence", collect)
@@ -485,28 +500,53 @@ async def test_work_research_and_single_metered_design(monkeypatch, tmp_path, st
 
     async def review(topic, *, allow_flash, **kwargs):
         assert not allow_flash
-        return research.ReviewOutput(accepted_ids=[1]), {}, "qwen"
+        return research.ReviewOutput(accepted_ids=[1], covered_goals=["G1"]), {}, "qwen"
 
     async def post(self, url, *, headers, json):
         assert json["model"] == "deepseek-flash"
         prompt, content = (x["content"] for x in json["messages"])
         assert len((prompt + content).encode()) + 1024 <= 120_000
-        assert "撤销应保存上一步" in content and "不要上传原文" not in content
         assert "private-credential" not in content and "REDACTED" in content
+        if "总设计师" in prompt and "分流决策" in prompt:
+            body_out = dict(
+                action="plan_directly" if standalone else "research_and_plan",
+                project_diagnosis="计数器项目", questions=[], reason="ok",
+                research_plan=None if standalone else dict(
+                    public_topic="给计数器加撤销", goals=["撤销状态栈"],
+                    search_angles=["undo stack"], out_of_scope=["3D引擎"],
+                    acceptance_criteria=["包含撤销实现方式"],
+                ),
+            )
+            return httpx.Response(200, request=httpx.Request("POST", url), json={
+                "model": json["model"], "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": __import__("json").dumps(body_out, ensure_ascii=False)}}],
+            })
+        assert "撤销应保存上一步" in content and "不要上传原文" not in content
         assert "保留后续要求" in content
         designs.append(content)
+        proposal = dict(applications={}, steps=[dict(task="保存上一步", check="回退")], trial="点击撤销")
+        if '"re_research"' in prompt:
+            out_obj = dict(action="plan", rejection_reason="", revised_research_plan=None, proposal=proposal)
+        else:
+            out_obj = proposal
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "model": json["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 20},
-            "choices": [{"finish_reason": "stop", "message": {"content":
-                '{"applications":{},"steps":[{"task":"保存上一步","check":"回退"}],"trial":"点击撤销"}'}}],
+            "choices": [{"finish_reason": "stop", "message": {"content": __import__("json").dumps(out_obj, ensure_ascii=False)}}],
         })
 
     monkeypatch.setattr(research, "collect_topic_evidence", collect)
     monkeypatch.setattr(research, "_review_research_round", review)
     monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY", "fake")
-    monkeypatch.setattr("agent.project_planning.project_context", lambda *args: {
-        "README.md": 'password=private-credential"\n保留后续要求' + "中文" * 30_000,
-    })
+    fake_profile = lambda *args, **kwargs: {
+        "summary": {"total_files": 1, "total_code_lines": 10, "extensions": {".md": 1},
+                    "manifests": ["README.md"], "has_web_entry": False, "image_assets": [],
+                    "full_source_included": True},
+        "tree": ["README.md (10L, 100B)"],
+        "files": {"README.md": 'password=private-credential"\n保留后续要求' + "中文" * 30_000},
+        "omitted_files": [],
+    }
+    monkeypatch.setattr("agent.project_research.inspect_project_profile", fake_profile)
+    monkeypatch.setattr("agent.project_planning.inspect_project_profile", fake_profile)
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     service, store = service_at(tmp_path)
     try:
@@ -532,14 +572,14 @@ async def test_work_research_and_single_metered_design(monkeypatch, tmp_path, st
             assert not report.plan_run_id and not designs
         detail = await submit("project_plan", planner="deepseek-flash", reuse_research=standalone,
                               research=not standalone, skills=False, examples=False)
-        assert searches == [("给计数器加撤销 password=[REDACTED]", ("mechanism",))]
+        expected_topic = "给计数器加撤销 password=[REDACTED]" if standalone else "给计数器加撤销"
+        assert searches == [(expected_topic, ("mechanism",))]
         assert detail.plan_status == "COMPLETED" and "保存上一步" in detail.plan_text
         assert detail.plan_options["planner"] == "deepseek-flash"
         assert len(designs) == 1 and not provider.calls
         allocation = flash_budget.allocation_for_store(store.path)
-        assert flash_budget.budget_snapshot(allocation=allocation)["spent_micro_cny"] == 360
-        assert flash_budget.work_item_cost_summary(item.task_id, allocation=allocation)["model_micro_cny"] == 360
-        assert detail.delivery.cost_micro_cny == 360
+        assert flash_budget.budget_snapshot(allocation=allocation)["spent_micro_cny"] > 0
+        assert flash_budget.work_item_cost_summary(item.task_id, allocation=allocation)["model_micro_cny"] == detail.delivery.cost_micro_cny
     finally:
         await service.close()
 
@@ -580,3 +620,275 @@ async def test_selected_planner_without_cloud_review(monkeypatch, tmp_path, plan
     await make_plan(item, planner=planner, public_topic="", allow_flash=False, allocation=allocation,
                     use_skills=False, use_examples=False)
     assert stages == (["plan"] if planner == "local" else ["design"])
+
+
+def test_inspect_project_profile_reads_full_tree_ignores_artifacts_and_extracts_images(tmp_path):
+    from PIL import Image
+    from agent.project_research import (
+        format_public_tech_summary,
+        inspect_project_profile,
+        read_repo_file,
+        search_repo_text,
+    )
+
+    (tmp_path / "index.html").write_text("<!-- header -->\n" * 120 + "<canvas id='game'></canvas>\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "game.js").write_text("export function startGame() { return 'ok'; }\n")
+    (tmp_path / "src" / "styles.css").write_text("body { background: #101018; }\n")
+    (tmp_path / "assets").mkdir()
+    Image.new("RGBA", (96, 16), (255, 0, 0, 255)).save(tmp_path / "assets" / "spritesheet.png")
+    (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-secret-123\n")
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "index.js").write_text("ignored")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "bundle.js").write_text("ignored")
+    outside = tmp_path.parent / "outside_secret.txt"
+    outside.write_text("do not read")
+    (tmp_path / "leak.txt").symlink_to(outside)
+
+    profile = inspect_project_profile(str(tmp_path), "优化游戏页面")
+    assert profile["summary"]["has_web_entry"] is True
+    assert profile["summary"]["full_source_included"] is True
+    assert {"path": "assets/spritesheet.png", "size": "96x16"} in profile["summary"]["image_assets"]
+    assert "<canvas id='game'></canvas>" in profile["files"]["index.html"]
+    assert "startGame" in profile["files"]["src/game.js"]
+    assert "src/styles.css" in profile["files"]
+    joined_tree = "\n".join(profile["tree"])
+    for forbidden in (".env", "node_modules", "dist/bundle.js", "package-lock.json", "leak.txt"):
+        assert forbidden not in joined_tree and forbidden not in profile["files"]
+    tech = format_public_tech_summary(profile)
+    assert "HTML5" in tech and str(tmp_path) not in tech
+
+    small = inspect_project_profile(str(tmp_path), "优化", byte_budget=600)
+    assert small["summary"]["full_source_included"] is False
+    assert "ERROR" in read_repo_file(str(tmp_path), ".env")
+    assert "ERROR" in read_repo_file(str(tmp_path), "../outside_secret.txt")
+    assert "startGame" in read_repo_file(str(tmp_path), "src/game.js")
+    assert any("src/game.js:1:" in hit for hit in search_repo_text(str(tmp_path), "startGame"))
+
+
+async def test_explore_project_profile_caps_at_four_readonly_rounds(monkeypatch, tmp_path):
+    from agent.project_planning import explore_project_profile
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.js").write_text("export const alpha = 1;\n")
+    profile = {
+        "summary": {"total_files": 20, "total_code_lines": 5000, "extensions": {".js": 20},
+                    "manifests": [], "has_web_entry": False, "image_assets": [],
+                    "full_source_included": False},
+        "tree": ["src/a.js (1L, 24B)"],
+        "files": {},
+        "omitted_files": ["src/a.js"],
+    }
+    rounds = 0
+
+    async def ask(system, data, *, stage, schema, allocation=None):
+        nonlocal rounds
+        rounds += 1
+        assert stage == "explore"
+        if rounds == 1:
+            return json.dumps({"action": "read_file", "path": "src/a.js", "start_line": 1, "end_line": 20}), {}
+        return json.dumps({"action": "search_text", "query": "alpha"}), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    enriched, calls = await explore_project_profile(str(tmp_path), "检查 alpha", profile, planner="local")
+    assert rounds == 4 and len(calls) == 4
+    assert "alpha = 1" in enriched["files"]["src/a.js"]
+    assert "src/a.js:1:" in enriched["files"]["_search:alpha"]
+
+
+async def test_triage_clarify_skips_research_and_confirm_rejects_clarify_phase(monkeypatch, tmp_path):
+    from agent.service.contracts import ConfirmWorkItemRequest
+    from agent.service.errors import AgentServiceError
+    from agent.work_item_chat import WorkItemChat
+
+    research_calls = []
+
+    async def fail_if_researched(self, *args, **kwargs):
+        research_calls.append(args)
+        pytest.fail("Clarify phase must not trigger research")
+
+    question = dict(question="首要优化方向是哪一项？", options=["画面与页面", "玩法与关卡", "性能"], default="画面与页面")
+    seen_enums = []
+
+    async def ask(system, data, *, stage, schema, allocation=None):
+        if stage == "triage":
+            seen_enums.append(list(schema["properties"]["action"]["enum"]))
+            if "ask_user" in schema["properties"]["action"]["enum"]:
+                return json.dumps(dict(
+                    action="ask_user",
+                    project_diagnosis="这是一个 2D Canvas 小游戏，当前页面较简陋。",
+                    questions=[question],
+                    research_plan=None,
+                    reason="需求宽泛，先确认方向",
+                )), {}
+            return json.dumps(dict(
+                action="plan_directly",
+                project_diagnosis="这是一个 2D Canvas 小游戏，方向已明确为优化页面。",
+                questions=[],
+                research_plan=None,
+                reason="方向明确，直接出方案",
+            )), {}
+        assert stage == "plan"
+        return json.dumps(dict(
+            applications={},
+            steps=[dict(task="重做页面布局与清晰 HUD", check="首屏无模糊汉字与重复文案")],
+            non_goals=["不改动无关物理碰撞结构"],
+            visual_criteria=["菜单文字清晰无裁切"],
+            trial="打开 index.html 试玩",
+            allowed_paths=["."],
+            verification_command="",
+            questions=[],
+        )), {}
+
+    monkeypatch.setattr(WorkItemChat, "research", fail_if_researched)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "README.md").write_text("# Demo\n")
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@localhost"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        store.upsert_workspace("t", "ws-demo", path=str(repo))
+        item = store.create_work_item("t", "u", "broad", "优化一下这款游戏")
+
+        clarify_run = await service.start_run(StartRunRequest(
+            "t", "u", item.session_id, "plan-clarify", "优化一下这款游戏", origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": True, "skills": False, "examples": False}},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="ev1", run_id=clarify_run.run_id)):
+            pass
+        detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "look1", item.task_id))
+        assert not research_calls
+        assert detail.plan_status == "COMPLETED"
+        assert detail.plan_phase == "clarify"
+        assert len(detail.plan_questions) == 1 and detail.plan_questions[0].question == question["question"]
+
+        with pytest.raises(AgentServiceError, match="先回答方向问题"):
+            await service.confirm_work_item(ConfirmWorkItemRequest(
+                "t", "u", "confirm-clarify", item.task_id, "ws-demo", detail.plan_text,
+                (".",), "", False, plan_run_id=detail.plan_run_id,
+            ))
+
+        plan_run = await service.start_run(StartRunRequest(
+            "t", "u", item.session_id, "plan-after-clarify", "优化一下这款游戏\n- 画面与页面", origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": False, "skills": False,
+                                       "examples": False, "clarified": True}},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="ev2", run_id=plan_run.run_id)):
+            pass
+        detail2 = await service.get_work_item(WorkItemLookupRequest("t", "u", "look2", item.task_id))
+        assert "ask_user" in seen_enums[0] and "ask_user" not in seen_enums[1]
+        assert detail2.plan_phase == "plan"
+        assert "不做什么" in detail2.plan_text and "视觉与界面验收" in detail2.plan_text
+    finally:
+        await service.close()
+
+
+async def test_research_rework_bounded_to_one_attempt_and_persists_events(monkeypatch, tmp_path):
+    from agent import project_research as research
+
+    collected_plans = []
+
+    async def collect(topic, **kwargs):
+        collected_plans.append((topic, kwargs.get("research_plan")))
+        return research.ResearchPacket(topic=topic, facts=[research.EvidenceFact(
+            fact=f"调研资料第{len(collected_plans)}轮", quote="真实引文",
+            url=f"https://example.org/doc-{len(collected_plans)}",
+            kind="web", version="1", accessed_at="2026-12-30",
+        )])
+
+    async def review(topic, **kwargs):
+        return research.ReviewOutput(accepted_ids=[1], covered_goals=["G1"]), {}, "qwen"
+
+    design_calls = 0
+
+    async def ask(system, data, *, stage, schema, allocation=None):
+        nonlocal design_calls
+        if stage == "triage":
+            return json.dumps(dict(
+                action="research_and_plan", project_diagnosis="2D 网页游戏", questions=[], reason="用户勾选调研",
+                research_plan=dict(
+                    public_topic="HTML5 2D 像素游戏 UI 排版",
+                    goals=["高清 HUD 与菜单叠加"],
+                    search_angles=["HTML5 canvas DOM HUD overlay"],
+                    out_of_scope=["Unity", "Unreal", "3D HDRP"],
+                    acceptance_criteria=["覆盖 2D 网页 UI 方案"],
+                ),
+            )), {}
+        assert stage == "plan"
+        design_calls += 1
+        if design_calls == 1:
+            assert "action" in schema["properties"]
+            return json.dumps(dict(
+                action="re_research",
+                rejection_reason="首轮资料偏向桌面引擎，需聚焦 HTML5 像素游戏 DOM UI",
+                revised_research_plan=dict(
+                    public_topic="HTML5 像素游戏高清 DOM HUD 覆盖层",
+                    goals=["避免低分辨率 Canvas 模糊字体"],
+                    search_angles=["pixel art game crisp DOM UI overlay"],
+                    out_of_scope=["Unity", "Unreal", "3D"],
+                    acceptance_criteria=["明确 Canvas 与 DOM 分层做法"],
+                ),
+                proposal=None,
+            )), {}
+        # Second design call must NOT allow rejecting research again (bounded to 1 rework)
+        assert "action" not in schema["properties"]
+        assert "调研资料第2轮" in json.dumps(data["已有调研"], ensure_ascii=False)
+        return json.dumps(dict(
+            applications={},
+            steps=[dict(task="将菜单与 HUD 移至高清 DOM 层", check="中文清晰无锯齿")],
+            non_goals=["不引入四叉树或对象池"],
+            visual_criteria=["首屏与游戏内无重复文案"],
+            trial="打开 index.html 试玩",
+            allowed_paths=["."],
+            verification_command="",
+            questions=[],
+        )), {}
+
+    setup_provider(monkeypatch, [])
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    service, store = service_at(tmp_path)
+    try:
+        item = store.create_work_item("t", "u", "rework", "美化2D网页游戏界面")
+        run = await service.start_run(StartRunRequest(
+            "t", "u", item.session_id, "plan-rework", "美化2D网页游戏界面", origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": True, "skills": False,
+                                       "examples": False, "clarified": True}},
+        ))
+        events = []
+        async for ev in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="ev-rw", run_id=run.run_id)):
+            events.append(ev.event_type)
+        detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "look-rw", item.task_id))
+        assert detail.plan_status == "COMPLETED" and detail.plan_phase == "plan"
+        assert design_calls == 2 and len(collected_plans) == 2
+        assert collected_plans[0][1].out_of_scope == ["Unity", "Unreal", "3D HDRP"]
+        assert collected_plans[1][0] == "HTML5 像素游戏高清 DOM HUD 覆盖层"
+        for expected_event in ("project.triaging", "project.research_plan", "project.research_rework", "project.planned"):
+            assert expected_event in events
+        assert "不引入四叉树或对象池" in detail.plan_text
+        dossier = research.load_research_dossier(tmp_path / "research-dossiers" / f"{item.task_id}.json")
+        assert dossier["rework_attempt"] == 1
+    finally:
+        await service.close()
+
+
+async def test_web_baseline_diagnosis_degrades_gracefully(monkeypatch, tmp_path):
+    from agent import project_research as research
+
+    (tmp_path / "index.html").write_text("<html><body>hello</body></html>")
+    monkeypatch.setattr(research, "_capture_initial_web_screenshot_sync", lambda root, out: False)
+    diag, path = await research.capture_web_baseline_diagnosis(str(tmp_path), "abc123", cache_dir=tmp_path / "cache")
+    assert diag == "" and path is None

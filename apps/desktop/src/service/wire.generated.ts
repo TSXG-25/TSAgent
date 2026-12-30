@@ -1627,6 +1627,7 @@ export interface WireWorkItemDetail {
   plan_options: Record<string, boolean | string>;
   plan_paths: string[];
   plan_command: string;
+  plan_phase: string;
   plan_questions: WireWorkItemPlanQuestion[];
   delivery: WireWorkItemDeliverySummary | null;
 }

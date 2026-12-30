@@ -1350,6 +1350,7 @@ export interface WorkItemDelivery {
 export interface WorkItemDetail {
   plan?: {
     runId: string; sessionId: string; status: RunStatus; text: string;
+    phase?: "clarify" | "plan";
     prompt?: string; options?: Record<string, boolean | string>; paths?: string[]; command?: string;
     questions?: { question: string; options: string[]; default: string }[];
   };

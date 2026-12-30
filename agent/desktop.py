@@ -259,9 +259,14 @@ async def local_vision(raw, mime, prompt, *, schema=None, stage="desktop"):
     ]}])
     async with httpx.AsyncClient(trust_env=False, timeout=120) as client:
         props = (await client.get(url + "/props")).raise_for_status().json()
-        if not props["modalities"]["vision"] or "Qwen4-35B" not in props["model_path"]:
-            raise RuntimeError("Local Qwen4 vision unavailable")
-        limit = 1024 if stage == "review" else 256 if stage == "preflight" else 768
+        if not props.get("modalities", {}).get("vision"):
+            raise RuntimeError("Local vision model unavailable")
+        limit = (
+            1536 if stage == "review"
+            else 512 if stage == "diagnosis"
+            else 256 if stage == "preflight"
+            else 768
+        )
         started = monotonic()
         response = await client.post(url + "/v1/chat/completions", json={
             "model": local_qwen.MODEL, "messages": messages, "temperature": 0,

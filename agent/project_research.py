@@ -4,13 +4,19 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
+import fnmatch
+import functools
 import hashlib
+import http.server
 import io
 import json
 import os
 from pathlib import Path
 import re
+import socketserver
+import subprocess
 from tempfile import TemporaryDirectory
+import threading
 from time import monotonic
 from typing import Any, Callable, Literal
 from urllib.parse import quote, urlsplit
@@ -65,30 +71,422 @@ class PreviewChoice(VisualChoice):
     enlarged: bool
 
 
-def project_context(root: str, goal: str) -> dict:
+class ResearchPlan(BaseModel):
+    public_topic: str = Field(min_length=1)
+    goals: list[str] = Field(min_length=1, max_length=5)
+    search_angles: list[str] = Field(min_length=1, max_length=6)
+    out_of_scope: list[str] = Field(default_factory=list, max_length=6)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=4)
+
+
+_IGNORED_DIRS = frozenset({
+    ".git", "node_modules", "dist", "build", "target", "out", ".next", ".nuxt",
+    "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".repo_index",
+    ".reme", ".tsagent", "coverage", ".turbo", ".cache",
+})
+_IGNORED_FILES = frozenset({
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.lock",
+    "poetry.lock", "uv.lock", ".ds_store",
+})
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
+_MANIFEST_NAMES = frozenset({
+    "readme.md", "package.json", "pyproject.toml", "cargo.toml", "project.godot",
+    "index.html", "tsconfig.json", "vite.config.ts", "vite.config.js", "makefile",
+})
+_CORE_SOURCE_PREFIXES = ("src/", "app/", "agent/", "lib/", "styles/", "components/", "pages/")
+_SIGNATURE_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|interface|type)\s+[A-Za-z0-9_$]+"
+)
+_CHROME_EXECUTABLE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def _is_ignored_rel_path(rel: str) -> bool:
+    parts = Path(rel).parts
+    if any(part in _IGNORED_DIRS for part in parts[:-1]):
+        return True
+    name = parts[-1].lower() if parts else ""
+    if name in _IGNORED_FILES or is_sensitive_path(rel):
+        return True
+    return False
+
+
+def _enumerate_repo_files(base: Path) -> list[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(base), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, timeout=5, check=False,
+        )
+        if proc.returncode == 0:
+            raw = [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
+            return sorted(p for p in raw if not _is_ignored_rel_path(p))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    found: list[str] = []
+    for root_dir, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS and not (Path(root_dir) / d).is_symlink())
+        for filename in sorted(files):
+            full = Path(root_dir) / filename
+            if full.is_symlink():
+                continue
+            rel = full.relative_to(base).as_posix()
+            if not _is_ignored_rel_path(rel):
+                found.append(rel)
+    return found
+
+
+def _safe_repo_path(base: Path, rel: str) -> Path | None:
+    if not rel or rel.startswith("/") or ".." in Path(rel).parts or _is_ignored_rel_path(rel):
+        return None
+    candidate = base / rel
+    if candidate.is_symlink() or not candidate.is_file():
+        return None
+    try:
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(base):
+            return None
+    except OSError:
+        return None
+    return resolved
+
+
+def _read_text_safe(path: Path, max_bytes: int = 256 * 1024) -> str | None:
+    try:
+        raw = path.read_bytes()[:max_bytes]
+    except OSError:
+        return None
+    if b"\x00" in raw[:4096]:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def _extract_file_excerpt(text: str, terms: set[str], *, limit_bytes: int) -> str:
+    encoded = text.encode("utf-8", "replace")
+    if len(encoded) <= limit_bytes:
+        return redact_sensitive_text(text)
+    lines = text.splitlines()
+    selected: set[int] = set(range(min(120, len(lines))))
+    for idx, line in enumerate(lines):
+        if _SIGNATURE_RE.match(line):
+            selected.add(idx)
+    if terms:
+        scores = [sum(term in line.lower() for term in terms) for line in lines]
+        hits = sorted((i for i, score in enumerate(scores) if score > 0), key=lambda i: -scores[i])[:16]
+        for idx in hits:
+            selected.update(range(max(0, idx - 1), min(len(lines), idx + 6)))
+        handlers = set(re.findall(r"""onclick=["'](\w+)\(""", "\n".join(lines[i] for i in sorted(selected))))
+        for idx, line in enumerate(lines):
+            match = re.match(r"\s*function (\w+)\(", line)
+            if match and match[1] in handlers:
+                selected.update(range(idx, min(idx + 10, len(lines))))
+    out: list[str] = []
+    used = 0
+    for idx in sorted(selected):
+        chunk = f"L{idx + 1} {lines[idx][:320]}"
+        chunk_bytes = len(chunk.encode("utf-8")) + 1
+        if used + chunk_bytes > limit_bytes:
+            break
+        out.append(chunk)
+        used += chunk_bytes
+    return redact_sensitive_text("\n".join(out))
+
+
+def inspect_project_profile(root: str, goal: str = "", *, byte_budget: int = 32_000) -> dict[str, Any]:
+    """Read-only project profile: filtered directory tree, stack/asset summary, and prioritized source files."""
     if not root:
-        return {}
+        return {
+            "summary": {"total_files": 0, "total_code_lines": 0, "extensions": {}, "manifests": [],
+                        "has_web_entry": False, "image_assets": [], "full_source_included": True},
+            "tree": [],
+            "files": {},
+            "omitted_files": [],
+        }
     base = Path(root).resolve()
-    context = {}
+    if not base.is_dir():
+        return inspect_project_profile("", goal, byte_budget=byte_budget)
+
+    rel_paths = _enumerate_repo_files(base)
     terms = set(re.findall(r"(?=([\u4e00-\u9fff]{2}|\b[a-z][a-z0-9_]{2,}\b))", goal.lower()))
-    for name in ("README.md", "index.html"):
-        path = base / name
-        if path.is_file() and not path.is_symlink():
-            with path.open("rb") as file:
-                text = file.read(256 * 1024).decode("utf-8", "replace")
-            lines = text.splitlines()
-            scores = [sum(term in line for term in terms) for line in text.lower().splitlines()]
-            hits = sorted((i for i, score in enumerate(scores) if score and lines[i].strip() not in text[:1200]),
-                          key=lambda i: -scores[i])[:16]
-            selected = {j for i in hits for j in range(max(0, i-1), min(len(lines), i+6))}
-            handlers = set(re.findall(r"""onclick=["'](\w+)\(""", "\n".join(lines[i] for i in sorted(selected))))
-            for i, line in enumerate(lines):
-                match = re.match(r"\s*function (\w+)\(", line)
-                if match and match[1] in handlers:
-                    selected.update(range(i, min(i+10, len(lines))))
-            excerpts = [f"L{i+1} {lines[i][:320]}" for i in sorted(selected)][:100]
-            context[name] = redact_sensitive_text("\n".join([text[:1200], *excerpts]))
-    return context
+    extensions: dict[str, int] = {}
+    manifests: list[str] = []
+    image_assets: list[dict[str, str]] = []
+    tree_entries: list[str] = []
+    dir_overflow: dict[str, int] = {}
+    readable_files: list[tuple[int, int, str, str]] = []
+    total_code_lines = 0
+    has_web_entry = False
+
+    for rel in rel_paths:
+        resolved = _safe_repo_path(base, rel)
+        if resolved is None:
+            continue
+        ext = resolved.suffix.lower() or "(none)"
+        extensions[ext] = extensions.get(ext, 0) + 1
+        name_lower = resolved.name.lower()
+        if rel.lower() == "index.html":
+            has_web_entry = True
+        if name_lower in _MANIFEST_NAMES and len(Path(rel).parts) <= 2:
+            manifests.append(rel)
+        try:
+            size = resolved.stat().st_size
+        except OSError:
+            continue
+        if ext in _IMAGE_EXTS:
+            if len(image_assets) < 24:
+                try:
+                    with Image.open(resolved) as im:
+                        image_assets.append({"path": rel, "size": f"{im.width}x{im.height}"})
+                except OSError:
+                    image_assets.append({"path": rel, "size": f"{size}B"})
+            if len(tree_entries) < 400:
+                tree_entries.append(f"{rel} ({size}B)")
+            else:
+                bucket = "/".join(Path(rel).parts[:2])
+                dir_overflow[bucket] = dir_overflow.get(bucket, 0) + 1
+            continue
+
+        text = _read_text_safe(resolved)
+        if text is None:
+            if len(tree_entries) < 400:
+                tree_entries.append(f"{rel} ({size}B, binary)")
+            continue
+        line_count = text.count("\n") + (1 if text else 0)
+        total_code_lines += line_count
+        if len(tree_entries) < 400:
+            tree_entries.append(f"{rel} ({line_count}L, {size}B)")
+        else:
+            bucket = "/".join(Path(rel).parts[:2])
+            dir_overflow[bucket] = dir_overflow.get(bucket, 0) + 1
+
+        lower_rel = rel.lower()
+        if name_lower in _MANIFEST_NAMES and len(Path(rel).parts) <= 2:
+            priority = 0
+        elif any(term in lower_rel for term in terms):
+            priority = 1
+        elif any(lower_rel.startswith(prefix) for prefix in _CORE_SOURCE_PREFIXES):
+            priority = 2
+        else:
+            priority = 3
+        readable_files.append((priority, len(text.encode("utf-8", "replace")), rel, text))
+
+    for bucket, count in sorted(dir_overflow.items()):
+        tree_entries.append(f"{bucket}/... (+{count} files)")
+
+    readable_files.sort(key=lambda item: (item[0], item[1], item[2]))
+    files: dict[str, str] = {}
+    omitted: list[str] = []
+    used_bytes = 0
+    full_source_included = True
+    for priority, raw_bytes, rel, text in readable_files:
+        per_file_cap = 8_000 if priority == 0 else 6_000
+        remaining = byte_budget - used_bytes
+        if remaining < 512:
+            full_source_included = False
+            if len(omitted) < 100:
+                omitted.append(rel)
+            continue
+        limit = min(per_file_cap, remaining)
+        excerpt = _extract_file_excerpt(text, terms, limit_bytes=limit)
+        if raw_bytes > limit:
+            full_source_included = False
+        files[rel] = excerpt
+        used_bytes += len(excerpt.encode("utf-8"))
+
+    top_exts = dict(sorted(extensions.items(), key=lambda kv: (-kv[1], kv[0]))[:10])
+    return {
+        "summary": {
+            "total_files": len(rel_paths),
+            "total_code_lines": total_code_lines,
+            "extensions": top_exts,
+            "manifests": manifests[:12],
+            "has_web_entry": has_web_entry,
+            "image_assets": image_assets,
+            "full_source_included": full_source_included,
+        },
+        "tree": tree_entries,
+        "files": files,
+        "omitted_files": omitted,
+    }
+
+
+def format_public_tech_summary(profile: dict[str, Any]) -> str:
+    """Generic, redacted tech-stack summary safe for public search background (no repo name/paths/code)."""
+    summary = profile.get("summary") or {}
+    total = int(summary.get("total_files") or 0)
+    if not total:
+        return ""
+    exts = summary.get("extensions") or {}
+    lines = int(summary.get("total_code_lines") or 0)
+    parts: list[str] = []
+    if summary.get("has_web_entry"):
+        parts.append("HTML5 网页项目（含 index.html）")
+    manifests = {Path(m).name.lower() for m in summary.get("manifests") or ()}
+    if "package.json" in manifests:
+        parts.append("Node/JS 项目")
+    if "pyproject.toml" in manifests:
+        parts.append("Python 项目")
+    if "cargo.toml" in manifests:
+        parts.append("Rust 项目")
+    if "project.godot" in manifests:
+        parts.append("Godot 项目")
+    ext_desc = "、".join(f"{ext}×{cnt}" for ext, cnt in list(exts.items())[:5])
+    if ext_desc:
+        parts.append(f"文件分布：{ext_desc}")
+    parts.append(f"总计约 {total} 个文件、{lines} 行代码")
+    return "；".join(parts)
+
+
+def read_repo_file(root: str, rel_path: str, *, start_line: int = 1, end_line: int = 160) -> str:
+    """Bounded, redacted read-only file slice inside repository root."""
+    if not root:
+        return "ERROR: no repository root"
+    base = Path(root).resolve()
+    resolved = _safe_repo_path(base, rel_path.strip())
+    if resolved is None:
+        return f"ERROR: unreadable or restricted path: {rel_path}"
+    text = _read_text_safe(resolved)
+    if text is None:
+        return f"ERROR: binary or unreadable file: {rel_path}"
+    lines = text.splitlines()
+    start = max(1, int(start_line))
+    end = min(len(lines), max(start, min(start + 200, int(end_line))))
+    sliced = "\n".join(f"L{i} {lines[i - 1][:320]}" for i in range(start, end + 1))
+    return redact_sensitive_text(sliced[:8_000])
+
+
+def search_repo_text(root: str, query: str, *, glob_pattern: str = "", limit: int = 30) -> list[str]:
+    """Bounded, redacted read-only text search inside repository root."""
+    needle = query.strip().lower()
+    if not root or not needle:
+        return []
+    base = Path(root).resolve()
+    if not base.is_dir():
+        return []
+    hits: list[str] = []
+    cap = max(1, min(int(limit), 50))
+    for rel in _enumerate_repo_files(base):
+        if glob_pattern and not fnmatch.fnmatch(rel, glob_pattern):
+            continue
+        resolved = _safe_repo_path(base, rel)
+        if resolved is None or resolved.suffix.lower() in _IMAGE_EXTS:
+            continue
+        text = _read_text_safe(resolved)
+        if text is None:
+            continue
+        for idx, line in enumerate(text.splitlines(), 1):
+            if needle in line.lower():
+                hits.append(redact_sensitive_text(f"{rel}:{idx}: {line.strip()[:200]}"))
+                if len(hits) >= cap:
+                    return hits
+    return hits
+
+
+class _QuietStaticHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+
+def _capture_initial_web_screenshot_sync(root: Path, output_path: Path) -> bool:
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return False
+    handler = functools.partial(_QuietStaticHandler, directory=str(root))
+    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as pw:
+                launch_kwargs: dict[str, Any] = {"headless": True, "args": ["--disable-gpu"]}
+                if Path(_CHROME_EXECUTABLE).is_file():
+                    launch_kwargs["executable_path"] = _CHROME_EXECUTABLE
+                browser = pw.chromium.launch(**launch_kwargs)
+                try:
+                    page = browser.new_page(viewport={"width": 1280, "height": 800})
+                    page.route(
+                        "**/*",
+                        lambda route: route.continue_()
+                        if urlsplit(route.request.url).hostname in ("127.0.0.1", "localhost", None)
+                        else route.abort(),
+                    )
+                    page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle", timeout=12_000)
+                    page.wait_for_timeout(700)
+                    output_path.parent.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(output_path), full_page=False)
+                finally:
+                    browser.close()
+            return output_path.is_file() and output_path.stat().st_size > 0
+        except Exception:
+            return False
+        finally:
+            httpd.shutdown()
+
+
+async def capture_web_baseline_diagnosis(
+    root: str,
+    base_commit: str = "",
+    *,
+    cache_dir: Path | None = None,
+) -> tuple[str, Path | None]:
+    """Capture a cached 1280x800 initial screenshot for web projects and ask local vision for a brief diagnosis."""
+    if not root or os.environ.get("TSAGENT_DISABLE_WEB_DIAGNOSIS") == "1":
+        return "", None
+    base = Path(root).resolve()
+    if not (base / "index.html").is_file():
+        return "", None
+    repo_key = hashlib.sha256(str(base).encode("utf-8")).hexdigest()[:12]
+    commit_key = (base_commit or "working")[:16]
+    if cache_dir is not None:
+        shot_path = cache_dir / "visual-baselines" / repo_key / commit_key / "before-initial.png"
+        return await _run_web_baseline_diagnosis(base, shot_path, persist=True)
+    with TemporaryDirectory(prefix="tsagent-web-diag-") as tmp_dir:
+        shot_path = Path(tmp_dir) / "before-initial.png"
+        diagnosis, _ = await _run_web_baseline_diagnosis(base, shot_path, persist=False)
+        return diagnosis, None
+
+
+async def _run_web_baseline_diagnosis(base: Path, shot_path: Path, *, persist: bool) -> tuple[str, Path | None]:
+    captured = shot_path.is_file() and shot_path.stat().st_size > 0
+    if not captured:
+        try:
+            captured = await asyncio.wait_for(
+                asyncio.to_thread(_capture_initial_web_screenshot_sync, base, shot_path),
+                timeout=18.0,
+            )
+        except (asyncio.TimeoutError, OSError):
+            return "", None
+    if not captured:
+        return "", None
+    saved = shot_path if persist else None
+    try:
+        raw = shot_path.read_bytes()
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width > 1024:
+                ratio = 1024 / im.width
+                resized = im.resize((1024, max(1, int(im.height * ratio))), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                resized.save(buf, format="PNG")
+                raw = buf.getvalue()
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["diagnosis"],
+            "properties": {"diagnosis": {"type": "string", "minLength": 1}},
+        }
+        data, _ = await local_vision(
+            raw,
+            "image/png",
+            "你是项目现状视觉诊断助手。用 3 到 5 句简明中文客观描述这张网页/游戏当前首屏画面的布局、文字清晰度、配色、重复元素或明显视觉短板。不要编造未见的功能，只描述亲眼所见；引用界面文案请用「」而不要用英文双引号。",
+            schema=schema,
+            stage="diagnosis",
+        )
+        return redact_sensitive_text(str(data.get("diagnosis") or "").strip()), saved
+    except Exception:
+        return "", saved
+
+
+def project_context(root: str, goal: str) -> dict:
+    return inspect_project_profile(root, goal)["files"]
 
 
 async def _read(client, url, limit, **kwargs):
@@ -909,6 +1307,8 @@ async def collect_topic_evidence(
     focus_gaps: list[str] | None = None,
     previous_queries: list[dict[str, Any]] | None = None,
     query_kinds: tuple[str, ...] = (),
+    research_plan: ResearchPlan | None = None,
+    project_summary: str = "",
 ) -> ResearchPacket:
     """Batch 3 (C1–C4): Autonomous local-Qwen public-topic research pipeline.
 
@@ -962,6 +1362,13 @@ async def collect_topic_evidence(
                 "previous_queries": seen_queries,
                 "previous_attempts": attempts,
             }
+            if project_summary.strip():
+                plan_payload["project_stack"] = redact_sensitive_text(project_summary.strip())[:400]
+            if research_plan is not None:
+                plan_payload["research_plan"] = research_plan.model_dump(mode="json")
+                plan_instruction += (
+                    " 严格遵守 research_plan 中的 search_angles 与 goals，严禁检索 out_of_scope 明确排除的引擎、平台或无关领域。"
+                )
             if gap_hints:
                 plan_payload["focus_gaps"] = gap_hints
             plan, receipt = await _ask_local_research(
@@ -1572,6 +1979,7 @@ async def _review_research_round(
     goal_items: list[str],
     local_gaps: list[str],
     allow_flash: bool,
+    research_plan: ResearchPlan | None = None,
 ) -> tuple[ReviewOutput, dict[str, Any], str]:
     """Review collected public evidence via DeepSeek Flash (with consent) or local Qwen."""
     public_facts = {
@@ -1609,6 +2017,12 @@ async def _review_research_round(
         "researcher_gaps": local_gaps,
         "verified_run_ids": [fid for fid, fact in facts.items() if fact.source_type == "verified_run"],
     }
+    review_prompt = _FLASH_REVIEW_PROMPT
+    if research_plan is not None:
+        payload["out_of_scope"] = list(research_plan.out_of_scope)
+        payload["acceptance_criteria"] = list(research_plan.acceptance_criteria)
+        if research_plan.out_of_scope:
+            review_prompt += "\n9. 凡属于 out_of_scope 明确排除的引擎、平台或无关领域的事实，一律拒绝采纳（不要写入 accepted_ids）。"
     if allow_flash:
         from agent import project_cloud
         from agent.model_policy import DEEPSEEK_MODEL
@@ -1616,10 +2030,10 @@ async def _review_research_round(
         # A receipt for another review contract cannot be parsed under this schema.
         schema = ReviewOutput.model_json_schema()
         payload_digest = hashlib.sha256(
-            json.dumps([_FLASH_REVIEW_PROMPT, schema, payload], ensure_ascii=False, sort_keys=True).encode("utf-8")
+            json.dumps([review_prompt, schema, payload], ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
         raw, receipt = await project_cloud.ask(
-            _FLASH_REVIEW_PROMPT,
+            review_prompt,
             payload,
             stage=f"research_review_r{round_index}",
             model=DEEPSEEK_MODEL,
@@ -1630,7 +2044,7 @@ async def _review_research_round(
         return ReviewOutput.model_validate_json(_strip_json_fences(raw)), receipt, "deepseek-flash-reviewer"
 
     review, receipt = await _ask_local_research(
-        _FLASH_REVIEW_PROMPT,
+        review_prompt,
         payload,
         ReviewOutput,
         stage=f"research_review_r{round_index}",
@@ -1701,6 +2115,8 @@ async def collaborative_research(
     fresh: bool = False,
     query_kinds: tuple[str, ...] = (),
     on_round: Callable[[dict[str, int]], None] | None = None,
+    research_plan: ResearchPlan | None = None,
+    project_summary: str = "",
 ) -> CollaborativeResearchDraft:
     """Batch 4/5 (C5–C6, D1, D3, D5, H3, H4): Multi-round Qwen + Flash collaborative research.
 
@@ -1763,6 +2179,11 @@ async def collaborative_research(
         if res_step in saved_steps:
             packet = ResearchPacket.model_validate(saved_steps[res_step])
         else:
+            collect_extra: dict[str, Any] = {}
+            if research_plan is not None:
+                collect_extra["research_plan"] = research_plan
+            if project_summary:
+                collect_extra["project_summary"] = project_summary
             packet = await collect_topic_evidence(
                 clean_topic,
                 max_retry_rounds=2,
@@ -1772,6 +2193,7 @@ async def collaborative_research(
                 focus_gaps=focus_gaps or None,
                 previous_queries=seen_queries or None,
                 query_kinds=query_kinds,
+                **collect_extra,
             )
             new_credits += sum(a.get("credits", 0) for a in packet.attempts)
             saved_steps[res_step] = packet.model_dump(mode="json")
@@ -1843,6 +2265,7 @@ async def collaborative_research(
             receipt = dict(saved_rev["receipt"])
             reviewer_name = str(saved_rev["reviewer"])
         else:
+            review_extra: dict[str, Any] = {"research_plan": research_plan} if research_plan is not None else {}
             review, receipt, reviewer_name = await _review_research_round(
                 clean_topic,
                 round_index=round_index,
@@ -1852,6 +2275,7 @@ async def collaborative_research(
                 goal_items=clean_goals,
                 local_gaps=packet.gaps,
                 allow_flash=allow_flash,
+                **review_extra,
             )
             new_cost += int(receipt.get("upper_micro_cny") or 0)
             saved_steps[rev_step] = {
@@ -2208,7 +2632,14 @@ def reconcile_evidence_conflicts(
 # ── Stage 3 · Batch 1 (C7, C8): Reviewable research dossiers & incremental update tracking ──
 
 
-def save_research_dossier(draft: CollaborativeResearchDraft, dossier_path: Path, *, run_id: str = "") -> dict[str, Any]:
+def save_research_dossier(
+    draft: CollaborativeResearchDraft,
+    dossier_path: Path,
+    *,
+    run_id: str = "",
+    research_plan: ResearchPlan | None = None,
+    rework_attempt: int = 0,
+) -> dict[str, Any]:
     """C7: Save a reviewable dossier grouped by goal/question with exact URL, version, date, and quotes."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     url_to_fact = {f.url: f for f in draft.accepted_facts.values()}
@@ -2255,6 +2686,8 @@ def save_research_dossier(draft: CollaborativeResearchDraft, dossier_path: Path,
             for f in draft.accepted_facts.values()
         },
         "recommendations": [r.model_dump(mode="json") for r in draft.recommendations],
+        **({"research_plan": research_plan.model_dump(mode="json")} if research_plan is not None else {}),
+        **({"rework_attempt": rework_attempt} if rework_attempt else {}),
     }
     dossier_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = dossier_path.with_suffix(".tmp")

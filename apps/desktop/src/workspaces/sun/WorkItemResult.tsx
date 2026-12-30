@@ -28,6 +28,11 @@ function timeline(events: RunView["events"], outputText?: string) {
   }
   for (const { eventType, payload } of events) {
     if (!payload) continue;
+    if (eventType === "project.triaging") report(t("wi.triaging"));
+    if (eventType === "project.research_plan") report(t("wi.researchBrief", { topic: String(payload.public_topic ?? "") }));
+    if (eventType === "project.research_rework") report(t("wi.researchRework", {
+      attempt: Number(payload.attempt ?? 1), reason: String(payload.reason ?? ""),
+    }));
     if (eventType === "project.preparing") report(t("wi.collecting"));
     if (eventType === "project.research_round") report(t("wi.roundSummary", {
       round: Number(payload.round), facts: Number(payload.facts_count), gaps: Number(payload.gaps_count),

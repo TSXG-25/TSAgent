@@ -168,7 +168,7 @@ function Preparation({ options: o, change, compact }: {
 }
 
 async function startPreparation(service: RunCtx["service"], work: WorkItemSummary, requestText: string, o: Options,
-  extra: { fresh?: boolean; reuse_research?: boolean } = {}) {
+  extra: { fresh?: boolean; reuse_research?: boolean; clarified?: boolean; revise_plan?: boolean; previous_plan_run_id?: string } = {}) {
   const task_id = work.taskId;
   const metadata = o.plan ? { project_plan: {
     task_id, research: o.research, skills: o.research && o.skills, examples: o.research && o.examples, planner: o.planner,
@@ -358,12 +358,14 @@ function CodexSelection({ ctx }: { ctx: RunCtx }) {
     <span className="wi-machine">{t(settings.codexExternalAccess ? "wi.external" : "wi.offline")}</span></>;
 }
 
-function Confirmation({ ctx, detail, busy, submit, edit, research }: {
+function Confirmation({ ctx, detail, busy, submit, edit, research, clarify }: {
   ctx: RunCtx;
   detail: WorkItemDetail; busy: boolean; submit: (scope: WorkItemScope) => void; edit: () => void;
   research: (newGoal: string) => void;
+  clarify: (newGoal: string) => void;
 }) {
   const { item, plan } = detail;
+  const isClarify = plan!.phase === "clarify";
   const { allowedPaths, verificationCommand, fields } = useScope(plan!.paths ?? [], plan!.command || item.verificationCommand);
   const [managed, setManaged] = useState(true);
   const questions = plan!.questions ?? [];
@@ -378,8 +380,17 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
     if (extra) answers.push("- " + t("wi.extra") + " — " + extra);
     return answers.join("\n");
   }
+  function combinedGoal(element: HTMLFormElement) {
+    const base = plan!.prompt || item.goal || item.originalText;
+    const answers = collectAnswers(element);
+    return answers ? base + "\n\n### " + t("wi.confirmedAnswers") + "\n" + answers : base;
+  }
   return <form className="wi-work-card" onSubmit={e => {
     e.preventDefault();
+    if (isClarify) {
+      clarify(combinedGoal(e.currentTarget));
+      return;
+    }
     submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: collectAnswers(e.currentTarget),
       allowedPaths, verificationCommand, aeliaManaged: managed, planRunId: plan!.runId });
   }} onKeyDown={e => {
@@ -387,7 +398,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
         e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault();
   }}>
     <fieldset disabled={busy}>
-      <h3>{t("wi.reviewPlan")}</h3>
+      <h3>{t(isClarify ? "wi.clarifyTitle" : "wi.reviewPlan")}</h3>
       <div className="wi-plan-body"><MarkdownText text={plan!.text} /></div>
       {item.workingCommit && <small>{t("wi.draftBase")} · <code>{item.workingCommit.slice(0, 10)}</code></small>}
       <WorkLocation path={item.repositoryRoot} />
@@ -405,20 +416,22 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
         </fieldset>)}
       </section>}
       <input className="wi-direction" name="direction" placeholder={t("wi.direction")} aria-label={t("wi.direction")} />
-      <div><CodexSelection ctx={ctx} /></div>
-      <details className="wi-scope" open={!allowedPaths.length || undefined}>
-        <summary>{t("wi.scopeSettings")}</summary>
-        {fields}
-        <label className="wi-option"><input type="checkbox" checked={managed} onChange={e => setManaged(e.target.checked)} />{t("wi.manage")}</label>
-      </details>
+      {!isClarify && <>
+        <div><CodexSelection ctx={ctx} /></div>
+        <details className="wi-scope" open={!allowedPaths.length || undefined}>
+          <summary>{t("wi.scopeSettings")}</summary>
+          {fields}
+          <label className="wi-option"><input type="checkbox" checked={managed} onChange={e => setManaged(e.target.checked)} />{t("wi.manage")}</label>
+        </details>
+      </>}
       <div className="wi-actions">
         <button type="button" className="btn secondary" onClick={edit}>{t("wi.editPlan")}</button>
-        <button type="button" className="btn secondary" onClick={e => {
-          const base = plan!.prompt || item.goal || item.originalText;
-          const answers = collectAnswers(e.currentTarget.form!);
-          research(answers ? base + "\n\n### " + t("wi.confirmedAnswers") + "\n" + answers : base);
-        }}>{t("wi.researchAgain")}</button>
-        <button className="btn primary" disabled={!allowedPaths.length}>{t("wi.confirmWork")}</button>
+        {!isClarify && <button type="button" className="btn secondary" onClick={e => research(combinedGoal(e.currentTarget.form!))}>
+          {t("wi.researchAgain")}
+        </button>}
+        <button className="btn primary" disabled={!isClarify && !allowedPaths.length}>
+          {t(isClarify ? "wi.clarifySubmit" : "wi.confirmWork")}
+        </button>
       </div>
     </fieldset>
   </form>;
@@ -641,7 +654,18 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       const work = await service.reviseWorkItemGoal({
         taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
       });
-      const link = await startPreparation(service, work, newGoal, { ...planOptions(plan!), research: true }, { fresh: true });
+      const link = await startPreparation(service, work, newGoal, { ...planOptions(plan!), research: true }, { fresh: true, clarified: true });
+      if (mounted.current) navigate(link);
+    });
+  }
+
+  async function submitClarification(newGoal: string) {
+    await perform(async () => {
+      setActionNotice(t("wi.requestPlan"));
+      const work = await service.reviseWorkItemGoal({
+        taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
+      });
+      const link = await startPreparation(service, work, newGoal, planOptions(plan!), { clarified: true });
       if (mounted.current) navigate(link);
     });
   }
@@ -755,7 +779,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
           retry={draft?.retry} improve={draft?.improve} onChange={refresh} close={draft ? () => setDraft(undefined) : undefined} />
       </>}
       {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy}
-        submit={confirm} research={researchAgain} edit={() => setDraft({})} />}
+        submit={confirm} research={researchAgain} clarify={submitClarification} edit={() => setDraft({})} />}
       {showResult && !linkedRun && data.runs.slice(1).reverse().map(round =>
         <EarlierRound key={round.runId} ctx={ctx} attempt={round} detail={data} />)}
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>

@@ -53,16 +53,39 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     # separate allowance; the trial caller caps the resolution before encoding.
     overhead = len(system.encode()) + 1024 + (32768 if image else 0)
     inputs = overhead + len(text.encode())
-    if inputs > 120_000 and "项目节选" in data:
-        # Preserve requirements and research first. Shrink excerpts using actual wire bytes.
-        excerpts = dict(data["项目节选"])
-        while inputs > 120_000 and excerpts:
-            name = max(excerpts, key=lambda key: len(excerpts[key]))
-            excerpt = excerpts.pop(name)
-            if len(excerpt) > 1:
-                excerpts[name] = excerpt[:len(excerpt) // 2]
-            text = json.dumps({**data, "项目节选": excerpts}, ensure_ascii=False)
-            inputs = overhead + len(text.encode())
+    if inputs > 120_000 and ("项目节选" in data or ("项目画像" in data and isinstance(data["项目画像"], dict))):
+        # Preserve requirements, research, summary and directory tree first.
+        # Shrink file excerpts using actual wire bytes.
+        working = dict(data)
+        if isinstance(working.get("项目节选"), dict):
+            excerpts = dict(working["项目节选"])
+            while inputs > 120_000 and excerpts:
+                name = max(excerpts, key=lambda key: len(excerpts[key]))
+                excerpt = excerpts.pop(name)
+                if len(excerpt) > 1:
+                    excerpts[name] = excerpt[:len(excerpt) // 2]
+                working["项目节选"] = excerpts
+                text = json.dumps(working, ensure_ascii=False)
+                inputs = overhead + len(text.encode())
+        if inputs > 120_000 and isinstance(working.get("项目画像"), dict):
+            profile = dict(working["项目画像"])
+            files = dict(profile.get("files") or {})
+            while inputs > 120_000 and files:
+                name = max(files, key=lambda key: len(files[key]))
+                excerpt = files.pop(name)
+                if len(excerpt) > 256:
+                    files[name] = excerpt[:len(excerpt) // 2]
+                profile["files"] = files
+                working["项目画像"] = profile
+                text = json.dumps(working, ensure_ascii=False)
+                inputs = overhead + len(text.encode())
+            tree = list(profile.get("tree") or [])
+            while inputs > 120_000 and len(tree) > 40:
+                tree = tree[:len(tree) // 2]
+                profile["tree"] = tree
+                working["项目画像"] = profile
+                text = json.dumps(working, ensure_ascii=False)
+                inputs = overhead + len(text.encode())
     if inputs > 120_000:
         raise ValueError("Project input exceeds limit")
     content: Any = text

@@ -883,7 +883,7 @@ test("research again saves the answers and opens a fresh plan without dispatchin
   });
   expect(start).toHaveBeenCalledExactlyOnceWith({
     sessionId: item!.sessionId, originPlanet: "sun", requestText: newGoal,
-    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, fresh: true, planner: "local" } },
+    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, fresh: true, clarified: true, planner: "local" } },
   });
   expect((await read(item!)).item.goal).toBe(newGoal);
   expect(screen.queryByText(t("wi.questions"))).toBeNull();
@@ -1017,4 +1017,59 @@ test("plain Codex answer offers project-wide continuation", async () => {
   fireEvent.click(await screen.findByRole("button", { name: t("wi.widenScope") }));
   expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ taskId: item.taskId, allowedPaths: ["."] }));
   await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+});
+
+test("Work timeline renders triaging, research brief, and research rework events", async () => {
+  const { ctx, service } = await setup();
+  const handle = await service.startRun({ sessionId: "item-plan-ev", requestText: "Optimize game" });
+  const run = await service.getRun(handle);
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...run, status: "completed" });
+  const events: [string, Record<string, unknown>][] = [
+    ["project.triaging", {}],
+    ["project.research_plan", { public_topic: "HTML5 2D pixel HUD" }],
+    ["project.research_rework", { attempt: 1, reason: "偏题到了 Unity 3D" }],
+  ];
+  vi.spyOn(service, "readEvents").mockResolvedValueOnce(events.map(([eventType, payload], i) => ({
+    tenantId: run.tenantId, sessionId: run.sessionId, runId: run.runId, eventId: String(i),
+    sequenceNumber: i + 1, eventType, payload, runRevision: 1, timestamp: run.createdAt,
+  }))).mockResolvedValue([]);
+  render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} />);
+  await screen.findByText(t("wi.triaging"));
+  expect(screen.getByText(t("wi.researchBrief", { topic: "HTML5 2D pixel HUD" }))).toBeTruthy();
+  expect(screen.getByText(t("wi.researchRework", { attempt: 1, reason: "偏题到了 Unity 3D" }))).toBeTruthy();
+});
+
+test("clarify phase hides scope settings and submits clarified plan request without confirming", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "优化一下这款游戏", workspaceId: "repo-a" });
+  const base = await service.getWorkItem(item);
+  vi.spyOn(service, "getWorkItem").mockResolvedValue({
+    ...base,
+    plan: {
+      runId: "plan-clarify-1",
+      sessionId: item.sessionId,
+      status: "completed",
+      phase: "clarify",
+      text: "这是一个 2D Canvas 像素游戏，页面较简陋。",
+      prompt: "优化一下这款游戏",
+      options: { research: true, skills: false, examples: false, planner: "deepseek-flash" },
+      paths: [],
+      command: "",
+      questions: [{ question: "首要优化方向？", options: ["画面与页面", "玩法"], default: "画面与页面" }],
+    },
+  });
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  const startRun = vi.spyOn(service, "startRun");
+  mount(workItemLink(item.taskId));
+  await screen.findByText(t("wi.clarifyTitle"));
+  expect(screen.queryByText(t("wi.scopeSettings"))).toBeNull();
+  expect(screen.queryByText(t("wi.confirmWork"))).toBeNull();
+  fireEvent.change(screen.getByLabelText(t("wi.direction")), { target: { value: "主要是优化页面" } });
+  fireEvent.click(button(t("wi.clarifySubmit")));
+  await waitFor(() => expect(startRun).toHaveBeenCalledWith(expect.objectContaining({
+    metadata: expect.objectContaining({
+      project_plan: expect.objectContaining({ task_id: item.taskId, clarified: true, research: true }),
+    }),
+  })));
+  expect(confirm).not.toHaveBeenCalled();
 });

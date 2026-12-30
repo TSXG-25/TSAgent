@@ -180,6 +180,11 @@ class WorkItemChat:
             network_error,
         )
 
+        spec = self.plan_request or {}
+        previous_plan_text = ""
+        if prev_id := str(spec.get("previous_plan_run_id") or "").strip():
+            previous_plan_text = self.store.read_work_item_plan_text(self.tenant, self.user, task_id, prev_id)
+
         item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
         base = self.store.work_item_base_commit(self.tenant, item)
 
@@ -190,7 +195,6 @@ class WorkItemChat:
                 payload=dict(record, task_id=task_id, baseline=base),
             )
 
-        spec = self.plan_request or {}
         options = {"research": "mechanism", "skills": "skill", "examples": "project"}
         kinds = tuple(kind for flag, kind in options.items() if spec.get(flag))
         selected = any(key in spec for key in options)
@@ -218,11 +222,6 @@ class WorkItemChat:
         from agent.identity_context import load_cross_model_identity_context, render_identity_constraint
         identity_ctx = await load_cross_model_identity_context(self.store, self.tenant, self.user, task_id=task_id)
         planner_name = str(roles.get("planner") or (DEEPSEEK_MODEL if allow_flash else "local"))
-        previous_plan_text = ""
-        if prev_id := str(spec.get("previous_plan_run_id") or "").strip():
-            prev_snap = self.store.read_run_snapshot(self.tenant, prev_id)
-            if prev_snap.output and prev_snap.output.text:
-                previous_plan_text = prev_snap.output.text
 
         all_calls: list[dict] = []
         preparation_note = ""

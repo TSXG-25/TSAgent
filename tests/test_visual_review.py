@@ -12,6 +12,7 @@ from agent import visual_review as vr
 
 
 def _write_png(path: Path, color: tuple[int, int, int], size: tuple[int, int] = (320, 200)) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGB", size, color)
     # Paint a contrasting block so it is non-blank
     for x in range(10, 80):
@@ -173,3 +174,145 @@ def test_capture_web_states_real_playwright(tmp_path):
     assert not tel.blank_initial and not tel.blank_active
     assert tel.interaction_changed_screen is True
     assert tel.page_errors == [] and tel.failed_assets == []
+
+
+def test_static_preview_server_blocks_symlinks_secrets_and_listings(tmp_path):
+    import urllib.error
+    import urllib.request
+
+    secret = tmp_path / "outside-secret.txt"
+    secret.write_text("TOP_SECRET_VALUE", encoding="utf-8")
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+    (site / ".env").write_text("API_KEY=secret", encoding="utf-8")
+    (site / "escape.txt").symlink_to(secret)
+    (site / "subdir").mkdir()
+    (site / "subdir" / "note.txt").write_text("hi", encoding="utf-8")
+
+    with vr._local_preview_server(site) as port:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+            assert resp.status == 200 and b"ok" in resp.read()
+        for blocked in ("/escape.txt", "/.env", "/subdir/", "/../outside-secret.txt"):
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}{blocked}")
+            assert exc.value.code == 403, (blocked, exc.value.code)
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/does-not-exist.js")
+        assert missing.value.code == 404
+
+
+def test_strict_preview_url_blocks_other_localhost_ports():
+    assert vr._is_allowed_preview_url("http://127.0.0.1:45678/index.html", 45678) is True
+    assert vr._is_allowed_preview_url("data:image/png;base64,abc", 45678) is True
+    assert vr._is_allowed_preview_url("http://127.0.0.1:18084/v1/models", 45678) is False
+    assert vr._is_allowed_preview_url("http://localhost:45678/", 45678) is False
+    assert vr._is_allowed_preview_url("https://example.com/a.js", 45678) is False
+
+
+def test_explicit_action_failure_blocks_and_never_substitutes_other_button(tmp_path, monkeypatch):
+    if not Path(vr._CHROME_EXECUTABLE).is_file():
+        pytest.skip("Local Google Chrome not installed")
+    site = tmp_path / "disabled_game"
+    site.mkdir()
+    (site / "index.html").write_text(
+        "<!doctype html><html><body style='margin:0;background:#101828;color:#fff;font:24px sans-serif'>"
+        "<main id='view' style='padding:40px'><h1>Game Title</h1>"
+        "<button id='start' disabled style='padding:12px 24px;opacity:0.5'>Start</button>"
+        "<button id='settings' style='padding:12px 24px;margin-left:16px'>Settings</button></main>"
+        "<script>document.getElementById('settings').onclick=()=>{"
+        "document.getElementById('view').innerHTML='<h1>Settings Panel</h1><p>Volume: 80%</p>';};</script>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    init_png = tmp_path / "initial.png"
+    act_png = tmp_path / "active.png"
+    tel = vr.capture_web_states_sync(
+        site, init_png, act_png, actions=[{"kind": "click", "target": "Start", "wait_ms": 200}],
+    )
+    if tel.error and ("Operation not permitted" in tel.error or "Permission" in tel.error):
+        pytest.skip(f"Headless Chrome blocked by sandbox: {tel.error}")
+    assert tel.error == "", tel
+    assert tel.requested_actions == ["click:Start"]
+    assert len(tel.failed_actions) == 1 and "禁用" in tel.failed_actions[0]
+    # Must NOT fall back to clicking Settings!
+    assert tel.interaction_performed == "none"
+    assert tel.interaction_changed_screen is False
+
+    # Even if VL naively returns pass, deterministic browser failed_actions forces blocking fix
+    seen_prompts: list[str] = []
+
+    async def lenient_vl(sheet, mime, prompt, **kwargs):
+        seen_prompts.append(prompt)
+        return {"verdict": "pass", "summary": "画面无异常", "defects": []}, {}
+
+    monkeypatch.setattr(vr, "local_vision", lenient_vl)
+    res = asyncio.run(vr.review_web_candidate(
+        site, site, tmp_path / "out",
+        goal="点击开始进入游戏",
+        base_commit="base111", candidate_commit="cand222",
+        visual_check_actions=[{"kind": "click", "target": "Start", "wait_ms": 200}],
+    ))
+    assert res.status == "fix"
+    assert any(d.severity == "blocking" and d.dimension == "functionality" and "Start" in d.issue for d in res.defects)
+    assert "01 INITIAL / 首屏画面" in seen_prompts[0] and "验收工具" in seen_prompts[0]
+
+
+def test_planning_and_visual_review_share_baseline_cache_across_worktrees(tmp_path, monkeypatch):
+    from agent import project_research as pr
+
+    wt_a = tmp_path / "wt-plan-a"
+    wt_b = tmp_path / "wt-plan-b"
+    cand = tmp_path / "wt-cand"
+    cache = tmp_path / "cache"
+    for d in (wt_a, wt_b, cand):
+        d.mkdir()
+        (d / "index.html").write_text("<html><body>game</body></html>", encoding="utf-8")
+
+    init_calls: list[Path] = []
+    state_calls: list[Path] = []
+
+    def fake_init_cap(root: Path, out: Path) -> bool:
+        init_calls.append(root)
+        _write_png(out, (20, 40, 80))
+        return True
+
+    def fake_state_cap(root: Path, init_p: Path, act_p: Path, *, actions=()):
+        state_calls.append(root)
+        _write_png(init_p, (40, 60, 100))
+        _write_png(act_p, (100, 60, 40))
+        return vr.CaptureTelemetry(interaction_performed="click:Start", interaction_changed_screen=True)
+
+    async def fake_diag_vision(*args, **kwargs):
+        return {"diagnosis": "首屏正常"}, {}
+
+    async def fake_review_vision(*args, **kwargs):
+        return {"verdict": "pass", "summary": "ok", "defects": []}, {}
+
+    monkeypatch.setattr(vr, "capture_initial_web_screenshot_sync", fake_init_cap)
+    monkeypatch.setattr(vr, "capture_web_states_sync", fake_state_cap)
+    monkeypatch.setattr(pr, "local_vision", fake_diag_vision)
+    monkeypatch.setattr(vr, "local_vision", fake_review_vision)
+
+    commit = "abcdef1234567890abcdef"
+    diag1, path1 = asyncio.run(pr.capture_web_baseline_diagnosis(str(wt_a), commit, cache_dir=cache))
+    diag2, path2 = asyncio.run(pr.capture_web_baseline_diagnosis(str(wt_b), commit, cache_dir=cache))
+    assert diag1 == "首屏正常" and diag2 == "首屏正常"
+    # Second planning run in a different temp worktree hits the exact same commit cache!
+    assert path1 == path2 and path1 == cache / "visual-baselines" / "commit-abcdef1234567890" / "before-initial.png"
+    assert len(init_calls) == 1
+
+    # Visual review writes/reuses in the exact same commit cache directory and preserves planning's before-initial.png
+    planned_bytes = path1.read_bytes()
+    out1 = tmp_path / "rev1"
+    res1 = asyncio.run(vr.review_web_candidate(
+        wt_b, cand, out1, goal="优化画面", base_commit=commit, candidate_commit="new999", cache_dir=cache,
+    ))
+    assert res1.status == "pass"
+    assert (out1 / "before-initial.png").read_bytes() == planned_bytes
+    # Second review reuses both cached before-initial.png and before-active-*.png without re-capturing base!
+    state_calls.clear()
+    res2 = asyncio.run(vr.review_web_candidate(
+        wt_a, cand, tmp_path / "rev2", goal="优化画面", base_commit=commit, candidate_commit="new999", cache_dir=cache,
+    ))
+    assert res2.status == "pass" and state_calls == [cand]

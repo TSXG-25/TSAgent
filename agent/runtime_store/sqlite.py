@@ -2204,6 +2204,28 @@ class SqliteRuntimeStore:
             ).fetchone()
             return row["run_id"] if row else ""
 
+    def read_work_item_plan_text(
+        self, tenant_id: str, user_id: str, task_id: str, plan_run_id: str,
+    ) -> str:
+        """Read a historical plan run's text only if it belongs to this user's work item."""
+        with self._lock:
+            self._ensure_open()
+            item = self._read_work_item(self._connection, tenant_id, user_id, task_id)
+            row = self._connection.execute(
+                """SELECT 1 FROM run_events
+                   WHERE tenant_id = ? AND run_id = ? AND event_type = 'project.planned'
+                     AND json_extract(payload_json, '$.task_id') = ?
+                   LIMIT 1""",
+                (tenant_id, plan_run_id, item.task_id),
+            ).fetchone()
+            if row is None:
+                raise DurableStoreError(
+                    StoreErrorCode.IDENTITY_MISMATCH,
+                    "previous_plan_run_id does not belong to this work item",
+                )
+        snap = self.read_run_snapshot(tenant_id, plan_run_id)
+        return snap.output.text if snap.output and snap.output.text else ""
+
     def latest_work_item_research(self, tenant_id: str, task_id: str) -> dict[str, Any] | None:
         """Return the latest durable project.research event metadata for a work item."""
         with self._lock:

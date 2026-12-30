@@ -881,10 +881,22 @@ async def _trial_attempt(
     }
     _record(view, attempt, progress, "trial", prior_review_id=prior_id)
 
-    plan_id = view.store.work_item_plan(view.tenant_id, attempt.user_id, attempt.task_id)
-    proposal = view.store.work_item_plan_proposal(view.tenant_id, plan_id) if plan_id else {}
-    visual_criteria = proposal.get("visual_criteria") or ()
-    visual_actions = proposal.get("visual_check_actions") or []
+    item = view.store.get_work_item(view.tenant_id, attempt.user_id, attempt.task_id)
+    plan_id = item.confirmed_plan_run_id or view.store.work_item_plan(view.tenant_id, attempt.user_id, attempt.task_id)
+    visual_criteria: list[str] | tuple[str, ...] = ()
+    visual_actions: list[dict[str, Any]] = []
+    if plan_id:
+        plan_snap = view.store.read_run_snapshot(view.tenant_id, plan_id)
+        orig_plan = plan_snap.output.text.strip() if plan_snap.output and plan_snap.output.text else ""
+        goal_body = attempt.goal.split("\n\n### 用户开工前确认\n", 1)[0].strip()
+        plan_unmodified = bool(orig_plan) and (
+            goal_body == orig_plan
+            or (not item.confirmed_plan_run_id and goal_body.endswith(orig_plan))
+        )
+        if plan_unmodified:
+            proposal = view.store.work_item_plan_proposal(view.tenant_id, plan_id)
+            visual_criteria = proposal.get("visual_criteria") or ()
+            visual_actions = proposal.get("visual_check_actions") or []
     store_dir = Path(view.store.path).resolve().parent
     repository = Path(attempt.repository_root)
 

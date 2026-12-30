@@ -239,8 +239,10 @@ async def explore_project_profile(
     enriched = {
         **profile,
         "files": dict(profile.get("files") or {}),
+        "omitted_files": list(profile.get("omitted_files") or []),
     }
     calls: list[dict] = []
+    observations: list[dict[str, str]] = []
     schema = ExplorationStep.model_json_schema()
     if planner == "local":
         stage = "explore"
@@ -254,7 +256,7 @@ async def explore_project_profile(
     prompt = (
         "你是霄的项目只读探索器。目录树中部分大仓库文件尚未读入原文。"
         "你只能选择 read_file（读取某个相对路径文件的指定行段）、search_text（按关键字检索代码）或 done（已有信息足够规划）。"
-        "最多调用数轮，只翻与目标直接相关的关键文件，信息足够立即返回 done。只输出 JSON。"
+        "最多调用数轮，结合上一轮「已获得线索」中的搜索命中行号和文件内容继续翻阅与目标直接相关的关键代码，信息足够立即返回 done。只输出 JSON。"
     )
     for _ in range(max(0, min(int(max_rounds), MAX_EXPLORE_ROUNDS))):
         payload = _redact_material({
@@ -263,6 +265,7 @@ async def explore_project_profile(
             "目录树": enriched.get("tree", []),
             "已读文件": sorted(enriched["files"].keys()),
             "未读文件": enriched.get("omitted_files", []),
+            **({"已获得线索": observations} if observations else {}),
         })
         if planner == "local":
             async def step_call(data):
@@ -277,11 +280,27 @@ async def explore_project_profile(
             break
         if step.action == "read_file" and step.path.strip():
             rel = step.path.strip()
-            enriched["files"][rel] = read_repo_file(root, rel, start_line=step.start_line, end_line=step.end_line)
+            snippet = read_repo_file(root, rel, start_line=step.start_line, end_line=step.end_line)
+            file_key = f"{rel}#L{step.start_line}-{step.end_line}" if rel in enriched["files"] else rel
+            enriched["files"][file_key] = snippet
+            if rel in enriched["omitted_files"]:
+                enriched["omitted_files"] = [p for p in enriched["omitted_files"] if p != rel]
+            observations.append({
+                "action": "read_file",
+                "target": f"{rel}:L{step.start_line}-{step.end_line}",
+                "result": snippet[:3_000],
+            })
         elif step.action == "search_text" and step.query.strip():
-            hits = search_repo_text(root, step.query.strip(), glob_pattern=step.glob.strip())
-            key = f"_search:{step.query.strip()[:40]}"
-            enriched["files"][key] = "\n".join(hits) if hits else "（无匹配结果）"
+            query = step.query.strip()
+            hits = search_repo_text(root, query, glob_pattern=step.glob.strip())
+            key = f"_search:{query[:40]}"
+            result_text = "\n".join(hits) if hits else "（无匹配结果）"
+            enriched["files"][key] = result_text
+            observations.append({
+                "action": "search_text",
+                "target": query,
+                "result": result_text[:3_000],
+            })
         else:
             break
     return enriched, calls

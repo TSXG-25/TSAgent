@@ -1631,3 +1631,20 @@ def test_no_second_review_for_reposted_source(monkeypatch):
     assert rounds[-1]["max_rounds"] == 3 and rounds[-1]["gaps_count"] == 1
     assert draft.rounds_completed == 2 and reviews == [1]
     assert draft.status == "partial" and draft.gaps == ["原子保存"]
+
+
+def test_small_repo_under_budget_includes_full_source_without_truncation(tmp_path):
+    padding = "<!-- layout block -->\n" * 560
+    html = (
+        "<!doctype html><html><body><canvas id='game'></canvas>\n"
+        + padding
+        + "<script>function END_OF_FILE_GAME_LOOP_MARKER(){ return 42; }</script></body></html>"
+    )
+    assert 12_000 < len(html.encode("utf-8")) < 32_768
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
+
+    profile = research.inspect_project_profile(str(tmp_path), "优化游戏")
+    assert profile["summary"]["full_source_included"] is True
+    assert profile["omitted_files"] == []
+    assert "END_OF_FILE_GAME_LOOP_MARKER" in profile["files"]["index.html"]
+    assert len(profile["files"]["index.html"].encode("utf-8")) == len(html.encode("utf-8"))

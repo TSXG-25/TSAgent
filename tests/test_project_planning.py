@@ -889,9 +889,95 @@ async def test_research_rework_bounded_to_one_attempt_and_persists_events(monkey
 
 
 async def test_web_baseline_diagnosis_degrades_gracefully(monkeypatch, tmp_path):
-    from agent import project_research as research
+    from agent import project_research as research, visual_review
 
     (tmp_path / "index.html").write_text("<html><body>hello</body></html>")
-    monkeypatch.setattr(research, "_capture_initial_web_screenshot_sync", lambda root, out: False)
+    monkeypatch.setattr(visual_review, "capture_initial_web_screenshot_sync", lambda root, out: False)
     diag, path = await research.capture_web_baseline_diagnosis(str(tmp_path), "abc123", cache_dir=tmp_path / "cache")
     assert diag == "" and path is None
+
+
+def test_explore_project_profile_passes_previous_search_hits_to_next_round(monkeypatch, tmp_path):
+    from agent import project_planning as pp, project_research as pr
+
+    lines = [f"// line {i} padding content for large repo testing" for i in range(1, 1100)]
+    lines[1050] = "function UniqueMarkerRenderHud() { return 'found-hud-code'; }"
+    (tmp_path / "index.html").write_text("\n".join(lines), encoding="utf-8")
+    profile = pr.inspect_project_profile(str(tmp_path), "修复 HUD", byte_budget=4096)
+    assert profile["summary"]["full_source_included"] is False
+
+    seen_payloads: list[dict] = []
+
+    async def fake_ask(prompt, data, *, stage, schema, **kwargs):
+        seen_payloads.append(data)
+        if len(seen_payloads) == 1:
+            return json.dumps({"action": "search_text", "query": "UniqueMarkerRenderHud", "reason": "定位 HUD"}), {}
+        if len(seen_payloads) == 2:
+            clues = data.get("已获得线索") or []
+            assert any("index.html:1051" in c.get("result", "") and "UniqueMarkerRenderHud" in c.get("result", "") for c in clues), clues
+            return json.dumps({"action": "read_file", "path": "index.html", "start_line": 1048, "end_line": 1055, "reason": "读上下文"}), {}
+        clues = data.get("已获得线索") or []
+        assert any("found-hud-code" in c.get("result", "") for c in clues), clues
+        return json.dumps({"action": "done", "reason": "已定位完成"}), {}
+
+    monkeypatch.setattr(pp, "_ask", fake_ask)
+    enriched, calls = asyncio.run(pp.explore_project_profile(str(tmp_path), "修复 HUD", profile, planner="local"))
+    assert len(calls) == 3
+    assert any("found-hud-code" in v for v in enriched["files"].values())
+
+
+async def test_revise_plan_rejects_foreign_previous_plan_run_id(monkeypatch, tmp_path):
+    from agent.runtime_store.errors import DurableStoreError
+    from agent.service.contracts import CreateWorkItemRequest, EventStreamRequest, StartRunRequest
+    from agent.work_item_chat import WorkItemChat
+    from tests.test_ha_r1_harness import setup_provider
+    from tests.test_work_items import service_at
+
+    async def fake_ask(system, data, *, stage, schema, **kwargs):
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        return '{"goal":"TOP_SECRET_PLAN_A","applications":{},"steps":[{"task":"仅属于A","check":"ok"}],"trial":"open"}', {}
+
+    monkeypatch.setattr("agent.project_planning._ask", fake_ask)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        item_a = await service.create_work_item(CreateWorkItemRequest("t", "u1", "c-a", "秘密项目 A"))
+        item_b = await service.create_work_item(CreateWorkItemRequest("t", "u1", "c-b", "普通项目 B"))
+        item_other = await service.create_work_item(CreateWorkItemRequest("t", "u2", "c-c", "别人项目 C"))
+
+        plan_a = await service.start_run(StartRunRequest(
+            tenant_id="t", user_id="u1", session_id=item_a.session_id,
+            request_id="plan-a", request_text="为项目 A 做方案", origin_planet="sun",
+            metadata={"project_plan": {"task_id": item_a.task_id}},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+            tenant_id="t", user_id="u1", session_id=item_a.session_id, request_id="ev-a", run_id=plan_a.run_id,
+        )):
+            pass
+
+        # Owner of item A can read plan A
+        text_a = store.read_work_item_plan_text("t", "u1", item_a.task_id, plan_a.run_id)
+        assert "仅属于A" in text_a
+
+        # Item B (same user, different item) MUST be rejected
+        with pytest.raises(DurableStoreError):
+            store.read_work_item_plan_text("t", "u1", item_b.task_id, plan_a.run_id)
+
+        # Another user MUST be rejected
+        with pytest.raises(DurableStoreError):
+            store.read_work_item_plan_text("t", "u2", item_other.task_id, plan_a.run_id)
+        with pytest.raises(DurableStoreError):
+            store.read_work_item_plan_text("t", "u2", item_a.task_id, plan_a.run_id)
+
+        # WorkItemChat.plan rejects foreign previous_plan_run_id BEFORE touching item B's work_item_plans
+        chat = WorkItemChat(
+            store, "t", "u1", "run-b-attack", "更新方案",
+            plan_request={"task_id": item_b.task_id, "previous_plan_run_id": plan_a.run_id, "revise_plan": True},
+        )
+        with pytest.raises(DurableStoreError):
+            await chat.plan(SimpleNamespace(session_id=item_b.session_id, cancellation_view=None), item_b.task_id)
+        assert store.work_item_plan("t", "u1", item_b.task_id) == ""
+    finally:
+        await service.close()
+        store.close()

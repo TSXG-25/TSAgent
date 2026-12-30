@@ -2112,3 +2112,94 @@ def test_sqlite_migrates_confirmed_plan_run_id_on_legacy_db(tmp_path):
         assert item.confirmed_plan_run_id == ""
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("user_edited", [False, True])
+def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, project, monkeypatch, user_edited):
+    from PIL import Image
+    from agent import visual_review
+
+    (project / "index.html").write_text("<html>original</html>")
+    git(project, "add", "index.html")
+    git(project, "commit", "-qm", "web-init")
+    stub = tmp_path / "bin" / "codex"
+    stub.write_text(stub.read_text().replace(
+        "    Path('app.txt').write_text(value",
+        "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value",
+    ))
+
+    async def ask(system, data, *, stage, schema, **kwargs):
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        if stage == "plan":
+            return (
+                '{"goal":"produce v2","applications":{},"steps":[{"task":"produce v2 增加顶部状态栏","check":"verify"}],'
+                '"trial":"open","visual_criteria":["必须展示顶部状态栏"],'
+                '"visual_check_actions":[{"kind":"click","target":"#status-bar","wait_ms":300}]}'
+            ), {}
+        return '{"action":"dispatch","reason":"ok","brief":"produce v2"}', {}
+
+    seen: list[dict] = []
+
+    async def spy_review(
+        base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit,
+        visual_criteria=(), visual_check_actions=None, **kwargs,
+    ):
+        seen.append({
+            "goal": goal,
+            "visual_criteria": list(visual_criteria),
+            "visual_check_actions": list(visual_check_actions or ()),
+        })
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("before-initial.png", "before-active.png", "after-initial.png", "after-active.png"):
+            Image.new("RGB", (40, 30), "gray").save(output_dir / name)
+        return visual_review.VisualReviewResult(
+            status="pass", summary="ok",
+            screenshots={"before_initial": "before-initial.png", "before_active": "before-active.png",
+                         "after_initial": "after-initial.png", "after_active": "after-active.png"},
+            base_commit=base_commit, candidate_commit=candidate_commit, model="local_vision",
+        )
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    monkeypatch.setattr(visual_review, "review_web_candidate", spy_review)
+
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="美化游戏"))["result"]
+            plan_run = await rpc(
+                dispatcher, "start_run", session_id=item["session_id"], origin_planet="sun",
+                request_text="规划", metadata={"project_plan": {"task_id": item["task_id"]}},
+            )
+            assert (await stopped_run(dispatcher, plan_run["result"]))["status"] == "COMPLETED"
+            detail = (await rpc(dispatcher, "get_work_item", task_id=item["task_id"]))["result"]
+            orig_plan = detail["plan_text"]
+            confirmed_goal = "produce v2\n不要顶部状态栏，只要干净主界面" if user_edited else orig_plan
+            confirmed = await rpc(
+                dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
+                goal=confirmed_goal, allowed_paths=["."], verification_command="python tests/verify.py",
+                aelia_managed=True, plan_run_id=plan_run["result"]["run_id"],
+            )
+            assert confirmed["ok"], confirmed
+            first = (await rpc(
+                dispatcher, "start_work_item", task_id=item["task_id"], request_id="run-1", approved_model="aelia",
+            ))["result"]
+            assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+            async with asyncio.timeout(20):
+                while service._runs:
+                    await asyncio.sleep(0.05)
+            assert len(seen) == 1
+            if user_edited:
+                assert "不要顶部状态栏" in seen[0]["goal"]
+                assert seen[0]["visual_criteria"] == []
+                assert seen[0]["visual_check_actions"] == []
+            else:
+                assert seen[0]["visual_criteria"] == ["必须展示顶部状态栏"]
+                assert seen[0]["visual_check_actions"] == [{"kind": "click", "target": "#status-bar", "wait_ms": 300}]
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())

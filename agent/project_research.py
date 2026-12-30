@@ -5,18 +5,14 @@ import asyncio
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 import fnmatch
-import functools
 import hashlib
-import http.server
 import io
 import json
 import os
 from pathlib import Path
 import re
-import socketserver
 import subprocess
 from tempfile import TemporaryDirectory
-import threading
 from time import monotonic
 from typing import Any, Callable, Literal
 from urllib.parse import quote, urlsplit
@@ -97,7 +93,6 @@ _CORE_SOURCE_PREFIXES = ("src/", "app/", "agent/", "lib/", "styles/", "component
 _SIGNATURE_RE = re.compile(
     r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|interface|type)\s+[A-Za-z0-9_$]+"
 )
-_CHROME_EXECUTABLE = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
 def _is_ignored_rel_path(rel: str) -> bool:
@@ -275,21 +270,29 @@ def inspect_project_profile(root: str, goal: str = "", *, byte_budget: int = 32_
     files: dict[str, str] = {}
     omitted: list[str] = []
     used_bytes = 0
-    full_source_included = True
-    for priority, raw_bytes, rel, text in readable_files:
-        per_file_cap = 8_000 if priority == 0 else 6_000
-        remaining = byte_budget - used_bytes
-        if remaining < 512:
-            full_source_included = False
-            if len(omitted) < 100:
-                omitted.append(rel)
-            continue
-        limit = min(per_file_cap, remaining)
-        excerpt = _extract_file_excerpt(text, terms, limit_bytes=limit)
-        if raw_bytes > limit:
-            full_source_included = False
-        files[rel] = excerpt
-        used_bytes += len(excerpt.encode("utf-8"))
+    total_raw_bytes = sum(raw_bytes for _, raw_bytes, _, _ in readable_files)
+    if total_raw_bytes <= byte_budget:
+        for _, _, rel, text in readable_files:
+            redacted = redact_sensitive_text(text)
+            files[rel] = redacted
+            used_bytes += len(redacted.encode("utf-8"))
+        full_source_included = True
+    else:
+        full_source_included = True
+        for priority, raw_bytes, rel, text in readable_files:
+            per_file_cap = 8_000 if priority == 0 else 6_000
+            remaining = byte_budget - used_bytes
+            if remaining < 512:
+                full_source_included = False
+                if len(omitted) < 100:
+                    omitted.append(rel)
+                continue
+            limit = min(per_file_cap, remaining)
+            excerpt = _extract_file_excerpt(text, terms, limit_bytes=limit)
+            if raw_bytes > limit:
+                full_source_included = False
+            files[rel] = excerpt
+            used_bytes += len(excerpt.encode("utf-8"))
 
     top_exts = dict(sorted(extensions.items(), key=lambda kv: (-kv[1], kv[0]))[:10])
     return {
@@ -380,48 +383,6 @@ def search_repo_text(root: str, query: str, *, glob_pattern: str = "", limit: in
     return hits
 
 
-class _QuietStaticHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        return
-
-
-def _capture_initial_web_screenshot_sync(root: Path, output_path: Path) -> bool:
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return False
-    handler = functools.partial(_QuietStaticHandler, directory=str(root))
-    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
-        port = httpd.server_address[1]
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with sync_playwright() as pw:
-                launch_kwargs: dict[str, Any] = {"headless": True, "args": ["--disable-gpu"]}
-                if Path(_CHROME_EXECUTABLE).is_file():
-                    launch_kwargs["executable_path"] = _CHROME_EXECUTABLE
-                browser = pw.chromium.launch(**launch_kwargs)
-                try:
-                    page = browser.new_page(viewport={"width": 1280, "height": 800})
-                    page.route(
-                        "**/*",
-                        lambda route: route.continue_()
-                        if urlsplit(route.request.url).hostname in ("127.0.0.1", "localhost", None)
-                        else route.abort(),
-                    )
-                    page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle", timeout=12_000)
-                    page.wait_for_timeout(700)
-                    output_path.parent.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=str(output_path), full_page=False)
-                finally:
-                    browser.close()
-            return output_path.is_file() and output_path.stat().st_size > 0
-        except Exception:
-            return False
-        finally:
-            httpd.shutdown()
-
-
 async def capture_web_baseline_diagnosis(
     root: str,
     base_commit: str = "",
@@ -429,15 +390,15 @@ async def capture_web_baseline_diagnosis(
     cache_dir: Path | None = None,
 ) -> tuple[str, Path | None]:
     """Capture a cached 1280x800 initial screenshot for web projects and ask local vision for a brief diagnosis."""
+    from agent.visual_review import baseline_cache_dir
+
     if not root or os.environ.get("TSAGENT_DISABLE_WEB_DIAGNOSIS") == "1":
         return "", None
     base = Path(root).resolve()
     if not (base / "index.html").is_file():
         return "", None
-    repo_key = hashlib.sha256(str(base).encode("utf-8")).hexdigest()[:12]
-    commit_key = (base_commit or "working")[:16]
     if cache_dir is not None:
-        shot_path = cache_dir / "visual-baselines" / repo_key / commit_key / "before-initial.png"
+        shot_path = baseline_cache_dir(cache_dir, base_commit, base) / "before-initial.png"
         return await _run_web_baseline_diagnosis(base, shot_path, persist=True)
     with TemporaryDirectory(prefix="tsagent-web-diag-") as tmp_dir:
         shot_path = Path(tmp_dir) / "before-initial.png"
@@ -446,11 +407,13 @@ async def capture_web_baseline_diagnosis(
 
 
 async def _run_web_baseline_diagnosis(base: Path, shot_path: Path, *, persist: bool) -> tuple[str, Path | None]:
+    from agent.visual_review import capture_initial_web_screenshot_sync
+
     captured = shot_path.is_file() and shot_path.stat().st_size > 0
     if not captured:
         try:
             captured = await asyncio.wait_for(
-                asyncio.to_thread(_capture_initial_web_screenshot_sync, base, shot_path),
+                asyncio.to_thread(capture_initial_web_screenshot_sync, base, shot_path),
                 timeout=18.0,
             )
         except (asyncio.TimeoutError, OSError):

@@ -957,3 +957,64 @@ test("a candidate without a check never promises verification", async () => {
   expect(stageLabel("candidate", "")).toBe(t("wi.trialWaiting"));
   expect(stageLabel("verifying", "pytest")).toBe(t("wi.verifyNow"));
 });
+
+async function interactive(action: string, params: Record<string, unknown>, awaiting = false) {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "design" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: "design", workspaceId: "repo-a", allowedPaths: ["src"] });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
+  const detail = await service.getWorkItem(item);
+  const run = detail.runs[0]!;
+  const snapshot = await service.getRun(run);
+  run.status = awaiting ? "completed" : "blocked";
+  detail.verifications = [];
+  if (awaiting) run.progress = { ...run.progress!, stage: "awaiting_reply", detail: "A or B?", files: [] };
+  vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...snapshot, status: run.status });
+  vi.spyOn(service, "listApprovals").mockResolvedValue([{ approvalId: "a", runId: run.runId, action, params,
+    status: "PENDING", riskLevel: "R1", scope: item.taskId, decidedAt: "", decidedBy: "", createdAt: "now" }]);
+  const decide = vi.spyOn(service, "decideApproval");
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  const follow = vi.spyOn(service, "continueWorkItem");
+  mount(workItemLink(item.taskId));
+  return { decide, confirm, follow, item, run };
+}
+
+test("Work answers choices, free text and a private field in the same run", async () => {
+  const { decide, run } = await interactive("codex.user_input", { questions: [
+    { id: "color", header: "Theme", question: "Color?", options: [{ label: "Blue", description: "Cool" }] },
+    { id: "note", header: "Note", question: "Extra?", isOther: true, options: [{ label: "Default" }] },
+    { id: "private", header: "Private", question: "Secret?", isSecret: true },
+  ] });
+  fireEvent.click(await screen.findByLabelText(/Blue/));
+  fireEvent.click(screen.getByLabelText(t("wi.otherAnswer")));
+  fireEvent.change(screen.getByLabelText("Extra?"), { target: { value: "Sky" } });
+  const secret = screen.getByLabelText("Secret?");
+  expect(secret.getAttribute("type")).toBe("password");
+  fireEvent.change(secret, { target: { value: "test" } });
+  fireEvent.click(button(t("wi.replyContinue")));
+  await waitFor(() => expect(decide).toHaveBeenCalledWith({
+    sessionId: run.sessionId, runId: run.runId, approvalId: "a", decision: "approve",
+    response: { answers: { color: { answers: ["Blue"] }, note: { answers: ["Sky"] }, private: { answers: ["test"] } } },
+  }));
+});
+
+test.each([
+  ["codex.command", "wi.allowOnce", "approve", "once"],
+  ["codex.permissions", "wi.allowSession", "approve", "session"],
+  ["codex.file_change", "wi.declineAction", "deny", "decline"],
+  ["codex.command", "wi.cancelTurn", "deny", "cancel"],
+] as const)("Work %s %s responds without starting another run", async (action, label, decision, mode) => {
+  const { decide, follow } = await interactive(action, { reason: "Read docs" });
+  await screen.findByText("Read docs");
+  fireEvent.click(button(t(label)));
+  expect(decide).toHaveBeenCalledWith(expect.objectContaining({ decision, response: { mode } }));
+  expect(follow).not.toHaveBeenCalled();
+});
+
+test("plain Codex answer offers project-wide continuation", async () => {
+  const { item, confirm, follow } = await interactive("", {}, true);
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.widenScope") }));
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ taskId: item.taskId, allowedPaths: ["."] }));
+  await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+});

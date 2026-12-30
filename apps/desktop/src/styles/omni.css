@@ -587,6 +587,9 @@
 .wi-folders .wi-project-picker input { min-width: 0; flex: 1; }
 
 .wi-questions { display: grid; gap: 16px; border-top: 1px solid var(--border-base); padding-top: 16px; }
+.wi-interaction { border: 1px solid var(--planet-accent); border-radius: 12px; padding: 16px; }
+.wi-interaction fieldset { display: grid; min-width: 0; gap: 12px; border: 0; margin: 0; padding: 0; }
+.wi-interaction pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wi-questions h4 { margin: 0; font-size: .95rem; }
 .wi-questions legend { padding: 0 0 8px; font-size: .9rem; }
 .wi-questions .wi-options { gap: 8px; }

@@ -587,6 +587,7 @@ function mapSession(raw: WireSessionSummary): SessionSummary {
 
 function mapApproval(raw: WireApprovalSummary): ApprovalSummary {
   return {
+    response: raw.response,
     approvalId: requiredString(raw.approval_id, "approval_id"),
     runId: requiredString(raw.run_id, "run_id"),
     action: requiredString(raw.action, "action"),
@@ -1058,6 +1059,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       ...this.ids(request, "decide_approval"),
       run_id: request.runId,
       approval_id: request.approvalId,
+      response: request.response,
       decision: request.decision,
       decided_by: request.decidedBy ?? this.identity.userId,
     }));

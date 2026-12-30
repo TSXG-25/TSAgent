@@ -190,7 +190,9 @@ def _coerce_from_wire(raw: Any, hint: Any, default: Any, has_default: bool, pres
             return tuple(str(item) for item in (raw or ()))
         return tuple(raw or ())
     if origin in (dict, Mapping):
-        return dict(raw or {})
+        if not isinstance(raw, Mapping):
+            raise ValueError("expected a JSON object")
+        return _thaw_json(raw)
     return raw
 
 
@@ -2323,6 +2325,7 @@ class ApprovalSummary(_ToDictMixin):
     decided_by: str
     decided_at: str
     created_at: str
+    response: Mapping[str, JSONValue] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2337,8 +2340,12 @@ class DecideApprovalRequest(_FromDictMixin):
     decision: str  # "approve" | "deny"
     request_id: str
     decided_by: str = ""
+    response: Mapping[str, JSONValue] | None = None
 
     def __post_init__(self) -> None:
+        if self.response is not None and (not isinstance(self.response, dict) or
+                len(json.dumps(self.response, ensure_ascii=False).encode()) > 32768):
+            raise ValueError("response must be an object up to 32 KiB")
         _required_identifier(self.tenant_id, "tenant_id")
         _required_identifier(self.user_id, "user_id")
         _required_identifier(self.session_id, "session_id")

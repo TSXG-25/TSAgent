@@ -107,7 +107,7 @@ def _topo_task_order(task_nodes: list, edges: list) -> list:
     return order
 
 
-_LEASED_RUN_STATUSES = {"CREATED", "RUNNING", "CANCELLING"}
+_LEASED_RUN_STATUSES = {"CREATED", "RUNNING", "CANCELLING", "WAITING_USER"}
 
 
 class AgentService:
@@ -139,6 +139,7 @@ class AgentService:
         self._defer_context_creation = defer_context_creation
         self._runs: dict[str, _ManagedRun] = {}
         self._stopped_work_items: dict[tuple[str, str], str] = {}
+        self._private_answers: dict[tuple[str, str, str], dict] = {}
         self._approval_waiters: dict[tuple[str, str, str], Any] = {}
         self._scheduler_task: Any | None = None
         self._graph_tasks: set[Any] = set()
@@ -1242,6 +1243,13 @@ class AgentService:
         item = self._store.get_work_item(request.tenant_id, request.user_id, resolved)
         runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
         verifications = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
+        if runs and runs[0].run_status in {"WAITING_USER", "COMPLETED"}:
+            latest = self._store.work_item_progress(request.tenant_id, item.task_id).get(runs[0].run_id, {})
+            if runs[0].run_status == "WAITING_USER" or latest.get("stage") == "awaiting_reply":
+                return WorkItemNextActionResult(
+                    task_id=item.task_id, status="waiting_user", waiting_decision=True,
+                    next_action=latest.get("detail") or "请在当前轮次回答问题或决定是否授权。",
+                )
         if runs and runs[0].run_status in {"CREATED", "RUNNING"}:
             return WorkItemNextActionResult(
                 task_id=item.task_id, status="running",
@@ -1862,7 +1870,17 @@ class AgentService:
                         feedback = (feedback + "\n" if feedback else "") + (
                             "历史同类失败教训（仅供规避已知坑点，不扩大任务范围或授权）：\n" + lesson_lines
                         )
+                    thread_id = previous_answer = ""
+                    if (continuation_instruction or request.resume_run_id) and runs and not verify_only:
+                        previous_id = request.resume_run_id or runs[0].run_id
+                        prior_state = self._store.work_item_progress(request.tenant_id, item.task_id).get(previous_id, {})
+                        if (prior_state.get("commit") or prior_state.get("source")) == (source_commit or base_commit):
+                            previous_answer = prior_state.get("last_answer", "")
+                            if (prior_state.get("model"), prior_state.get("reasoning_effort"),
+                                    prior_state.get("allow_external")) == (model, effort, external):
+                                thread_id = prior_state.get("codex_thread_id", "")
                     attempt = CodexWorkItemAttempt(
+                        thread_id=thread_id, previous_answer=previous_answer,
                         codex_model=model, codex_reasoning_effort=effort, allow_external=external,
                         task_id=item.task_id, goal=item.goal,
                         repository_root=item.repository_root, base_commit=base_commit,
@@ -1971,7 +1989,7 @@ class AgentService:
             self._runs.pop(run_id, None)
             return
         try:
-            await self._await_worker_lease(view, asyncio.create_task(execute_work_item(view, attempt)))
+            await self._await_worker_lease(view, asyncio.create_task(execute_work_item(view, attempt, self._await_user_approval)))
             if (
                 attempt.managed_user
                 and not attempt.verify_only
@@ -4315,6 +4333,7 @@ class AgentService:
             items.append(
                 PendingItemSummary(
                     kind="approval",
+                    task_id=approval.scope if approval.action.startswith("codex.") else "",
                     session_id=approval.session_id,
                     run_id=approval.run_id,
                     title=approval.action,
@@ -4831,10 +4850,16 @@ class AgentService:
         observes the durable record, so a decision committed by another
         Service sharing this SQLite store also releases the gate.
         """
-        import asyncio
-        import json
+        return await self._await_user_approval(
+            run_context.durable_store_view, run_context.cancellation_view,
+            approval_id=approval_id, action=action, scope=scope, params=params, risk_level=risk_level,
+        )
 
-        view = run_context.durable_store_view
+    async def _await_user_approval(self, view, cancellation, *, approval_id, action, scope, params, risk_level,
+                                  worker=None):
+        import asyncio
+        from agent.interruption import CancellationSafetyClass, SafeCancellationBoundary
+
         record = self._store.create_approval(
             view.tenant_id,
             view.session_id,
@@ -4895,12 +4920,19 @@ class AgentService:
                         f"durable approval record vanished: {record.approval_id}"
                     )
                 decided = refreshed
-            if decided.status == "EXPIRED":
-                from agent.interruption import CancellationSafetyClass, SafeCancellationBoundary
-                run_context.cancellation_view.raise_if_requested(
-                    SafeCancellationBoundary.DURING_INTERRUPTIBLE_WAIT,
-                    CancellationSafetyClass.INTERRUPTIBLE,
-                )
+                if self._closed and worker is not None and decided.status == "PENDING":
+                    from agent.interruption import CancelRunRequest
+                    self._cancellation_coordinator().request_cancel(CancelRunRequest(
+                        view.tenant_id, "system", view.session_id, view.run_id,
+                        f"shutdown-{view.run_id}", "system",
+                    ))
+                if cancellation is not None:
+                    cancellation.raise_if_requested(
+                        SafeCancellationBoundary.DURING_INTERRUPTIBLE_WAIT, CancellationSafetyClass.INTERRUPTIBLE,
+                    )
+                if worker is not None and worker.returncode is not None and decided.status == "PENDING":
+                    self._store.expire_approval(*waiter_key)
+                    decided = self._store.get_approval(*waiter_key)
             view.transition_run_with_event(
                 run_status="RUNNING",
                 event_id=f"run_resumed:{view.run_id}:{record.approval_id}",
@@ -4926,23 +4958,57 @@ class AgentService:
                     "decided_by": decided.decided_by,
                 },
             )
+            if waiter_key in self._private_answers:
+                return replace(decided, response_json=json.dumps(self._private_answers[waiter_key]))
             return decided
         finally:
+            self._private_answers.pop(waiter_key, None)
             self._approval_waiters.pop(waiter_key, None)
 
     async def decide_approval(self, request: Any) -> Any:
         """Wire decision for one pending approval (idempotent replay-safe)."""
         self._ensure_open()
-        record = self._store.decide_approval(
-            request.tenant_id,
-            request.run_id,
-            request.approval_id,
-            decision="APPROVED" if request.decision == "approve" else "DENIED",
-            decided_by=request.decided_by or request.user_id,
-        )
-        waiter = self._approval_waiters.get(
-            (request.tenant_id, request.run_id, request.approval_id)
-        )
+        key = (request.tenant_id, request.run_id, request.approval_id)
+        pending = self._store.get_approval(*key)
+        response = dict(request.response or {})
+        private = False
+        if pending and pending.action.startswith("codex."):
+            self._store.get_work_item(request.tenant_id, request.user_id, pending.scope)
+            if pending.session_id != request.session_id:
+                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "approval session mismatch")
+            if pending.action == "codex.user_input" and request.decision == "deny":
+                response = {}
+            if pending.action == "codex.user_input" and request.decision == "approve":
+                questions = json.loads(pending.params_json)["questions"]
+                answers = response.get("answers")
+                if not isinstance(answers, dict) or set(answers) != {q["id"] for q in questions}:
+                    raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "answer each question")
+                for answer in answers.values():
+                    if not (isinstance(answer, dict) and isinstance(answer.get("answers"), list)
+                            and answer["answers"] and all(isinstance(v, str) and v.strip() for v in answer["answers"])):
+                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "invalid answer")
+                secret = {q["id"] for q in questions if q.get("isSecret")}
+                response = {"answers": {k: {"answers": v["answers"]} for k, v in answers.items()}}
+                if secret:
+                    if pending.status == "PENDING" and key not in self._approval_waiters:
+                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "reply on the running backend")
+                    private = True
+                    for question_id in secret:
+                        response["answers"][question_id] = {"answers": ["[REDACTED]"]}
+        try:
+            record = self._store.decide_approval(
+                request.tenant_id,
+                request.run_id,
+                request.approval_id,
+                decision="APPROVED" if request.decision == "approve" else "DENIED",
+                decided_by=request.decided_by or request.user_id,
+                response_json=json.dumps(response, ensure_ascii=False, sort_keys=True),
+            )
+        except DurableStoreError as error:
+            raise self._store_error(error, run_id=request.run_id, request_id=request.request_id) from error
+        if private and pending.status == "PENDING":
+            self._private_answers[key] = dict(request.response)
+        waiter = self._approval_waiters.get(key)
         if waiter is not None:
             waiter.set()
         return self._approval_summary(record)
@@ -4969,6 +5035,7 @@ class AgentService:
         except (TypeError, ValueError, json.JSONDecodeError):
             params = {}
         return ApprovalSummary(
+            response=json.loads(record.response_json),
             approval_id=record.approval_id,
             run_id=record.run_id,
             action=record.action,

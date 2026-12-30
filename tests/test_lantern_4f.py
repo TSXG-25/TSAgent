@@ -53,12 +53,14 @@ def test_loop(tmp_path, packet, monkeypatch, mode, expected):
     root = tmp_path / "trial"
     root.mkdir()
     stub = tmp_path / "codex"
-    stub.write_text(f"#!{sys.executable}\n" + r"""
+    stub.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_app_server_stub.py").read_text() + r"""
 import json,os,sys
 from pathlib import Path
 args=sys.argv
-assert "--model" not in args and 'model_reasoning_effort="max"' in args
-prompt=sys.stdin.read()
+thread, turn = handshake()
+assert "model" not in thread and turn["effort"] == "max"
+assert not os.getenv("OGROUTER_API_KEY") and not os.getenv("DEEPSEEK_API_KEY")
+prompt=turn["input"][0]["text"]
 assert '霄的派工说明' in prompt and 'shop-screen' in prompt
 p=Path("index.html")
 s=p.read_text()
@@ -73,9 +75,7 @@ elif n:
     assert css in s and "已载入候选" in prompt and "状态文字" in prompt
     css="#shop-screen .price{font-weight:800}"
 p.write_text(s.replace("</style>",css+"</style>"))
-print(json.dumps({"type":"thread.started","thread_id":"offline"}))
-print(json.dumps({"type":"item.completed","item":{"type":"agent_message","id":"answer","text":"done"}}))
-print(json.dumps({"type":"turn.completed"}))
+finish("done")
 """)
     stub.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path)+os.pathsep+os.environ["PATH"])

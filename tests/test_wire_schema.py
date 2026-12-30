@@ -164,3 +164,14 @@ def test_dispatcher_routes_plain_methods_through_the_schema() -> None:
     for method, spec in WIRE_METHODS.items():
         has_handler = hasattr(SidecarDispatcher, f"_{method.value}")
         assert has_handler != bool(spec.service), method
+
+
+def test_approval_response_size_and_type():
+    from agent.service.contracts import DecideApprovalRequest
+
+    request = dict(tenant_id="t", session_id="s", user_id="u", run_id="r", request_id="d",
+                   approval_id="q", decision="approve")
+    assert DecideApprovalRequest.from_dict(request).response is None
+    for response in ([], "bad", {"text": "测" * 11000}):
+        with pytest.raises(ValueError):
+            DecideApprovalRequest.from_dict({**request, "response": response})

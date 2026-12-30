@@ -1119,6 +1119,8 @@ class SqliteRuntimeStore:
                 statement = statement.strip()
                 if statement:
                     connection.execute(statement)
+            if "response_json" not in {row["name"] for row in connection.execute("PRAGMA table_info(run_approvals)")}:
+                connection.execute("ALTER TABLE run_approvals ADD COLUMN response_json TEXT NOT NULL DEFAULT '{}'")
             head_columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(run_heads)")
@@ -2641,7 +2643,7 @@ class SqliteRuntimeStore:
                 """
                 SELECT tenant_id, session_id, run_id, approval_id, action, scope,
                        params_json, risk_level, status, decided_by, decided_at,
-                       created_at, store_generation
+                       created_at, store_generation, response_json
                 FROM run_approvals
                 WHERE tenant_id = ? AND run_id = ? AND approval_id = ?
                 """,
@@ -2706,7 +2708,7 @@ class SqliteRuntimeStore:
                 """
                 SELECT tenant_id, session_id, run_id, approval_id, action, scope,
                        params_json, risk_level, status, decided_by, decided_at,
-                       created_at, store_generation
+                       created_at, store_generation, response_json
                 FROM run_approvals
                 WHERE tenant_id = ? AND run_id = ? AND approval_id = ?
                 """,
@@ -2733,7 +2735,7 @@ class SqliteRuntimeStore:
                 """
                 SELECT tenant_id, session_id, run_id, approval_id, action, scope,
                        params_json, risk_level, status, decided_by, decided_at,
-                       created_at, store_generation
+                       created_at, store_generation, response_json
                 FROM run_approvals
                 WHERE tenant_id = ? AND session_id = ?
                   AND (? = '' OR run_id = ?)
@@ -2757,6 +2759,14 @@ class SqliteRuntimeStore:
                 if str(row["store_generation"]) == self.store_generation
             ]
 
+    def expire_approval(self, tenant_id: str, run_id: str, approval_id: str) -> None:
+        with self._write_transaction() as connection:
+            connection.execute(
+                "UPDATE run_approvals SET status='EXPIRED', decided_at=? "
+                "WHERE tenant_id=? AND run_id=? AND approval_id=? AND status='PENDING'",
+                (_now(), tenant_id, run_id, approval_id),
+            )
+
     def decide_approval(
         self,
         tenant_id: str,
@@ -2765,6 +2775,7 @@ class SqliteRuntimeStore:
         *,
         decision: str,
         decided_by: str,
+        response_json: str = "{}",
     ) -> "ApprovalRecord":
         """Atomically transition a PENDING approval to APPROVED/DENIED.
 
@@ -2786,7 +2797,7 @@ class SqliteRuntimeStore:
                 """
                 SELECT tenant_id, session_id, run_id, approval_id, action, scope,
                        params_json, risk_level, status, decided_by, decided_at,
-                       created_at, store_generation
+                       created_at, store_generation, response_json
                 FROM run_approvals
                 WHERE tenant_id = ? AND run_id = ? AND approval_id = ?
                 """,
@@ -2799,21 +2810,22 @@ class SqliteRuntimeStore:
                 )
             current = str(row["status"])
             if current == "PENDING":
+                decided_at = _now()
                 connection.execute(
                     """
                     UPDATE run_approvals
-                    SET status = ?, decided_by = ?, decided_at = ?
+                    SET status = ?, decided_by = ?, decided_at = ?, response_json = ?
                     WHERE tenant_id = ? AND run_id = ? AND approval_id = ?
                       AND status = 'PENDING'
                     """,
-                    (decision, decided_by, _now(), tenant_id, run_id, approval_id),
+                    (decision, decided_by, decided_at, response_json, tenant_id, run_id, approval_id),
                 )
                 return ApprovalRecord(
                     **{**self._approval_contract(row).__dict__,
-                       "status": decision, "decided_by": decided_by,
-                       "decided_at": _now()}
+                       "status": decision, "decided_by": decided_by, "response_json": response_json,
+                       "decided_at": decided_at}
                 )
-            if current != decision:
+            if current != decision or not _json_text_equal(row["response_json"], response_json):
                 raise DurableStoreError(
                     StoreErrorCode.IDEMPOTENCY_CONFLICT,
                     "approval already decided with a different outcome",
@@ -4179,7 +4191,7 @@ class SqliteRuntimeStore:
                 SELECT ra.tenant_id, ra.session_id, ra.run_id, ra.approval_id,
                        ra.action, ra.scope, ra.params_json, ra.risk_level,
                        ra.status, ra.decided_by, ra.decided_at,
-                       ra.created_at, ra.store_generation
+                       ra.created_at, ra.store_generation, ra.response_json
                 FROM run_approvals ra
                 JOIN session_heads sh
                   ON sh.tenant_id = ra.tenant_id AND sh.session_id = ra.session_id
@@ -6362,6 +6374,10 @@ class SqliteRuntimeStore:
         """
         run_id = str(row["run_id"])
         revision = int(row["current_revision"])
+        connection.execute(
+            "UPDATE run_approvals SET status='EXPIRED', decided_at=? WHERE tenant_id=? AND run_id=? AND status='PENDING'",
+            (now, tenant_id, run_id),
+        )
         detail = "工作进程已中断，可查看现场或继续处理。"
         work_detail = "工作进程已中断，隔离工作树已保留，可查看现场或继续处理。"
         updated = connection.execute(
@@ -6496,7 +6512,10 @@ class SqliteRuntimeStore:
             SELECT h.tenant_id, h.session_id, h.run_id, h.current_revision
             FROM run_heads h LEFT JOIN run_worker_leases l
               ON l.tenant_id = h.tenant_id AND l.run_id = h.run_id
-            WHERE h.run_status IN ('CREATED', 'RUNNING', 'CANCELLING')
+            WHERE (h.run_status IN ('CREATED', 'RUNNING', 'CANCELLING')
+                   OR (h.run_status = 'WAITING_USER' AND EXISTS (
+                       SELECT 1 FROM run_approvals a WHERE a.tenant_id=h.tenant_id
+                       AND a.run_id=h.run_id AND a.action LIKE 'codex.%')))
               AND h.run_id <> ? {scope}
               AND (l.expires_at <= ? OR (l.run_id IS NULL AND h.updated_at <= ?))
             ORDER BY h.updated_at, h.run_id

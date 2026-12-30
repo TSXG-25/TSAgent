@@ -416,6 +416,7 @@ export interface RunCatalogClient {
 }
 
 export interface ApprovalSummary {
+  response?: Record<string, unknown>;
   approvalId: string;
   runId: string;
   action: string;
@@ -437,6 +438,7 @@ export interface ListApprovalsRequest {
 }
 
 export interface DecideApprovalRequest {
+  response?: Record<string, unknown>;
   sessionId: string;
   requestId?: string;
   runId: string;

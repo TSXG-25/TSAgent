@@ -10,13 +10,15 @@
         "run_id": "run-1",
         "session_id": "s",
         "tenant_id": "t",
-        "user_id": "u"
+        "user_id": "u",
+        "response": {}
       },
       "request_fields": [
         "approval_id",
         "decided_by",
         "decision",
         "request_id",
+        "response",
         "run_id",
         "session_id",
         "tenant_id",
@@ -34,7 +36,8 @@
         "risk_level": "R1",
         "run_id": "run-1",
         "scope": "",
-        "status": "APPROVED"
+        "status": "APPROVED",
+        "response": {}
       },
       "response_fields": [
         "action",
@@ -43,6 +46,7 @@
         "decided_at",
         "decided_by",
         "params",
+        "response",
         "risk_level",
         "run_id",
         "scope",
@@ -166,6 +170,7 @@
         "decided_at",
         "decided_by",
         "params",
+        "response",
         "risk_level",
         "run_id",
         "scope",

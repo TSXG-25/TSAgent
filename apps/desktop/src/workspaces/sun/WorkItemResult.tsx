@@ -17,6 +17,7 @@ interface Command { command: string; exit_code?: number }
 
 function timeline(events: RunView["events"], outputText?: string) {
   const rows: (string | Command[])[] = [];
+  const partial = new Map<string, string>();
   const seen = new Set<string>();
   const commands = new Map<string, Command>();
   function report(value: unknown) {
@@ -42,7 +43,12 @@ function timeline(events: RunView["events"], outputText?: string) {
     }
     if (eventType !== "codex_event") continue;
     const item = payload.item as { type: string; id?: string; text?: string; command?: string; exit_code?: number } | undefined;
+    if (payload.type === "item.agentMessage.delta") {
+      const id = String(payload.item_id);
+      partial.set(id, (partial.get(id) ?? "") + String(payload.message));
+    }
     if (payload.type === "item.completed" && item?.type === "agent_message") {
+      if (item.id) partial.delete(item.id);
       const text = item.text?.trim();
       if (text && !outputText?.includes(text)) report(text);
     }
@@ -58,6 +64,7 @@ function timeline(events: RunView["events"], outputText?: string) {
       else rows.push([entry]);
     }
   }
+  if (!outputText) partial.forEach(report);
   return rows;
 }
 
@@ -117,6 +124,7 @@ export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, 
 
   const assignment = view?.events.find(e => e.eventType === "project.assignment")?.payload;
   const ended = view && terminal.includes(view.status);
+  const awaitingReply = attempt.progress?.stage === "awaiting_reply";
   const activity = timeline(view?.events ?? [], ended ? view.output?.text : undefined);
   const exit = view?.events.find((e) => e.eventType === "codex_event" && e.payload?.type === "process.exited");
   return <div className="wi-evidence">
@@ -145,8 +153,8 @@ export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, 
       {ended && <section className="wi-delivery-card" aria-label={t("wi.deliveryCard")}>
         <header className="wi-delivery-top">
           <strong>{t("wi.deliveryCard")}</strong>
-          <span className="wi-delivery-badge" data-status={view.status}>
-            {view.status === "cancelled" ? t("wi.stopped") : <>
+          <span className="wi-delivery-badge" data-status={awaitingReply ? "awaiting_reply" : view.status}>
+            {awaitingReply ? t("wi.awaitingReply") : view.status === "cancelled" ? t("wi.stopped") : <>
               {view.status === "completed" ? "✓" : "✕"} {t("wi.ended")} ·
               <span>{!receipt ? statusLabel(view.status) : t(!receipt.command ? "wi.manual" : receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</span>
             </>}

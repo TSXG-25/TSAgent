@@ -102,12 +102,13 @@ def test_open_project(tmp_path,monkeypatch,scenario,expected):
     monkeypatch.setattr(open_play,"play",play)
     monkeypatch.setattr(quota,"read_limits",AsyncMock(return_value=quota.CodexQuotaSnapshot("test", (quota.CodexQuotaWindow("5h", 88),))))
     codex = tmp_path/"codex"
-    codex.write_text(f"#!{sys.executable}\n"+r"""
+    codex.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_app_server_stub.py").read_text() + r"""
 from pathlib import Path
 import sys, os, json
-assert "--model" not in sys.argv and 'model_reasoning_effort="max"' in sys.argv
+thread, turn = handshake()
+assert "model" not in thread and turn["effort"] == "max"
 assert not os.getenv("OGROUTER_API_KEY") and not os.getenv("DEEPSEEK_API_KEY")
-prompt=sys.stdin.read()
+prompt=turn["input"][0]["text"]
 assert "改善甲" in prompt and "借鉴法" in prompt and "#shop-screen" not in prompt
 p=Path("index.html")
 html=p.read_text()
@@ -117,9 +118,7 @@ if "<!--first-->" in html:
 else:
     html+="<!--first-->"
 p.write_text(html)
-print(json.dumps(dict(type="thread.started",thread_id="offline")))
-print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",id="a",text="finished"))))
-print(json.dumps(dict(type="turn.completed")))
+finish("done")
 """)
     codex.chmod(0o755)
     monkeypatch.setenv("PATH",str(tmp_path)+os.pathsep+os.environ["PATH"])

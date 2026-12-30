@@ -131,7 +131,7 @@ def test_e1_e2_e3_baseline_fails_then_isolated_worktree_fixes_same_check(tmp_pat
     assert baseline.reproduced_failure is True and baseline.exit_code != 0
     assert baseline.command == check_cmd
 
-    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         # E3: Verify edits happen inside detached worktree, NOT the original repo
         assert root.resolve() != repo.resolve()
         (root / "checklist.py").write_text(FIXED_CHECKLIST, encoding="utf-8")
@@ -180,7 +180,7 @@ def test_e4_highlights_verification_file_edits_and_lists_change_entries(tmp_path
     _init_checklist_repo(repo)
     check_cmd = f"{sys.executable} test_checklist.py"
 
-    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         (root / "checklist.py").write_text(FIXED_CHECKLIST, encoding="utf-8")
         (root / "test_checklist.py").write_text(
             (root / "test_checklist.py").read_text(encoding="utf-8") + "\n# extra check\n",
@@ -212,7 +212,7 @@ def test_e4_highlights_verification_file_edits_and_lists_change_entries(tmp_path
                 pass
             snap = store.read_run_snapshot("t", handle.run_id, session_id=item.session_id)
             assert snap.head.run_status == "COMPLETED"
-            assert "高亮提示" in snap.output.text and "test_checklist.py" in snap.output.text
+            assert "涉及 1 个测试或验收相关文件" in snap.output.text
             payload = json.loads(snap.terminal_event.payload_json)
             changes = payload["continuation"]["workspace_changes"]
             assert changes["verification_highlighted"] is True
@@ -231,7 +231,7 @@ def test_e5_out_of_scope_edit_rejected_and_names_file(tmp_path: Path, monkeypatc
     _init_checklist_repo(repo)
     check_cmd = f"{sys.executable} test_checklist.py"
 
-    async def rogue_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def rogue_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         (root / "checklist.py").write_text(FIXED_CHECKLIST, encoding="utf-8")
         (root / "auth.py").write_text("USER = 'hacked'\n", encoding="utf-8")
         return "顺便改了 auth.py"
@@ -332,7 +332,7 @@ def test_h8_stop_work_item_preserves_outputs_and_blocks_late_auto_followup(tmp_p
     _init_checklist_repo(repo)
     check_cmd = f"{sys.executable} test_checklist.py"
 
-    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def fake_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         (root / "checklist.py").write_text(FIXED_CHECKLIST, encoding="utf-8")
         return "完成第 1 版"
 

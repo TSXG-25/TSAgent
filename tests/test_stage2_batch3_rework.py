@@ -57,7 +57,7 @@ def test_f1_developer_claims_success_but_clean_recheck_fails(tmp_path: Path, mon
     _init_repo(repo)
     check_cmd = f"{sys.executable} test_app.py"
 
-    async def lying_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def lying_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         # Modifies file so a candidate commit exists, claims 100% success, yet OK is still False
         (root / "app.py").write_text("VERSION = 2\nOK = False\n", encoding="utf-8")
         return "全部功能已实现且测试全部通过！"
@@ -203,7 +203,7 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
     seen_attempts: list[dict] = []
     call_no = {"n": 0}
 
-    async def scripted_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def scripted_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         call_no["n"] += 1
         seen_attempts.append({"n": call_no["n"], "task_id": attempt.task_id, "base_commit": attempt.base_commit, "goal": attempt.goal, "feedback": attempt.feedback})
         if call_no["n"] == 1:
@@ -304,7 +304,7 @@ def test_continue_incrementally_without_adoption(tmp_path, monkeypatch, managed)
     baseline = _init_repo(repo)
     seen = []
 
-    async def develop(view, cancellation, attempt, root, scratch, progress):
+    async def develop(view, cancellation, attempt, root, scratch, progress, await_interaction):
         file = root / "app.py"
         seen.append((attempt, file.read_text()))
         file.write_text(file.read_text() + f"OK = {managed or len(seen) > 1}\n# round {len(seen)}\n")

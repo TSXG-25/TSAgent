@@ -296,13 +296,13 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
 
   async listApprovals(request: ListApprovalsRequest): Promise<ApprovalSummary[]> {
     const status = request.status;
-    return this.approvals.filter((a) => !status || a.status === status);
+    return this.approvals.filter(a => (!request.runId || a.runId === request.runId) && (!status || a.status === status));
   }
 
   async decideApproval(request: DecideApprovalRequest): Promise<ApprovalSummary> {
     this.approvals = this.approvals.map((a) =>
-      a.approvalId === request.approvalId
-        ? { ...a, status: request.decision === "approve" ? "APPROVED" : "DENIED", decidedBy: request.decidedBy ?? "user", decidedAt: new Date().toISOString() }
+      a.approvalId === request.approvalId && a.runId === request.runId
+        ? { ...a, response: request.response, status: request.decision === "approve" ? "APPROVED" : "DENIED", decidedBy: request.decidedBy ?? "user", decidedAt: new Date().toISOString() }
         : a,
     );
     return this.approvals.find((a) => a.approvalId === request.approvalId)!;

@@ -217,13 +217,14 @@ test("decide_approval params and values match the wire fixture", async () => {
   const c = client(t);
   const result = await c.decideApproval({
     tenantId: "t", sessionId: "s", runId: "run-1",
-    approvalId: "ap-1", decision: "approve", requestId: "r4",
+    approvalId: "ap-1", decision: "approve", requestId: "r4", response: {},
   } as never);
   const params = t.calls[0].params as Record<string, unknown>;
   const expected = fixture.methods.decide_approval.request;
   assert.deepEqual(Object.keys(params).sort(), Object.keys(expected).sort());
   const produced = fixture.methods.decide_approval.response;
   assert.equal(result.approvalId, produced.approval_id);
+  assert.deepEqual(result.response, produced.response);
   assert.equal(result.status, produced.status); // "APPROVED" verbatim
 });
 

@@ -82,7 +82,7 @@ def test_i1_morning_brief_silent_on_idle_day_and_links_back_when_active(tmp_path
     _init_repo(repo)
     check_cmd = f"{sys.executable} test_app.py"
 
-    async def fix_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def fix_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         (root / "app.py").write_text("OK = True\n", encoding="utf-8")
         return "done"
 
@@ -131,7 +131,7 @@ def test_i2_three_retries_of_same_failure_collapse_into_single_notification(tmp_
     check_cmd = f"{sys.executable} test_app.py"
     attempt_no = {"n": 0}
 
-    async def failing_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def failing_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         attempt_no["n"] += 1
         (root / "app.py").write_text(f"OK = False\nTRY = {attempt_no['n']}\n", encoding="utf-8")
         return f"try {attempt_no['n']}"
@@ -184,7 +184,7 @@ def test_j6_cross_model_identity_preserves_persona_preferences_and_adopted_versi
     check_cmd = f"{sys.executable} test_app.py"
     svc_dir = tmp_path / "svc"
 
-    async def fix_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict) -> str:
+    async def fix_codex(view, cancellation, attempt, root: Path, scratch: Path, progress: dict, await_interaction) -> str:
         (root / "app.py").write_text("OK = True\n", encoding="utf-8")
         return "fixed"
 

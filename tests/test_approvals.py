@@ -157,7 +157,7 @@ def test_peer_service_decision_wakes_parked_waiter() -> None:
                 )
                 pending = asyncio.create_task(
                     service_a.request_approval(
-                        SimpleNamespace(durable_store_view=view),
+                        SimpleNamespace(durable_store_view=view, cancellation_view=None),
                         approval_id="ap-1",
                         action="shell",
                         risk_level="R2",

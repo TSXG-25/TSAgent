@@ -281,6 +281,7 @@ export interface WireApprovalSummary {
   decided_by: string;
   decided_at: string;
   created_at: string;
+  response: Record<string, unknown>;
 }
 
 export interface WireArtifactContent {
@@ -487,6 +488,7 @@ export interface WireDecideApprovalRequest {
   decision: string;
   request_id: string;
   decided_by?: string;
+  response?: Record<string, unknown> | null;
 }
 
 export interface WireDelegateRunRequest {

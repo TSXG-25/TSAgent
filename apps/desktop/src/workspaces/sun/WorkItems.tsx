@@ -1,3 +1,4 @@
+import CodexInteraction from "./CodexInteraction";
 import { workStatus } from "./workItemStatus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -523,6 +524,7 @@ function ContinueWork({ ctx, data, busy, running, perform, followUp }: {
     <small>{passed ? t("wi.latestPass", { commit: base!.slice(0, 8) }) : base ? t("wi.lastDraft") : t("wi.initialBase")}
       {" · "}{t("wi.reuseScope")} · <CodexSelection ctx={ctx} /></small>
     {running && instruction && <small>{t("wi.unsent")}</small>}
+    {runs[0]?.progress?.stage === "awaiting_reply" && <small>{t("wi.awaitingReply")}</small>}
     <textarea aria-label={t("wi.followUp")} placeholder={t("wi.followUp")} rows={2} value={draft.text}
       onChange={e => setDraft({ ...draft, text: e.target.value })}
       onKeyDown={e => {
@@ -759,8 +761,16 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>
         {attempt.prompt && <RoundPrompt text={attempt.prompt} />}
         {active && active.runId !== attempt.runId && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
+        {attempt.status === "blocked" && <CodexInteraction ctx={ctx} attempt={attempt} refresh={refresh} />}
         <WorkItemResult ctx={ctx} attempt={attempt} onStage={activeId === attempt.runId ? reportStage : undefined} root={item.repositoryRoot} receipt={receipt}>
         {progress && <>
+          {attempt === data.runs[0] && !isRunning && !item.allowedPaths.includes(".") &&
+            (progress.stage === "awaiting_reply" || progress.error === "WORK_ITEM_SCOPE_VIOLATION") &&
+            <button type="button" className="btn secondary" disabled={busy} onClick={() => void perform(async () => {
+              await service.confirmWorkItem({ taskId, workspaceId: item.workspaceId, goal: item.goal, allowedPaths: ["."],
+                verificationCommand: item.verificationCommand, aeliaManaged: item.aeliaManaged });
+              await followUp(t("wi.widened"), defaults);
+            })}>{t("wi.widenScope")}</button>}
           {progress.error === "CODEX_QUOTA" && <p>{t("wi.retryAt")} {progress.retryAt || "—"}</p>}
           {recovered ? <Link to={workItemLink(taskId, recovered.runId)}>{t("wi.resumed")}</Link> :
             !receipt && !dispatch && confirmed &&

@@ -341,6 +341,7 @@ class ApprovalRecord:
     decided_at: str
     created_at: str
     store_generation: str
+    response_json: str = "{}"
 
 
 @dataclass(frozen=True)

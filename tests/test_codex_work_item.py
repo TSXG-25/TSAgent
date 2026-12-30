@@ -51,7 +51,7 @@ def project(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     codex = bin_dir / "codex"
-    codex.write_text(f"#!{sys.executable}\n" + r"""
+    codex.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_app_server_stub.py").read_text() + r"""
 import json
 import os
 from pathlib import Path
@@ -59,36 +59,34 @@ import sys
 import time
 import tomllib
 
-def emit(**event):
-    print(json.dumps(event), flush=True)
-
-prompt = sys.stdin.read()
+thread, turn = handshake()
+prompt = turn['input'][0]['text']
 if 'selected model' in prompt:
-    assert sys.argv[sys.argv.index('--model') + 1] == 'fixture-model'
-    assert 'model_reasoning_effort="high"' in sys.argv
+    assert thread['model'] == 'fixture-model'
+    assert turn['effort'] == 'high'
     print('models_cache warning', file=sys.stderr)
-    emit(type='error',message='model_not_found')
-    emit(type='turn.failed',error={'message':'unknown model on this account'})
+    notify('error',message='model_not_found')
+    notify('turn/failed',error={'message':'unknown model on this account'})
     sys.exit(1)
-assert '--model' not in sys.argv
-assert 'model_reasoning_effort="max"' in sys.argv
+assert 'model' not in thread
+assert turn['effort'] == 'max'
 assert 'features.multi_agent=false' in sys.argv and 'features.multi_agent_v2=false' in sys.argv
-assert 'exec' in sys.argv and '--json' in sys.argv
-assert Path(sys.argv[sys.argv.index('--cd') + 1]) == Path.cwd()
+assert 'features.default_mode_request_user_input=true' in sys.argv
 settings = tomllib.loads(next(arg for arg in sys.argv if arg.startswith('shell_environment_policy.set=')))
 shell_env = settings['shell_environment_policy']['set']
 for key in ('OPENAI_API_KEY', 'LLM_API_KEY', 'P2_SECONDARY_API_KEY', 'DEEPSEEK_API_KEY', 'OGROUTER_API_KEY', 'TAVILY_API_KEY'):
     assert shell_env[key] == os.environ[key] == ''
-mode = sys.argv[sys.argv.index('--sandbox') + 1]
+mode = thread['sandbox']
+assert thread['approvalPolicy'] == ('never' if mode == 'danger-full-access' else 'on-request')
 if os.getenv('FIXTURE_OFFLINE'):
     assert mode == 'workspace-write' and 'sandbox_workspace_write.network_access=false' in sys.argv
     assert shell_env['OLLAMA_BASE_URL'] == 'http://127.0.0.1:1/v1'
     assert shell_env['HF_HUB_OFFLINE'] == '1'
-    assert "禁止绑定本地监听端口" in prompt and "离线 Node 自动化测试" in prompt
+    assert "当前执行沙箱默认断网" in prompt and "离线 Node 自动化测试" in prompt
 else:
     assert mode == 'danger-full-access' and not any(arg.startswith('sandbox_workspace_write.') for arg in sys.argv)
     assert 'HF_HUB_OFFLINE' not in shell_env and 'TRANSFORMERS_OFFLINE' not in shell_env
-    assert "禁止绑定本地监听端口" not in prompt
+    assert "当前执行沙箱默认断网" not in prompt
     assert all(word in prompt for word in ('联网', 'Playwright', 'git push', '.gitignore', '关闭'))
     checkout = str(Path(__file__).resolve().parents[1] / "project")
     assert checkout not in prompt
@@ -103,7 +101,7 @@ assert "允许修改的路径" in prompt and "交付后停止" in prompt
 assert "隔离的 Git 工作树" in prompt and "下一步" in prompt
 if "produce v4" in prompt:
     assert "核验失败的提交" in prompt
-emit(type='thread.started', thread_id='offline-thread')
+# before changes
 if 'wait for cancellation' in prompt:
     Path('app.txt').write_text('in progress')
     marker = Path(os.environ['FIXTURE_CODEX_PID'])
@@ -136,8 +134,7 @@ else:
     Path('app.txt').write_text(value + '\n')
     Path('tests/test_extra.py').write_text('# candidate change\n')
     Path('.agent-scratch').write_text('edit-only file')
-emit(type='item.completed', item={'id': 'one', 'type': 'agent_message', 'text': '在候选副本运行 cat app.txt，样例输出 v2'})
-emit(type='turn.completed')
+finish('在候选副本运行 cat app.txt，样例输出 v2')
 """)
     codex.chmod(0o755)
     from agent.memory import long_term
@@ -198,7 +195,7 @@ async def test_codex_access_setting_controls_next_worker(tmp_path, project, monk
     process = executor._process
 
     def capture(*args, **kwargs):
-        if "--sandbox" in args:
+        if "app-server" in args:
             launches.append(args)
         return process(*args, **kwargs)
 
@@ -235,7 +232,7 @@ async def test_codex_access_setting_controls_next_worker(tmp_path, project, monk
 async def test_project_scope_filters_candidate_and_saved_draft(tmp_path, project, monkeypatch, blocked):
     from agent.service import codex_work_item as executor
 
-    async def worker(view, cancellation, attempt, root, scratch, progress):
+    async def worker(view, cancellation, attempt, root, scratch, progress, await_interaction):
         (root / "app.txt").write_text("v2")
         tests = root / "web/test"
         tests.mkdir(parents=True)
@@ -710,8 +707,8 @@ def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatc
 def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, case):
     if case == "skill-write":
         stub = tmp_path/"bin"/"codex"
-        stub.write_text(stub.read_text().replace("prompt = sys.stdin.read()",
-            "prompt = sys.stdin.read()\nassert '禁止新建' in prompt\nPath('tests/SKILL.md').write_text('forbidden')"))
+        stub.write_text(stub.read_text().replace("prompt = turn['input'][0]['text']",
+            "prompt = turn['input'][0]['text']\nassert '禁止新建' in prompt\nPath('tests/SKILL.md').write_text('forbidden')"))
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -795,20 +792,20 @@ def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, cas
 def test_quota_draft_survives_restart_and_concurrent_resume(tmp_path, project):
     codex = tmp_path / "bin" / "codex"
     source = codex.read_text()
-    codex.write_text(source[:source.index("emit(type='thread.started'")] + r"""
+    codex.write_text(source[:source.index("# before changes")] + r"""
 if Path("app.txt").read_text() == "v1\n":
     Path("app.txt").write_text("half")
     Path("tests/data.bin").write_bytes(b"\x00\xff")
     Path("tests/.env").write_text("private")
     Path("outside.txt").write_text("private")
     Path("tests/link").symlink_to("../outside.txt")
-    emit(type="turn.failed", error={"message":"Usage limit reached", "resets_at": 12345})
+    notify("turn/failed", error={"message":"Usage limit reached", "resets_at": 12345})
     sys.exit(1)
 assert Path("app.txt").read_text() == "half"
 assert Path("tests/data.bin").read_bytes() == b"\x00\xff"
 assert not Path("tests/link").exists()
 Path("app.txt").write_text("v2\n")
-emit(type="turn.completed")
+notify("turn/completed", turn={"status":"completed"})
 """)
 
     async def scenario():
@@ -1382,7 +1379,7 @@ async def test_direct_without_command_keeps_candidate_evidence_and_history(tmp_p
             }
 
         stub = tmp_path / "bin/codex"
-        stub.write_text(stub.read_text().replace("prompt = sys.stdin.read()", f"""prompt = sys.stdin.read()
+        stub.write_text(stub.read_text().replace("prompt = turn['input'][0]['text']", f"""prompt = turn['input'][0]['text']
 Path({str(tmp_path / 'prompt')!r}).write_text(prompt)"""))
         with monkeypatch.context() as patch:
             patch.setattr("agent.project_planning.prior_research_for_item", previous)
@@ -1609,6 +1606,7 @@ def test_create_project_directory(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("status", "first_call"), [
     ("RUNNING", "get_work_item"),
+    ("WAITING_USER", "get_work_item"),
     ("CANCELLING", "get_run"),
     ("CREATED", "stop_work_item"),
     ("RUNNING", "continue_work_item"),
@@ -1631,6 +1629,8 @@ def test_work_recovers_when_old_lease_expires_after_restart(tmp_path, project, s
                 request_digest="old", writer_id="old-worker", task_id=task,
                 external_reference=encode_request_reference(req, run_id="old-run"),
             )
+            if status == "WAITING_USER":
+                store.create_approval(TENANT, session, "old-run", "qa", scope=task, action="codex.user_input")
             if status != "CREATED":
                 store.save_work_item_progress(TENANT, task, "old-run", {"stage": "coding"},
                                               writer_id="old-worker", fence_token=old.head.current_fence_token)
@@ -1670,6 +1670,8 @@ def test_work_recovers_when_old_lease_expires_after_restart(tmp_path, project, s
 
             assert store.get_run_head(TENANT, "old-run", session_id=session).run_status == "FAILED_TERMINAL"
             failed = (await rpc(dispatcher, "get_run", **lookup))["result"]
+            if status == "WAITING_USER":
+                assert store.get_approval(TENANT, "old-run", "qa").status == "EXPIRED"
             assert failed["failure_summary"]["code"] == "RUN_WORKER_LOST"
             assert "工作进程已中断" in failed["output"]["text"]
             assert failed["failure_summary"]["details"]["failure_detail"] == failed["output"]["text"]
@@ -1760,6 +1762,137 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
         assert result["status"] == "COMPLETED", result
         assert "未配置宿主独立核验命令" in result["output"]["text"]
         assert stages == ["plan"]
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("case", ["questions", "once", "session", "decline", "cancel", "stop", "file", "permissions", "crash", "close"])
+async def test_interactive_codex(tmp_path, project, monkeypatch, case):
+    import json
+    from agent.service import codex_work_item
+    from agent.runtime_store import DurableStoreError
+
+    stub = tmp_path / "bin/codex"
+    monkeypatch.setenv("QA_CASE", case)
+    stub.write_text(stub.read_text().replace("# before changes", r'''
+case = os.environ["QA_CASE"]
+send(id=77, method="unsupported/request", params={})
+assert receive()["error"]["code"] == -32601
+method = {"questions":"tool/requestUserInput", "file":"fileChange/requestApproval",
+          "permissions":"permissions/requestApproval"}.get(case, "commandExecution/requestApproval")
+params = {"command":"npm install", "cwd":os.getcwd(), "reason":"test", "turnId":"t"}
+if case == "questions":
+    params["questions"] = [{"id":"q", "question":"choose"}, {"id":"s", "question":"secret", "isSecret":True}]
+if case == "permissions":
+    params["permissions"] = {"network":{"enabled":True}}
+send(id="r", method="item/"+method, params=params)
+if case == "crash":
+    time.sleep(.2)
+    sys.exit(7)
+reply = receive()
+if case != "stop":
+    assert reply["id"] == "r"
+    result = reply["result"]
+    if case == "questions":
+        assert result == {"answers":{"q":{"answers":["blue"]}, "s":{"answers":["private-choice"]}}}
+        notify("item/completed", item={"type":"agentMessage","text":"private-choice"})
+    elif case == "permissions":
+        assert result == {"permissions":params["permissions"], "scope":"session"}
+    else:
+        assert result["decision"] == {"once":"accept","file":"accept","session":"acceptForSession",
+                                      "decline":"decline","cancel":"cancel"}[case]
+if case in ("stop","cancel"):
+    if case == "cancel":
+        reply=receive()
+    assert reply["method"] == "turn/interrupt" and reply["params"]["turnId"] == "t"
+    Path(os.environ["FIXTURE_CODEX_PID"]).write_text("interrupted")
+    sys.exit(0)
+'''))
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+        task = item["task_id"]
+        await confirm(dispatcher, item, "produce v2")
+        if case == "questions":
+            monkeypatch.setattr(codex_work_item, "CODEX_TIMEOUT_SECONDS", 1.5)
+        handle = await start(dispatcher, item, "interactive")
+        ids = dict(session_id=handle["session_id"], run_id=handle["run_id"])
+        async with asyncio.timeout(10):
+            while True:
+                snap = (await rpc(dispatcher, "get_run", **ids))["result"]
+                if snap["status"] == "WAITING_USER":
+                    break
+                assert snap["status"] in ("CREATED", "RUNNING"), snap.get("output")
+                await asyncio.sleep(.02)
+        card, = (await rpc(dispatcher, "list_approvals", **ids, status="PENDING"))["result"]
+        pending = await rpc(dispatcher, "list_pending_items", session_id="s")
+        assert any(row["task_id"] == task and row["kind"] == "approval" for row in pending["result"])
+        if case == "close":
+            await asyncio.wait_for(dispatcher.close(), 3)
+            assert store.get_approval(TENANT, ids["run_id"], card["approval_id"]).status == "EXPIRED"
+            assert store.get_run_head(TENANT, ids["run_id"]).run_status == "CANCELLED"
+            return
+        if case == "stop":
+            await rpc(dispatcher, "stop_work_item", task_id=task)
+        elif case != "crash":
+            response = {"mode": "session" if case == "permissions" else case}
+            if case == "questions":
+                await asyncio.sleep(1.6)
+                response = {"answers":{"q":{"answers":["blue"]}, "s":{"answers":["private-choice"]}}}
+            args = dict(**ids, approval_id=card["approval_id"], decision="deny" if case in ("decline","cancel") else "approve", response=response)
+            decided = await rpc(dispatcher, "decide_approval", **args)
+            assert decided["ok"], decided.get("error")
+            assert "private-choice" not in str(decided)
+            assert (await rpc(dispatcher, "decide_approval", **args))["ok"]
+            with pytest.raises(DurableStoreError):
+                store.decide_approval(TENANT, ids["run_id"], card["approval_id"], decision=decided["result"]["status"],
+                                      decided_by=USER, response_json='{"different":true}')
+        final = await stopped_run(dispatcher, handle)
+        if case in ("stop", "cancel"):
+            assert final["status"] == "CANCELLED", final["output"]
+            assert (tmp_path / "codex.pid").read_text() == "interrupted"
+        elif case == "crash":
+            assert final["status"] == "FAILED_TERMINAL"
+        else:
+            assert final["status"] == "COMPLETED", final["output"]
+            assert store.get_work_item_verification(TENANT, task, ids["run_id"]).exit_code == 0
+        assert not (await rpc(dispatcher, "list_approvals", **ids, status="PENDING"))["result"]
+        events = await rpc(dispatcher, "read_events", **ids, after_sequence=0, limit=100)
+        assert "private-choice" not in json.dumps(events)
+    finally:
+        await rpc(dispatcher, "stop_work_item", task_id=task)
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("resume", ["same", "missing"])
+async def test_plain_reply_continues_codex_thread(tmp_path, project, monkeypatch, resume):
+    stub = tmp_path / "bin/codex"
+    stub.write_text(stub.read_text().replace("# before changes", r'''
+if "选 A" not in prompt:
+    finish("A 蓝色还是 B 黄色？")
+    sys.exit(0)
+if os.getenv("EXPECT_THREAD") == "missing":
+    assert "蓝色" in prompt
+'''))
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
+        await confirm(dispatcher, item, "produce v2")
+        first = await stopped_run(dispatcher, await start(dispatcher, item, "ask"))
+        assert first["status"] == "COMPLETED" and "蓝色" in first["output"]["text"]
+        state = store.work_item_progress(TENANT, item["task_id"])[first["run_id"]]
+        assert state["stage"] == "awaiting_reply" and state["codex_thread_id"] == "offline-thread"
+        assert not store.list_work_item_verifications(TENANT, item["task_id"])
+        monkeypatch.setenv("EXPECT_THREAD", resume)
+        second = await rpc(dispatcher, "continue_work_item", task_id=item["task_id"], instruction="选 A")
+        result = await stopped_run(dispatcher, second["result"])
+        assert result["status"] == "COMPLETED", result["output"]
     finally:
         await dispatcher.close()
         store.close()

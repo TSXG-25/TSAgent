@@ -549,6 +549,7 @@ class SqliteRuntimeStore:
                     scope_requested INTEGER NOT NULL DEFAULT 0,
                     aelia_managed INTEGER NOT NULL DEFAULT 0,
                     working_commit TEXT NOT NULL DEFAULT '',
+                    confirmed_plan_run_id TEXT NOT NULL DEFAULT '',
                     allowed_paths_json TEXT NOT NULL DEFAULT '[]',
                     verification_command TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (tenant_id, task_id),
@@ -1223,6 +1224,7 @@ class SqliteRuntimeStore:
             for name, default in (
                 ("baseline_commit", "''"),
                 ("working_commit", "''"),
+                ("confirmed_plan_run_id", "''"),
                 ("repository_root", "''"),
                 ("allowed_paths_json", "'[]'"),
                 ("verification_command", "''"),
@@ -2142,7 +2144,7 @@ class SqliteRuntimeStore:
             connection.execute("DELETE FROM work_item_plans WHERE tenant_id=? AND task_id=?", (tenant_id, task_id))
             connection.execute(
                 """UPDATE work_items SET goal=?, next_step=?, repository_root=?, baseline_commit=?,
-                   adopted_verification_run_id=?, working_commit=?, allowed_paths_json='[]', verification_command='', aelia_managed=0,
+                   adopted_verification_run_id=?, working_commit=?, confirmed_plan_run_id='', allowed_paths_json='[]', verification_command='', aelia_managed=0,
                    scope_requested=1, updated_at=? WHERE tenant_id=? AND task_id=?""",
                 (prompt, note, repository_root, item.baseline_commit or baseline_commit,
                  adopted, working, _now(), tenant_id, task_id),
@@ -2181,6 +2183,10 @@ class SqliteRuntimeStore:
                        WHERE tenant_id=? AND task_id=?""", (tenant_id, task_id),
                 )
                 item = self._read_work_item(connection, tenant_id, user_id, task_id)
+            connection.execute(
+                """UPDATE work_items SET confirmed_plan_run_id = '' WHERE tenant_id = ? AND task_id = ?""",
+                (tenant_id, task_id),
+            )
             connection.execute(
                 """INSERT INTO work_item_plans (tenant_id, task_id, run_id) VALUES (?, ?, ?)
                    ON CONFLICT(tenant_id, task_id) DO UPDATE SET run_id = excluded.run_id""",
@@ -2253,12 +2259,13 @@ class SqliteRuntimeStore:
                 """
                 UPDATE work_items SET
                     aelia_managed = CASE WHEN goal = ? THEN aelia_managed ELSE 0 END,
+                    confirmed_plan_run_id = CASE WHEN goal = ? THEN confirmed_plan_run_id ELSE '' END,
                     allowed_paths_json = CASE WHEN goal = ? THEN allowed_paths_json ELSE '[]' END,
                     verification_command = CASE WHEN goal = ? THEN verification_command ELSE '' END,
                     goal = ?, next_step = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
-                (goal, goal, goal, goal, next_step, _now(), tenant_id, user_id, task_id),
+                (goal, goal, goal, goal, goal, next_step, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
@@ -2276,6 +2283,7 @@ class SqliteRuntimeStore:
         allowed_paths: tuple[str, ...],
         verification_command: str,
         aelia_managed: bool = False,
+        confirmed_plan_run_id: str = "",
     ) -> WorkItemRecord:
         with self._write_transaction() as connection:
             item = self._read_work_item(connection, tenant_id, user_id, task_id)
@@ -2291,11 +2299,11 @@ class SqliteRuntimeStore:
             connection.execute(
                 """
                 UPDATE work_items SET scope_requested = 1, repository_root = ?, baseline_commit = ?, goal = ?,
-                    allowed_paths_json = ?, verification_command = ?, aelia_managed = ?, updated_at = ?
+                    allowed_paths_json = ?, verification_command = ?, aelia_managed = ?, confirmed_plan_run_id = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
                 (repository_root, item.baseline_commit or baseline_commit, goal,
-                 _canonical_json(allowed_paths), verification_command, aelia_managed, _now(), tenant_id, user_id, task_id),
+                 _canonical_json(allowed_paths), verification_command, aelia_managed, confirmed_plan_run_id, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
@@ -2567,6 +2575,7 @@ class SqliteRuntimeStore:
             scope_requested=bool(row["scope_requested"]),
             aelia_managed=bool(row["aelia_managed"]),
             working_commit=row["working_commit"],
+            confirmed_plan_run_id=row["confirmed_plan_run_id"],
             verification_command=row["verification_command"],
         )
 

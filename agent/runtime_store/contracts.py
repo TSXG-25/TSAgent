@@ -62,6 +62,7 @@ class WorkItemRecord:
     verification_command: str
     aelia_managed: bool = False
     working_commit: str = ""
+    confirmed_plan_run_id: str = ""
 
 
 @dataclass(frozen=True)

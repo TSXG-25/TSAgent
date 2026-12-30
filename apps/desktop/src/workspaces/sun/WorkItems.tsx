@@ -358,14 +358,17 @@ function CodexSelection({ ctx }: { ctx: RunCtx }) {
     <span className="wi-machine">{t(settings.codexExternalAccess ? "wi.external" : "wi.offline")}</span></>;
 }
 
-function Confirmation({ ctx, detail, busy, submit, edit, research, clarify }: {
+function Confirmation({ ctx, detail, busy, submit, edit, research, clarify, revisePlan }: {
   ctx: RunCtx;
   detail: WorkItemDetail; busy: boolean; submit: (scope: WorkItemScope) => void; edit: () => void;
   research: (newGoal: string) => void;
   clarify: (newGoal: string) => void;
+  revisePlan: (newGoal: string) => void;
 }) {
   const { item, plan } = detail;
   const isClarify = plan!.phase === "clarify";
+  const [editedPlan, setEditedPlan] = useState(plan!.text);
+  const [editingPlan, setEditingPlan] = useState(false);
   const { allowedPaths, verificationCommand, fields } = useScope(plan!.paths ?? [], plan!.command || item.verificationCommand);
   const [managed, setManaged] = useState(true);
   const questions = plan!.questions ?? [];
@@ -380,8 +383,10 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify }: {
     if (extra) answers.push("- " + t("wi.extra") + " — " + extra);
     return answers.join("\n");
   }
-  function combinedGoal(element: HTMLFormElement) {
-    const base = plan!.prompt || item.goal || item.originalText;
+  function combinedGoal(element: HTMLFormElement, preferEditedPlan = false) {
+    const base = preferEditedPlan && editedPlan.trim() && editedPlan.trim() !== plan!.text.trim()
+      ? editedPlan.trim()
+      : (plan!.prompt || item.goal || item.originalText);
     const answers = collectAnswers(element);
     return answers ? base + "\n\n### " + t("wi.confirmedAnswers") + "\n" + answers : base;
   }
@@ -391,15 +396,23 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify }: {
       clarify(combinedGoal(e.currentTarget));
       return;
     }
-    submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: collectAnswers(e.currentTarget),
+    submit({ taskId: item.taskId, goal: editedPlan.trim(), workspaceId: item.workspaceId, clarifications: collectAnswers(e.currentTarget),
       allowedPaths, verificationCommand, aeliaManaged: managed, planRunId: plan!.runId });
   }} onKeyDown={e => {
     if (e.target instanceof HTMLInputElement && e.target.type === "text" &&
         e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault();
   }}>
     <fieldset disabled={busy}>
-      <h3>{t(isClarify ? "wi.clarifyTitle" : "wi.reviewPlan")}</h3>
-      <div className="wi-plan-body"><MarkdownText text={plan!.text} /></div>
+      <div className="wi-plan-head">
+        <h3>{t(isClarify ? "wi.clarifyTitle" : "wi.reviewPlan")}</h3>
+        {!isClarify && <button type="button" className="btn compact" onClick={() => setEditingPlan(v => !v)}>
+          {t(editingPlan ? "wi.previewMarkdown" : "wi.editMarkdown")}
+        </button>}
+      </div>
+      {!isClarify && editingPlan
+        ? <textarea className="wi-plan-editor" aria-label={t("wi.planMarkdownLabel")} rows={10}
+            value={editedPlan} onChange={e => setEditedPlan(e.target.value)} />
+        : <div className="wi-plan-body"><MarkdownText text={isClarify ? plan!.text : editedPlan} /></div>}
       {item.workingCommit && <small>{t("wi.draftBase")} · <code>{item.workingCommit.slice(0, 10)}</code></small>}
       <WorkLocation path={item.repositoryRoot} />
       {questions.length > 0 && <section className="wi-questions">
@@ -429,7 +442,10 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify }: {
         {!isClarify && <button type="button" className="btn secondary" onClick={e => research(combinedGoal(e.currentTarget.form!))}>
           {t("wi.researchAgain")}
         </button>}
-        <button className="btn primary" disabled={!isClarify && !allowedPaths.length}>
+        {!isClarify && <button type="button" className="btn secondary" onClick={e => revisePlan(combinedGoal(e.currentTarget.form!, true))}>
+          {t("wi.updatePlan")}
+        </button>}
+        <button className="btn primary" disabled={!isClarify && (!allowedPaths.length || !editedPlan.trim())}>
           {t(isClarify ? "wi.clarifySubmit" : "wi.confirmWork")}
         </button>
       </div>
@@ -670,6 +686,19 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
     });
   }
 
+  async function updatePlanWithEdits(newGoal: string) {
+    await perform(async () => {
+      setActionNotice(t("wi.updatingPlan"));
+      const work = await service.reviseWorkItemGoal({
+        taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
+      });
+      const link = await startPreparation(service, work, newGoal, planOptions(plan!), {
+        clarified: true, revise_plan: true, previous_plan_run_id: plan!.runId,
+      });
+      if (mounted.current) navigate(link);
+    });
+  }
+
   const adopted = data?.verifications.find(v => v.runId === data.item.adoptedVerificationRunId);
   const attempt = linkedRun ? data?.runs.find(r => r.runId === linkedRun) : data?.runs[0];
   const receipt = attempt && data?.verifications.find(v => v.runId === attempt.runId);
@@ -779,14 +808,15 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
           retry={draft?.retry} improve={draft?.improve} onChange={refresh} close={draft ? () => setDraft(undefined) : undefined} />
       </>}
       {showReview && <Confirmation ctx={ctx} key={plan!.runId} detail={data} busy={busy}
-        submit={confirm} research={researchAgain} clarify={submitClarification} edit={() => setDraft({})} />}
+        submit={confirm} research={researchAgain} clarify={submitClarification} revisePlan={updatePlanWithEdits} edit={() => setDraft({})} />}
       {showResult && !linkedRun && data.runs.slice(1).reverse().map(round =>
         <EarlierRound key={round.runId} ctx={ctx} attempt={round} detail={data} />)}
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>
         {attempt.prompt && <RoundPrompt text={attempt.prompt} />}
         {active && active.runId !== attempt.runId && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
         {attempt.status === "blocked" && <CodexInteraction ctx={ctx} attempt={attempt} refresh={refresh} />}
-        <WorkItemResult ctx={ctx} attempt={attempt} onStage={activeId === attempt.runId ? reportStage : undefined} root={item.repositoryRoot} receipt={receipt}>
+        <WorkItemResult ctx={ctx} attempt={attempt} onStage={activeId === attempt.runId ? reportStage : undefined}
+          root={item.repositoryRoot} receipt={receipt} adopted={item.adoptedVerificationRunId === receipt?.runId}>
         {progress && <>
           {attempt === data.runs[0] && !isRunning && !item.allowedPaths.includes(".") &&
             (progress.stage === "awaiting_reply" || progress.error === "WORK_ITEM_SCOPE_VIOLATION") &&

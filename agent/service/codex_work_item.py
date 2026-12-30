@@ -244,6 +244,7 @@ async def _codex(
         "当前目录是隔离的 Git 工作树，只在此副本工作，提交与回退由宿主负责。禁止修改用户主仓库、执行 git reset 或 git push。\n"
         f"{permissions}\n"
         "长任务先用一句话说明先检查什么。遇到关键发现、改变做法或被阻塞时，用简明中文汇报依据和下一步，不展示内部推理。\n"
+        "简单明确的小改动（如微调文案、样式、局部 Bug）直接完成并验证，不必反问；若需求宽泛模糊或存在多种截然不同的实现方向（尤其是未经方案确认直接开工时），先阅读项目现状，再用 request_user_input 向用户确认关键方向后再大改。\n"
         "最终给出最短试用步骤，用 Markdown 分节说明完成了什么、验证结果及未验证项。\n"
         "交付当前副本中的修改及检查结果，说明如何打开和使用样例；没有样例时如实说明。交付后停止，遇到关键分歧请用 request_user_input 提问，需新增授权时通过原生审批请求确认。不得超出已确认的文件范围。候选提交由 TSAgent 执行。"
     )
@@ -710,9 +711,11 @@ async def _managed_assignment(
         if plan_id:
             snapshot = view.store.read_run_snapshot(view.tenant_id, plan_id)
             if (snapshot.head.run_status == "COMPLETED" and snapshot.output and snapshot.output.text
-                    and snapshot.output.text in item.goal):
-                approved_plan = snapshot.output.text
-                if not attempt.feedback and item.goal.startswith(approved_plan):
+                    and (item.confirmed_plan_run_id == plan_id or snapshot.output.text in item.goal)):
+                approved_plan = item.goal if item.confirmed_plan_run_id == plan_id else snapshot.output.text
+                if not attempt.feedback and (
+                    item.confirmed_plan_run_id == plan_id or item.goal.startswith(approved_plan)
+                ):
                     approved_plan = item.goal
                     approved_decision = {"reason": "按用户已确认的方案执行"}
                 _record(view, attempt, progress, "planned", plan=approved_plan, proposal={"plan_run_id": plan_id})
@@ -1029,7 +1032,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             note = build_openable_release_note(
                 candidate_commit=receipt.candidate_commit,
                 base_commit=receipt.base_commit,
-                open_command=f"git worktree add --detach ../preview-{receipt.candidate_commit[:12]} {receipt.candidate_commit}",
+                open_command="修改已保存在隔离候选提交中，原项目目录尚未改变。请点击下方「生成预览目录」试玩，或点击「采用版本」写入项目目录。",
                 sample_data=answer if not attempt.verify_only else "",
             )
             summary += "\n\n" + note.render_markdown()
@@ -1077,11 +1080,16 @@ class OpenableReleaseNote:
         sections = [f"### 可直接打开的交付说明（候选 `{self.candidate_commit[:12]}`）"]
         if self.sample_data.strip():
             sections.extend(["#### 完成说明", "以下为开发者提供的说明与样例，未独立核实。", self.sample_data.strip()])
+        open_block = (
+            self.open_command
+            if any(ch in self.open_command for ch in ("点击下方", "生成预览目录", "采用版本"))
+            else f"`{self.open_command}`"
+        )
         sections.extend([
             "#### 如何打开与测试",
-            f"在项目根目录创建候选副本，再进入副本测试。\n\n`{self.open_command}`",
+            open_block,
             "#### 回退方式",
-            f"仅在候选副本目录内回到基线。\n\n`{self.rollback_command}`",
+            f"如需回到本次修改前的基线，可在预览目录或仓库内切换回基线提交：\n\n`{self.rollback_command}`",
         ])
         return "\n\n".join(sections)
 

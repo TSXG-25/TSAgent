@@ -82,7 +82,7 @@ export function WorkLocation({ path }: { path: string }) {
 }
 
 /** The selected attempt owns the event cursor, including when two attempts share a session. */
-export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, root, children }: { root?: string; children?: ReactNode; receipt?: WorkItemVerification; ctx: RunCtx; attempt: WorkItemAttempt; onStage?: (stage: string) => void; onEnd?: (id: string) => void }) {
+export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, root, adopted, children }: { root?: string; adopted?: boolean; children?: ReactNode; receipt?: WorkItemVerification; ctx: RunCtx; attempt: WorkItemAttempt; onStage?: (stage: string) => void; onEnd?: (id: string) => void }) {
   const { service } = ctx;
   const { runId, sessionId } = attempt;
   const [view, setView] = useState<RunView | null>(null);
@@ -158,12 +158,17 @@ export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, 
       {ended && <section className="wi-delivery-card" aria-label={t("wi.deliveryCard")}>
         <header className="wi-delivery-top">
           <strong>{t("wi.deliveryCard")}</strong>
-          <span className="wi-delivery-badge" data-status={awaitingReply ? "awaiting_reply" : view.status}>
-            {awaitingReply ? t("wi.awaitingReply") : view.status === "cancelled" ? t("wi.stopped") : <>
-              {view.status === "completed" ? "✓" : "✕"} {t("wi.ended")} ·
-              <span>{!receipt ? statusLabel(view.status) : t(!receipt.command ? "wi.manual" : receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</span>
-            </>}
-          </span>
+          <div className="wi-delivery-meta">
+            {receipt?.exitCode === 0 && typeof adopted === "boolean" && <span className="wi-delivery-adopt" data-adopted={String(adopted)}>
+              {t(adopted ? "wi.appliedToFolder" : "wi.unadopted")}
+            </span>}
+            <span className="wi-delivery-badge" data-status={awaitingReply ? "awaiting_reply" : view.status}>
+              {awaitingReply ? t("wi.awaitingReply") : view.status === "cancelled" ? t("wi.stopped") : <>
+                {view.status === "completed" ? "✓" : "✕"} {t("wi.ended")} ·
+                <span>{!receipt ? statusLabel(view.status) : t(!receipt.command ? "wi.manual" : receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</span>
+              </>}
+            </span>
+          </div>
         </header>
         <div className="wi-delivery-body">
           {root && <WorkLocation path={root} />}

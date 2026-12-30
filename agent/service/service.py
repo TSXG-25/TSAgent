@@ -1191,13 +1191,13 @@ class AgentService:
                 if proposal.get("phase") == "clarify":
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先回答方向问题并生成正式方案，再开始执行。")
                 snapshot = self._store.read_run_snapshot(request.tenant_id, plan_id)
-                if snapshot.head.run_status != "COMPLETED" or not snapshot.output or snapshot.output.text != request.goal:
+                if snapshot.head.run_status != "COMPLETED" or not snapshot.output or not request.goal.strip():
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先生成并确认当前方案。")
             registered_path = self._store.workspace_path(request.tenant_id, request.workspace_id)
             if not registered_path:
                 raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "choose a registered workspace")
             root, commit = await inspect_repository(registered_path)
-            goal = request.goal
+            goal = request.goal.strip()
             if answers := request.clarifications.strip():
                 goal += "\n\n### 用户开工前确认\n" + answers
             item = self._store.confirm_work_item(
@@ -1205,7 +1205,7 @@ class AgentService:
                 workspace_id=request.workspace_id, registered_path=registered_path,
                 repository_root=root, baseline_commit=commit, goal=goal,
                 allowed_paths=request.allowed_paths, verification_command=request.verification_command,
-                aelia_managed=request.aelia_managed,
+                aelia_managed=request.aelia_managed, confirmed_plan_run_id=request.plan_run_id,
             )
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
@@ -1905,7 +1905,9 @@ class AgentService:
                     elif plan_id and not continuation_instruction:
                         from .run_projector import _request_record
                         planned = self._store.read_run_snapshot(request.tenant_id, plan_id)
-                        if planned.start_intent and planned.output and planned.output.text == item.goal:
+                        if planned.start_intent and planned.output and (
+                            item.confirmed_plan_run_id == plan_id or planned.output.text == item.goal
+                        ):
                             prompt = _request_record(planned)["request_text"]
                     recorded = StartRunRequest(
                         tenant_id=request.tenant_id, user_id=request.user_id, session_id=item.session_id,

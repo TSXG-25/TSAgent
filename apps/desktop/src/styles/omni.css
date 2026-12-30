@@ -538,6 +538,27 @@
   color: var(--text-main);
 }
 .wi-delivery-badge[data-status="completed"] { background: color-mix(in srgb, #38c172 18%, transparent); }
+.wi-delivery-adopt {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+.wi-delivery-adopt[data-adopted="false"] { background: color-mix(in srgb, #e6a23c 20%, transparent); color: var(--text-main); }
+.wi-delivery-adopt[data-adopted="true"] { background: color-mix(in srgb, #38c172 18%, transparent); color: var(--text-main); }
+.wi-plan-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wi-plan-head h3 { margin: 0; }
+.wi-plan-editor {
+  width: 100%;
+  min-height: 180px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text-main);
+  font: 0.85rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
 .wi-delivery-meta { display: inline-flex; align-items: center; gap: 10px; font-size: 0.78rem; color: var(--text-muted); }
 .wi-delivery-summary { font-size: 0.95rem; line-height: 1.45; font-weight: 500; color: var(--text-main); }
 .wi-delivery-body {

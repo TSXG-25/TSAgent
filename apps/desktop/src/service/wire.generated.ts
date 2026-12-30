@@ -1685,6 +1685,7 @@ export interface WireWorkItemSummary {
   verification_command: string;
   aelia_managed: boolean;
   working_commit: string;
+  confirmed_plan_run_id: string;
 }
 
 export interface WireWorkItemVerificationSummary {

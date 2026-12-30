@@ -1073,3 +1073,83 @@ test("clarify phase hides scope settings and submits clarified plan request with
   })));
   expect(confirm).not.toHaveBeenCalled();
 });
+
+test("Confirmation supports direct Markdown editing and keeps start vs update plan independent", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "美化页面", workspaceId: "repo-a" });
+  const base = await service.getWorkItem(item);
+  const planDetail = {
+    ...base,
+    plan: {
+      runId: "plan-edit-1",
+      sessionId: item.sessionId,
+      status: "completed" as const,
+      phase: "plan" as const,
+      text: "1. 重做布局\n2. 删除冗余文案",
+      prompt: "美化页面",
+      options: { research: false, skills: false, examples: false, planner: "deepseek-flash" },
+      paths: ["."],
+      command: "",
+      questions: [{ question: "风格？", options: ["像素暗色", "浅色"], default: "像素暗色" }],
+    },
+  };
+  vi.spyOn(service, "getWorkItem").mockResolvedValue(planDetail);
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  const startWork = vi.spyOn(service, "startWorkItem");
+  const startRun = vi.spyOn(service, "startRun");
+  const revise = vi.spyOn(service, "reviseWorkItemGoal");
+  mount(workItemLink(item.taskId));
+
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.editMarkdown") }));
+  const editor = screen.getByLabelText(t("wi.planMarkdownLabel")) as HTMLTextAreaElement;
+  expect(editor.value).toBe("1. 重做布局\n2. 删除冗余文案");
+  fireEvent.change(editor, { target: { value: "1. 只重做首页布局" } });
+  fireEvent.change(screen.getByLabelText(t("wi.direction")), { target: { value: "顺便改按钮颜色" } });
+
+  // Clicking "Update plan with edits" triggers revise_plan without confirming/starting Codex
+  fireEvent.click(button(t("wi.updatePlan")));
+  await waitFor(() => expect(startRun).toHaveBeenCalledWith(expect.objectContaining({
+    metadata: expect.objectContaining({
+      project_plan: expect.objectContaining({
+        task_id: item.taskId, revise_plan: true, previous_plan_run_id: "plan-edit-1", clarified: true,
+      }),
+    }),
+  })));
+  expect(revise).toHaveBeenCalledWith(expect.objectContaining({
+    newGoal: expect.stringContaining("1. 只重做首页布局"),
+  }));
+  expect(confirm).not.toHaveBeenCalled();
+
+  // Remount on the confirmation card: editing Markdown and clicking "Start with current plan"
+  // confirms the edited Markdown directly without forcing a replan.
+  cleanup();
+  mount(workItemLink(item.taskId));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.editMarkdown") }));
+  fireEvent.change(screen.getByLabelText(t("wi.planMarkdownLabel")), { target: { value: "1. 只重做首页布局" } });
+  fireEvent.change(screen.getByLabelText(t("wi.direction")), { target: { value: "顺便改按钮颜色" } });
+  fireEvent.click(button(t("wi.confirmWork")));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    taskId: item.taskId,
+    planRunId: "plan-edit-1",
+    goal: "1. 只重做首页布局",
+    clarifications: expect.stringContaining("顺便改按钮颜色"),
+  })));
+  await waitFor(() => expect(startWork).toHaveBeenCalledTimes(1));
+});
+
+test("delivery card clearly distinguishes unadopted vs applied-to-folder status", async () => {
+  const { ctx, service } = await setup();
+  const handle = await service.startRun({ sessionId: "item-adopt-badge", requestText: "Polish UI" });
+  const run = await service.getRun(handle);
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...run, status: "completed" });
+  vi.spyOn(service, "readEvents").mockResolvedValue([]);
+  const receipt = { runId: run.runId, command: "", exitCode: 0, baseCommit: "base", candidateCommit: "sha", checkedAt: "now" };
+
+  const { rerender } = render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} receipt={receipt} adopted={false} />);
+  await screen.findByText(t("wi.unadopted"));
+  expect(screen.queryByText(t("wi.appliedToFolder"))).toBeNull();
+
+  rerender(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} receipt={receipt} adopted={true} />);
+  await screen.findByText(t("wi.appliedToFolder"));
+  expect(screen.queryByText(t("wi.unadopted"))).toBeNull();
+});

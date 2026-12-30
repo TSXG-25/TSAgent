@@ -1275,11 +1275,11 @@ def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path,
             baseline = git(project, "rev-parse", "HEAD")
             assert f"git checkout {baseline}" in text
             assert "在候选副本运行 cat app.txt，样例输出 v2" in text
-            command = next(line.split("`")[1] for line in text.splitlines() if "git worktree add" in line)
-            argv = shlex.split(command)
-            assert argv[:4] == ["git", "worktree", "add", "--detach"]
-            git(project, *argv[1:])
-            preview = project / argv[4]
+            assert "原项目目录尚未改变" in text and "生成预览目录" in text and "采用版本" in text
+            assert "git worktree add" not in text
+            preview_res = await rpc(dispatcher, "preview_work_item_version", task_id=item["task_id"], run_id=handle["run_id"])
+            assert preview_res["ok"], preview_res
+            preview = Path(preview_res["result"]["path"])
             try:
                 assert subprocess.check_output(["cat", "app.txt"], cwd=preview, text=True).strip() == "v2"
                 git(preview, "checkout", baseline)
@@ -1764,15 +1764,26 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
         scope = dict(task_id=tid, workspace_id="project", allowed_paths=detail["plan_paths"],
                      verification_command="", plan_run_id=detail["plan_run_id"],
                      aelia_managed=True, clarifications="  " + answers + "  ")
-        rejected = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"] + " changed", **scope)
-        assert not rejected["ok"] and "确认当前方案" in rejected["error"]["message"]
-        confirmed = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"], **scope)
-        assert confirmed["result"]["goal"] == detail["plan_text"] + "\n\n### 用户开工前确认\n" + answers
+        stale = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"], **{**scope, "plan_run_id": "stale-plan"})
+        assert not stale["ok"] and "方案已变更" in stale["error"]["message"]
+        blank = await rpc(dispatcher, "confirm_work_item", goal="   ", **scope)
+        assert not blank["ok"]
+        edited_goal = detail["plan_text"] + "\n- 额外精简：保留原接口"
+        confirmed = await rpc(dispatcher, "confirm_work_item", goal=edited_goal, **scope)
+        assert confirmed["ok"], confirmed
+        assert confirmed["result"]["confirmed_plan_run_id"] == detail["plan_run_id"]
+        assert confirmed["result"]["goal"] == edited_goal + "\n\n### 用户开工前确认\n" + answers
+        # Original plan text stays immutable in run_outputs
+        original_snap = store.read_run_snapshot(TENANT, detail["plan_run_id"])
+        assert original_snap.output is not None and original_snap.output.text == detail["plan_text"]
         started = await rpc(dispatcher, "start_work_item", task_id=tid, approved_model="aelia")
         result = await stopped_run(dispatcher, started["result"])
         assert result["status"] == "COMPLETED", result
         assert "未配置宿主独立核验命令" in result["output"]["text"]
+        # Direct edited plan does NOT trigger a redundant second Qwen plan
         assert stages == ["triage", "plan"]
+        after = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        assert after["runs"][0]["prompt"] == "produce v2"
     finally:
         await dispatcher.close()
         store.close()
@@ -1907,3 +1918,36 @@ if os.getenv("EXPECT_THREAD") == "missing":
     finally:
         await dispatcher.close()
         store.close()
+
+
+def test_sqlite_migrates_confirmed_plan_run_id_on_legacy_db(tmp_path):
+    import sqlite3
+    from agent.runtime_store.sqlite import SqliteRuntimeStore
+
+    db_path = tmp_path / "legacy.db"
+    store = SqliteRuntimeStore.open(db_path)
+    store.close()
+    # Simulate a pre-Batch-2 database missing confirmed_plan_run_id
+    with sqlite3.connect(db_path) as con:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(work_items)")]
+        assert "confirmed_plan_run_id" in cols
+        keep = [c for c in cols if c != "confirmed_plan_run_id"]
+        con.execute("ALTER TABLE work_items RENAME TO work_items_old")
+        con.execute(
+            "CREATE TABLE work_items ("
+            "tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+            "request_id TEXT NOT NULL, original_text TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', "
+            "next_step TEXT NOT NULL DEFAULT '', adopted_verification_run_id TEXT, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+            "baseline_commit TEXT NOT NULL DEFAULT '', repository_root TEXT NOT NULL DEFAULT '', "
+            "scope_requested INTEGER NOT NULL DEFAULT 0, aelia_managed INTEGER NOT NULL DEFAULT 0, "
+            "working_commit TEXT NOT NULL DEFAULT '', allowed_paths_json TEXT NOT NULL DEFAULT '[]', "
+            "verification_command TEXT NOT NULL DEFAULT '', PRIMARY KEY (tenant_id, task_id))"
+        )
+        con.execute("DROP TABLE work_items_old")
+    reopened = SqliteRuntimeStore.open(db_path)
+    try:
+        item = reopened.create_work_item(TENANT, USER, "migrated", "hello")
+        assert item.confirmed_plan_run_id == ""
+    finally:
+        reopened.close()

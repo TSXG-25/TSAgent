@@ -1011,6 +1011,7 @@ class WorkItemSummary:
     verification_command: str
     aelia_managed: bool
     working_commit: str = ""
+    confirmed_plan_run_id: str = ""
 
     def to_dict(self) -> dict[str, JSONValue]:
         return {
@@ -1028,6 +1029,7 @@ class WorkItemSummary:
             "scope_requested": self.scope_requested,
             "aelia_managed": self.aelia_managed,
             "working_commit": self.working_commit,
+            "confirmed_plan_run_id": self.confirmed_plan_run_id,
             "allowed_paths": list(self.allowed_paths),
             "verification_command": self.verification_command,
         }

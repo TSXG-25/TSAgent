@@ -1,3 +1,4 @@
+import { workStatus } from "./workItemStatus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { clearDraftIfUnchanged, draftKey, useDraft } from "../../app/draftStore";
@@ -17,7 +18,7 @@ type Props = {
 type Action = (operation: () => Promise<unknown>) => Promise<boolean>;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function WorkItemList({ ctx, onChange, selected, running, revision }: Props & { selected: string | null; running: boolean; revision: number }) {
+export function WorkItemList({ ctx, onChange, selected, running, revision }: Props & { selected: string | null; running: string; revision: number }) {
   const { service } = ctx;
   const [limit, setLimit] = useState(100);
   const [expanded, setExpanded] = useState(false);
@@ -107,8 +108,8 @@ export function WorkItemList({ ctx, onChange, selected, running, revision }: Pro
             <div><strong>{item.goal.split("\n")[0] || item.originalText}</strong>
               {item.repositoryRoot && <small><ShortPath path={item.repositoryRoot} /></small>}
             </div>
-            <em>{t((selected === item.taskId ? running : ctx.runs.some(r => r.sessionId === item.sessionId && ["active", "pending", "cancelling", "blocked"].includes(r.status)))
-              ? "wi.running" : !item.scopeRequested ? "wi.captured" : !item.verificationCommand ? "wi.await-scope"
+            <em>{(selected === item.taskId ? running : workStatus(ctx.runs.find(r => r.sessionId === item.sessionId && workStatus(r.status))?.status))
+              || t(!item.scopeRequested ? "wi.captured" : !item.allowedPaths.length ? "wi.await-scope"
               : item.adoptedVerificationRunId ? "wi.adopted" : "wi.ready")}</em>
           </Link>
         </li>)}
@@ -119,14 +120,84 @@ export function WorkItemList({ ctx, onChange, selected, running, revision }: Pro
 }
 
 const choices = ["deepseek-flash", "kimi-k3", "qwen3.8-max"].map(m => <option key={m}>{m}</option>);
-const preparing = ["research", "skills", "examples"] as const;
+const defaults = {
+  research: false, skills: false, examples: false, plan: false, planner: "deepseek-flash",
+  flash: false, topic: "", coordinator: "deepseek-flash",
+};
+type Options = typeof defaults;
+const gateway = (o: Options) => !["local", "deepseek-flash"].includes(o.planner) ||
+  (o.flash && o.coordinator !== "deepseek-flash");
 
-async function startPlan(service: RunCtx["service"], work: WorkItemSummary, requestText: string, options: Record<string, unknown>) {
-  const run = await service.startRun({
-    sessionId: work.sessionId, originPlanet: "sun", requestText,
-    metadata: { project_plan: { task_id: work.taskId, ...options } },
-  });
-  return workItemLink(work.taskId) + "&planning=" + encodeURIComponent(run.runId);
+function Preparation({ options: o, change, compact }: {
+  options: Options; change: (options: Options) => void; compact?: boolean;
+}) {
+  return <>
+    <div className="wi-options">
+      <label className="wi-option"><input type="checkbox" checked={o.research}
+        onChange={e => change({ ...o, research: e.target.checked })} />{t(compact ? "wi.continueResearch" : "wi.researchOpt")}</label>
+      <label className="wi-option"><input type="checkbox" checked={o.plan}
+        onChange={e => change({ ...o, plan: e.target.checked })} />{t(compact ? "wi.continuePlan" : "wi.planOpt")}</label>
+    </div>
+    {o.research && <div className="wi-options">
+      {(["skills", "examples"] as const).map(key => <label key={key} className="wi-option">
+        <input type="checkbox" checked={o[key]} onChange={e => change({ ...o, [key]: e.target.checked })} />
+        {t(key === "skills" ? "wi.skillsOpt" : "wi.examplesOpt")}
+      </label>)}
+      <small>{t("wi.publicHelp")}</small>
+    </div>}
+    {o.plan && <>
+      <details className="wi-cloud">
+        <summary>{t("wi.planner")} · {o.planner === "local" ? t("wi.localPlanner") : o.planner}</summary>
+        <select aria-label={t("wi.planner")} value={o.planner} onChange={e => change({ ...o, planner: e.target.value })}>
+          {choices}<option value="local">{t("wi.localPlanner")}</option>
+        </select>
+        <label className="wi-option"><input type="checkbox" checked={o.flash}
+          onChange={e => change({ ...o, flash: e.target.checked })} />{t("wi.planFlash")}</label>
+        {o.flash && <>
+          <input required maxLength={120} aria-label={t("wi.planTopic")} placeholder={t("wi.planTopic")} value={o.topic}
+            onChange={e => change({ ...o, topic: e.target.value })} />
+          <label>{t("wi.coordinator")}<select value={o.coordinator}
+            onChange={e => change({ ...o, coordinator: e.target.value })}>{choices}</select></label>
+        </>}
+      </details>
+      {o.planner !== "local" && <small>{t("wi.planCost", { model: o.planner })}</small>}
+      {gateway(o) && <small>{t("wi.gateway")}</small>}
+    </>}
+  </>;
+}
+
+async function startPreparation(service: RunCtx["service"], work: WorkItemSummary, requestText: string, o: Options,
+  extra: { fresh?: boolean; reuse_research?: boolean } = {}) {
+  const task_id = work.taskId;
+  const metadata = o.plan ? { project_plan: {
+    task_id, research: o.research, skills: o.research && o.skills, examples: o.research && o.examples, planner: o.planner,
+    ...(o.flash && { public_topic: o.topic.trim(), flash_design_review: true, coordinator: o.coordinator }),
+    ...(gateway(o) && { allow_ogrouter: true }), ...extra,
+  } } : { project_research: {
+    task_id, public_topic: requestText.slice(0, 200), collaborative: true, allow_flash: false, fresh: true,
+    query_kinds: ["mechanism", ...(o.skills ? ["skill"] : []), ...(o.examples ? ["project"] : [])],
+  } };
+  const run = await service.startRun({ sessionId: work.sessionId, originPlanet: "sun", requestText, metadata });
+  return workItemLink(task_id) + "&planning=" + encodeURIComponent(run.runId) + (o.plan ? "" : "&research=1");
+}
+
+function planOptions(plan: NonNullable<WorkItemDetail["plan"]>): Options {
+  const o = plan.options;
+  return { plan: true, research: !!o?.research, skills: !!o?.skills, examples: !!o?.examples,
+    planner: String(o?.planner ?? defaults.planner), flash: !!o?.flash_design_review,
+    topic: String(o?.public_topic ?? ""), coordinator: String(o?.coordinator ?? defaults.coordinator) };
+}
+
+function useScope(paths: string[], command: string) {
+  const [text, setText] = useState(paths.join("\n") || ".");
+  const [check, setCheck] = useState(command);
+  const allowedPaths = text.split("\n").map(s => s.trim()).filter(Boolean);
+  const fields = <>
+    <label>{t("wi.paths")}<textarea rows={2} required value={text} onChange={e => setText(e.target.value)} /></label>
+    <label>{t("wi.command")}<textarea rows={2} value={check} spellCheck={false} onChange={e => setCheck(e.target.value)} /></label>
+    <small>{t("wi.confirmHelp")}</small>
+  </>;
+  return { allowedPaths, verificationCommand: check.trim(), fields };
 }
 
 export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, improve }: Props & {
@@ -145,19 +216,16 @@ export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, imp
     if (!item && location.search === "?new=work") input.current?.focus();
   }, [location.key]);
   const [text, setText] = useState(improve ? (improve.prompt || item!.originalText) + "\n" : retry?.prompt ?? (detail?.plan?.prompt || item?.goal || item?.originalText || ""));
-  const [options, setOptions] = useState<Record<string,boolean>>(detail?.plan?.options ?? {});
+  const [options, setOptions] = useState<Options>(() => detail?.plan ? planOptions(detail.plan) : { ...defaults, plan: !!close });
+  const scope = useScope(item?.allowedPaths ?? [], item?.verificationCommand ?? "");
   const [workspaceId, setWorkspaceId] = useState(item?.workspaceId || "");
   const [picked, setPicked] = useState<WorkspaceSummary>();
   const [folderName, setFolderName] = useState("");
   const [directory, setDirectory] = useState<DirectoryListing>();
   const [initializeGit, setInitializeGit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [topic, setTopic] = useState("");
-  const [flash, setFlash] = useState(false);
-  const [planner, setPlanner] = useState("deepseek-flash");
-  const [coordinator, setCoordinator] = useState("deepseek-flash");
-  const gateway = planner !== "deepseek-flash" || coordinator !== "deepseek-flash";
   const request = useRef("");
   const projects = workspaces.filter(w => w.path && !w.workspaceId.startsWith("ws-auto-"));
   if (picked && !projects.some(w => w.workspaceId === picked.workspaceId)) projects.push(picked);
@@ -181,26 +249,35 @@ export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, imp
     finally { setBusy(false); }
   }
 
-  async function submit(plan: boolean) {
-    setBusy(true); setError("");
+  const direct = !options.plan && !options.research;
+  const ready = !directory && !!workspaceId && !!text.trim() && (!options.plan || !options.flash || !!options.topic.trim())
+    && (!direct || !!scope.allowedPaths.length);
+  async function submit(keep = false, reuse = false) {
+    setBusy(true); setNotice(t("wi.saving")); setError("");
     request.current ||= crypto.randomUUID();
     try {
       const work = item ? await service.reviseWorkItemGoal({
         taskId: item.taskId, newGoal: text, workspaceId, rewindRunId: retry?.runId, improveRunId: improve?.runId, revisionNote: item.nextStep,
       }) : await service.createWorkItem({ originalText: text, workspaceId, initializeGit, requestId: request.current });
-      if (plan) {
-        navigate(await startPlan(service, work, text.trim(), {
-          research: !!options.research, skills: !!options.skills, examples: !!options.examples,
-          ...(flash && { public_topic: topic.trim(), flash_design_review: true, planner, coordinator, allow_ogrouter: gateway }),
-        }));
-      } else navigate(workItemLink(work.taskId));
+      if (keep) navigate(workItemLink(work.taskId));
+      else if (direct && !reuse) {
+        setNotice(t("wi.confirming"));
+        await service.confirmWorkItem({ taskId: work.taskId, goal: text.trim(), workspaceId, allowedPaths: scope.allowedPaths,
+          verificationCommand: scope.verificationCommand, aeliaManaged: false });
+        setNotice(t("wi.launching"));
+        await service.startWorkItem({ taskId: work.taskId, approvedModel: "codex", requestId: crypto.randomUUID() });
+        navigate(workItemLink(work.taskId));
+      } else {
+        setNotice(t(options.plan || reuse ? "wi.requestPlan" : "wi.researchNow"));
+        navigate(await startPreparation(service, work, text.trim(), reuse ? { ...options, plan: true } : options,
+          reuse ? { reuse_research: true } : {}));
+      }
       close?.(); onChange();
     } catch (e) { setError(message(e)); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setNotice(""); }
   }
 
-  const ready = !directory && !!workspaceId && !!text.trim() && (!flash || !!topic.trim());
-  return <form className="wi-work-card" onSubmit={e => { e.preventDefault(); if (ready) void submit(true); }}>
+  return <form className="wi-work-card" onSubmit={e => { e.preventDefault(); if (ready) void submit(); }}>
     <fieldset disabled={busy}>
       {!item && <h2>{t("wi.assign")}</h2>}
       {item?.repositoryRoot ? <WorkLocation path={item.repositoryRoot} /> : <>
@@ -240,29 +317,23 @@ export function WorkBrief({ ctx, workspaces, detail, retry, onChange, close, imp
       {retry && <p className="wi-rewind">{t("wi.retryPrompt", { commit: retry.baseCommit!.slice(0, 10) })}</p>}
       <textarea ref={input} className="wi-request" required aria-label={t(item ? "wi.goal" : "wi.idea")} rows={4}
         placeholder={t("wi.assign")} value={text} onChange={e => { setText(e.target.value); request.current = ""; }} />
-      <div className="wi-options">
-        {preparing.map(key => <label key={key} className="wi-option">
-          <input type="checkbox" checked={!!options[key]} onChange={e => setOptions({ ...options, [key]: e.target.checked })} />
-          {t(key === "research" ? "wi.researchOpt" : key === "skills" ? "wi.skillsOpt" : "wi.examplesOpt")}
-        </label>)}
-        <span className="wi-required">✓ {t("wi.needPlan")}</span>
-      </div>
-      {preparing.some(key => options[key]) && <small>{t("wi.publicHelp")}</small>}
-      <details className="wi-cloud">
-        <summary>{t("wi.planner")}</summary>
-        <label className="wi-option"><input type="checkbox" checked={flash} onChange={e => setFlash(e.target.checked)} />{t("wi.planFlash")}</label>
-        {flash && <>
-          <input required maxLength={120} aria-label={t("wi.planTopic")} placeholder={t("wi.planTopic")} value={topic} onChange={e => setTopic(e.target.value)} />
-          <label>{t("wi.planner")}<select value={planner} onChange={e => setPlanner(e.target.value)}>{choices}</select></label>
-          <label>{t("wi.coordinator")}<select value={coordinator} onChange={e => setCoordinator(e.target.value)}>{choices}</select></label>
-          {gateway && <small>{t("wi.gateway")}</small>}
-        </>}
-      </details>
+      <Preparation options={options} change={setOptions} />
+      {direct && <>
+        <details className="wi-scope" open={!scope.allowedPaths.length || undefined}>
+          <summary>{t("wi.scopeSettings")}</summary>
+          {scope.fields}
+        </details>
+        <small><CodexSelection ctx={ctx} /> · {t("wi.quota")}</small>
+      </>}
       {error && <p role="alert">{error}</p>}
+      {notice ? <p role="status">{notice}</p> : !workspaceId && <small>{t("wi.folderRequired") + " " + t(mini ? "wi.remoteFolder" : "wi.localFolder")}</small>}
       <div className="wi-actions">
-        {!item && <button type="button" className="btn compact" disabled={!!directory || !workspaceId || !text.trim()} onClick={() => void submit(false)}>{t("wi.keep")}</button>}
+        {!item && <button type="button" className="btn compact" disabled={!!directory || !workspaceId || !text.trim()} onClick={() => void submit(true)}>{t("wi.keep")}</button>}
         {close && <button type="button" className="btn compact" onClick={close}>{t("wi.close")}</button>}
-        <button type="submit" className="btn primary" disabled={!ready}>{t(retry ? "wi.rewindGo" : "wi.prepare")}</button>
+        {direct && detail?.delivery && !close &&
+          <button type="button" className="btn secondary" disabled={!ready} onClick={() => void submit(false, true)}>{t("wi.fromResearch")}</button>}
+        <button type="submit" className="btn primary" disabled={!ready}>{t(direct ? "wi.direct" : !options.plan ? "wi.researchOnly"
+          : options.research ? "wi.researchPlan" : retry ? "wi.rewindGo" : "wi.prepare")}</button>
       </div>
     </fieldset>
   </form>;
@@ -292,11 +363,9 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
   research: (newGoal: string) => void;
 }) {
   const { item, plan } = detail;
-  const [paths, setPaths] = useState(plan!.paths?.join("\n") || ".");
-  const [command, setCommand] = useState(plan!.command || item.verificationCommand);
+  const { allowedPaths, verificationCommand, fields } = useScope(plan!.paths ?? [], plan!.command || item.verificationCommand);
   const [managed, setManaged] = useState(true);
   const questions = plan!.questions ?? [];
-  const allowedPaths = paths.split("\n").map(s => s.trim()).filter(Boolean);
   function collectAnswers(element: HTMLFormElement) {
     const form = new FormData(element);
     const answers = questions.map((q, i) => {
@@ -311,7 +380,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
   return <form className="wi-work-card" onSubmit={e => {
     e.preventDefault();
     submit({ taskId: item.taskId, goal: plan!.text, workspaceId: item.workspaceId, clarifications: collectAnswers(e.currentTarget),
-      allowedPaths, verificationCommand: command.trim(), aeliaManaged: managed, planRunId: plan!.runId });
+      allowedPaths, verificationCommand, aeliaManaged: managed, planRunId: plan!.runId });
   }} onKeyDown={e => {
     if (e.target instanceof HTMLInputElement && e.target.type === "text" &&
         e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault();
@@ -336,11 +405,9 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
       </section>}
       <input className="wi-direction" name="direction" placeholder={t("wi.direction")} aria-label={t("wi.direction")} />
       <div><CodexSelection ctx={ctx} /></div>
-      <details className="wi-scope" open={!allowedPaths.length || !command.trim() || undefined}>
+      <details className="wi-scope" open={!allowedPaths.length || undefined}>
         <summary>{t("wi.scopeSettings")}</summary>
-        <label>{t("wi.paths")}<textarea rows={2} required value={paths} onChange={e => setPaths(e.target.value)} /></label>
-        <label>{t("wi.command")}<textarea rows={2} required value={command} spellCheck={false} onChange={e => setCommand(e.target.value)} /></label>
-        <small>{t("wi.confirmHelp")}</small>
+        {fields}
         <label className="wi-option"><input type="checkbox" checked={managed} onChange={e => setManaged(e.target.checked)} />{t("wi.manage")}</label>
       </details>
       <div className="wi-actions">
@@ -350,7 +417,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research }: {
           const answers = collectAnswers(e.currentTarget.form!);
           research(answers ? base + "\n\n### " + t("wi.confirmedAnswers") + "\n" + answers : base);
         }}>{t("wi.researchAgain")}</button>
-        <button className="btn primary" disabled={!allowedPaths.length || !command.trim()}>{t("wi.confirmWork")}</button>
+        <button className="btn primary" disabled={!allowedPaths.length}>{t("wi.confirmWork")}</button>
       </div>
     </fieldset>
   </form>;
@@ -411,11 +478,11 @@ function EarlierRound({ ctx, attempt, detail }: { ctx: RunCtx; attempt: WorkItem
     <summary>
       <span>{attempt.prompt || attempt.runId}</span>
       <StatusBadge status={attempt.status} />
-      {receipt?.exitCode === 0 && <small>✓ {t(detail.item.adoptedVerificationRunId === attempt.runId ? "wi.adopted" : "wi.passed")}</small>}
+      {receipt?.exitCode === 0 && <small>✓ {t(detail.item.adoptedVerificationRunId === attempt.runId ? "wi.adopted" : receipt.command ? "wi.passed" : "wi.manual")}</small>}
     </summary>
     {open && <>
       <Link to={workItemLink(detail.item.taskId, attempt.runId)}>{t("wi.deliveryDetail")}</Link>
-      <WorkItemResult ctx={ctx} attempt={attempt} exitCode={receipt?.exitCode} root={detail.item.repositoryRoot} />
+      <WorkItemResult ctx={ctx} attempt={attempt} receipt={receipt} root={detail.item.repositoryRoot} />
     </>}
   </details>;
 }
@@ -433,27 +500,29 @@ function EditVerification({ command, busy, submit }: {
   </details>;
 }
 
-function ContinueWork({ ctx, data, busy, running, perform, followLatest }: {
-  ctx: RunCtx; data: WorkItemDetail; busy: boolean; running: boolean; perform: Action; followLatest: () => void;
+function ContinueWork({ ctx, data, busy, running, perform, followUp }: {
+  ctx: RunCtx; data: WorkItemDetail; busy: boolean; running: boolean; perform: Action; followUp: (instruction: string, options: Options) => Promise<void>;
 }) {
   const { item, verifications, runs } = data;
   const key = draftKey(ctx.service.identity.tenantId, item.sessionId, "work-continue");
   const [draft, setDraft] = useDraft(key);
+  const [options, setOptions] = useState(defaults);
   const passed = verifications.find(v => v.exitCode === 0);
   const base = passed?.candidateCommit || runs[0]?.progress?.commit || verifications[0]?.candidateCommit;
   const instruction = draft.text.trim();
+  const ready = instruction && (!options.plan || !options.flash || options.topic.trim());
   async function send() {
-    if (!instruction || busy || running) return;
+    if (!ready || busy || running) return;
     await perform(async () => {
-      await ctx.service.continueWorkItem({ taskId: item.taskId, requestId: crypto.randomUUID(), instruction,
-        approvedModel: item.aeliaManaged ? "aelia" : "codex" });
+      await followUp(instruction, options);
       clearDraftIfUnchanged(key, draft);
-      followLatest();
+      setOptions(defaults);
     });
   }
   return <form className="chat-compose wi-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
     <small>{passed ? t("wi.latestPass", { commit: base!.slice(0, 8) }) : base ? t("wi.lastDraft") : t("wi.initialBase")}
       {" · "}{t("wi.reuseScope")} · <CodexSelection ctx={ctx} /></small>
+    {running && instruction && <small>{t("wi.unsent")}</small>}
     <textarea aria-label={t("wi.followUp")} placeholder={t("wi.followUp")} rows={2} value={draft.text}
       onChange={e => setDraft({ ...draft, text: e.target.value })}
       onKeyDown={e => {
@@ -463,7 +532,10 @@ function ContinueWork({ ctx, data, busy, running, perform, followLatest }: {
       }} />
     {running ? <button type="button" className="btn secondary" disabled={busy || runs.some(r => r.status === "cancelling")}
       onClick={() => void perform(() => ctx.service.stopWorkItem({ taskId: item.taskId }))}>{t("wi.pause")}</button>
-      : <button className="btn primary" type="submit" disabled={busy || !instruction}>{t("wi.send")}</button>}
+      : <button className="btn primary" type="submit" disabled={busy || !ready}>{t("wi.send")}</button>}
+    <fieldset disabled={busy || running}>
+      <Preparation options={options} change={setOptions} compact />
+    </fieldset>
   </form>;
 }
 
@@ -500,7 +572,7 @@ function VersionActions({ ctx, item, runId, disabled, perform }: {
 }
 
 export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onRunning }: Props & {
-  onRunning: (running: boolean) => void;
+  onRunning: (running: string) => void;
   taskId: string; linkedRun: string | null; workspaces: WorkspaceSummary[];
 }) {
   const { service } = ctx;
@@ -512,8 +584,14 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   const pendingPlan = searchParams.get("planning");
   const [draft, setDraft] = useState<{ retry?: WorkItemAttempt; improve?: WorkItemAttempt }>();
   const [endedPlan, setEndedPlan] = useState("");
+  const onPlanEnd = useCallback((id: string) => {
+    setEndedPlan(id);
+    setRevision(i => i + 1);
+  }, []);
   const [vision, setVision] = useState("");
-  const plan = data?.plan;
+  const researchOnly = searchParams.has("research");
+  const plan = researchOnly || (pendingPlan && pendingPlan !== data?.plan?.runId) ? undefined : data?.plan;
+  const [actionNotice, setActionNotice] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || loadedRevision !== revision;
   const [actionError, setActionError] = useState("");
@@ -532,7 +610,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       setActionError(message(e));
       return false;
     } finally {
-      if (mounted.current) { setSubmitting(false); refresh(); }
+      if (mounted.current) { setSubmitting(false); setActionNotice(""); refresh(); }
     }
   }
 
@@ -545,7 +623,9 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
 
   async function confirm(scope: WorkItemScope) {
     await perform(async () => {
+      setActionNotice(t("wi.confirming"));
       await service.confirmWorkItem(scope);
+      setActionNotice(t("wi.launching"));
       setDispatchFailed(true);
       await service.startWorkItem({ taskId, requestId: crypto.randomUUID(),
         approvedModel: scope.aeliaManaged ? "aelia" : "codex" });
@@ -555,12 +635,11 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
 
   async function researchAgain(newGoal: string) {
     await perform(async () => {
+      setActionNotice(t("wi.resubmitting"));
       const work = await service.reviseWorkItemGoal({
         taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
       });
-      const link = await startPlan(service, work, newGoal, {
-        research: true, fresh: true, skills: !!plan!.options?.skills, examples: !!plan!.options?.examples,
-      });
+      const link = await startPreparation(service, work, newGoal, { ...planOptions(plan!), research: true }, { fresh: true });
       if (mounted.current) navigate(link);
     });
   }
@@ -578,12 +657,26 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   const planning = plan && ["active", "pending", "cancelling", "blocked"].includes(plan.status);
   const awaitingPlan = !!pendingPlan && !plan && endedPlan !== pendingPlan;
   const isRunning = !!(active || planning || awaitingPlan);
-  useEffect(() => onRunning(isRunning), [isRunning, onRunning]);
+  const [live, setLive] = useState<{ id: string; stage: string }>();
+  const activeId = active?.runId;
+  const reportStage = useCallback((stage: string) => {
+    if (activeId) setLive({ id: activeId, stage });
+  }, [activeId]);
+  const stage = live?.id === activeId && ["baseline_check", "verifying"].includes(live?.stage ?? "")
+    ? live?.stage : active?.progress?.stage;
+  const statusText = error && active?.status !== "blocked" ? t("wi.connectionLost") : active ? workStatus(active.status, stage, item?.verificationCommand)
+    : planning && plan.status !== "active" ? workStatus(plan.status)
+    : isRunning ? t(researchOnly ? "wi.researchNow" : "wi.planningNow") : "";
+  useEffect(() => onRunning(statusText), [statusText, onRunning]);
   const planned = plan?.status === "completed" && !!plan.text && item?.repositoryRoot;
-  const showReview = planned && !item?.verificationCommand && !draft;
-  const showBrief = !isRunning && (draft || (!showReview && !item?.verificationCommand));
+  const confirmed = !!item?.allowedPaths.length;
+  const showReview = planned && !confirmed && !draft;
+  const research = data?.delivery;
+  const showResearch = research && !isRunning && !draft && !linkedRun &&
+    (researchOnly ? research.runId === pendingPlan : !confirmed && !plan);
+  const showBrief = !isRunning && (draft || (!showReview && !confirmed));
   const showAttempt = attempt && !draft && !showReview && !planning && !awaitingPlan;
-  const showResult = showAttempt && (linkedRun || item?.verificationCommand);
+  const showResult = showAttempt && (linkedRun || confirmed);
   const retryable = attempt?.baseCommit && attempt.prompt && !isRunning;
   function launch(options: Pick<WorkItemDispatch, "feedbackRunId" | "resumeRunId" | "trialRunId" | "verificationCommand"> = {}) {
     const { resumeRunId, trialRunId, verificationCommand } = options;
@@ -594,18 +687,36 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
     const trialOnly = trialRunId || (resumeRunId && progress?.trial);
     if (!item?.aeliaManaged && !trialOnly && !verifyOnly) return setDispatch(request);
     void perform(async () => {
+      setActionNotice(t("wi.dispatching"));
       await service.startWorkItem(request);
       followLatest();
     });
   }
 
+  async function followUp(instruction: string, options: Options, reuse = false) {
+    setActionNotice(t("wi.continuing"));
+    if (options.plan || options.research) {
+      const work = options.plan ? await service.reviseWorkItemGoal({
+        taskId, newGoal: instruction, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
+        improveRunId: data!.verifications.find(v => v.exitCode === 0)?.runId,
+      }) : item!;
+      const link = await startPreparation(service, work, instruction, options, reuse ? { reuse_research: true } : {});
+      if (mounted.current) navigate(link);
+    } else {
+      await service.continueWorkItem({ taskId, requestId: crypto.randomUUID(), instruction,
+        approvedModel: item!.aeliaManaged ? "aelia" : "codex" });
+      followLatest();
+    }
+  }
+
   const planRunId = plan?.runId ?? pendingPlan;
-  const composer = !!item?.verificationCommand && !draft && !showReview && !planning && !awaitingPlan;
+  const composer = confirmed && !draft && !showReview && !planning && !awaitingPlan;
   const runningId = active?.runId || planRunId;
   return <>
   <section className="wi-page" aria-label={t("wi.detail")}>
     {linkedRun && <Link className="btn compact" to={workItemLink(taskId)}>‹ {t("wi.allRounds")}</Link>}
     {error && <p role="alert">{error}</p>}
+    {actionNotice && <p role="status">{actionNotice}</p>}
     {actionError && <p role="alert">{actionError}</p>}
     {!item && !error && <p role="status">{t("settings.loading")}</p>}
     {item && data && <>
@@ -613,19 +724,29 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
         <h2>{(plan?.prompt || item.goal || item.originalText).split("\n")[0]}</h2>
         {item.repositoryRoot && <WorkLocation path={item.repositoryRoot} />}
       </header>}
-      {isRunning && <div className="wi-running-wave" role="status" aria-live="polite">
+      {isRunning && !(linkedRun && active && active.runId !== linkedRun) && <div className="wi-running-wave" role="status" aria-live="polite">
         <span className="wi-running-dot" aria-hidden="true" />
-        <span>{active?.status === "cancelling" || plan?.status === "cancelling" ? t("wi.pausing")
-          : active ? t(active.progress?.stage === "candidate" ? "wi.verifyNow" : "wi.implementing") : t("wi.planningNow")}</span>
-        {runningId && <Elapsed key={runningId} ctx={ctx} sessionId={active?.sessionId || plan?.sessionId || item.sessionId} runId={runningId} />}
+        <span>{statusText}</span>
+        {active?.status === "blocked" && active.progress?.detail && <small>{active.progress.detail}</small>}
+        {runningId && active?.status !== "blocked" && <Elapsed key={runningId} ctx={ctx} sessionId={active?.sessionId || plan?.sessionId || item.sessionId} runId={runningId} />}
         {!composer && <button className="btn compact" type="button" disabled={busy || active?.status === "cancelling" || plan?.status === "cancelling"}
           onClick={() => void perform(() => active ? service.stopWorkItem({ taskId }) : service.cancelRun({
             sessionId: plan?.sessionId || item.sessionId, runId: planRunId!, requestedBy: service.identity.userId,
           }))}>{t("wi.pause")}</button>}
       </div>}
-      {planRunId && !draft && (planning || awaitingPlan || plan?.status !== "completed") &&
-        <WorkItemResult key={planRunId} ctx={ctx} onEnd={setEndedPlan} attempt={{ runId: planRunId, sessionId: plan?.sessionId || item.sessionId,
+      {planRunId && !draft && !showResearch && (planning || awaitingPlan || plan?.status !== "completed") &&
+        <WorkItemResult key={planRunId} ctx={ctx} onEnd={onPlanEnd} attempt={{ runId: planRunId, sessionId: plan?.sessionId || item.sessionId,
           status: plan?.status || "pending", updatedAt: item.updatedAt }} />}
+      {showResearch && <section className="wi-work-card">
+        <p>{research.summary}</p>
+        {research.reportText.trim() && <details><summary>{t("wi.deliveryReport")}</summary><MarkdownText text={research.reportText} /></details>}
+        {confirmed && research.prompt && <div className="wi-actions">
+          <button type="button" className="btn primary" disabled={busy}
+            onClick={() => void perform(() => followUp(research.prompt!, defaults))}>{t("wi.direct")}</button>
+          <button type="button" className="btn secondary" disabled={busy}
+            onClick={() => void perform(() => followUp(research.prompt!, { ...defaults, plan: true }, true))}>{t("wi.fromResearch")}</button>
+        </div>}
+      </section>}
       {showBrief && <>
         {plan && !draft && plan.status !== "completed" && <p role="status">{t(plan.status === "cancelled" ? "wi.paused" : "wi.planProblem")}</p>}
         <WorkBrief key={draft?.retry?.runId ?? plan?.runId ?? taskId} detail={data} workspaces={workspaces} ctx={ctx}
@@ -638,11 +759,11 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       {showResult && attempt && <section key={attempt.runId} className="wi-attempt" aria-label={t("wi.result")}>
         {attempt.prompt && <RoundPrompt text={attempt.prompt} />}
         {active && active.runId !== attempt.runId && <Link to={workItemLink(taskId)}>{t("wi.working")}</Link>}
-        <WorkItemResult ctx={ctx} attempt={attempt} root={item.repositoryRoot} exitCode={receipt?.exitCode}>
+        <WorkItemResult ctx={ctx} attempt={attempt} onStage={activeId === attempt.runId ? reportStage : undefined} root={item.repositoryRoot} receipt={receipt}>
         {progress && <>
           {progress.error === "CODEX_QUOTA" && <p>{t("wi.retryAt")} {progress.retryAt || "—"}</p>}
           {recovered ? <Link to={workItemLink(taskId, recovered.runId)}>{t("wi.resumed")}</Link> :
-            !receipt && !dispatch && item.verificationCommand &&
+            !receipt && !dispatch && confirmed &&
             ["failed","cancelled","timed_out"].includes(attempt.status) &&
             ["draft","interrupted","planned","candidate","trial","trial_paused"].includes(progress.stage) &&
             <button type="button" className="btn primary" disabled={busy || isRunning} onClick={() => launch({ resumeRunId: attempt.runId })}>
@@ -655,7 +776,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
           <EditVerification command={item.verificationCommand} busy={busy || isRunning}
             submit={verificationCommand => launch({ resumeRunId: target.runId, verificationCommand })} />}
         {receipt && <>
-          {receipt.exitCode !== 0 && progress?.canRework && !dispatch && !!item.verificationCommand &&
+          {receipt.exitCode !== 0 && progress?.canRework && !dispatch && confirmed &&
             <button className="btn secondary" disabled={busy || isRunning} type="button" onClick={() => launch({ feedbackRunId: receipt.runId })}>{t("wi.rework")}</button>}
           {receipt.exitCode === 0 && <div className="wi-actions">
             <VersionActions ctx={ctx} item={item} runId={receipt.runId} disabled={busy || isRunning} perform={perform} />
@@ -664,16 +785,17 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
         </>}
         </WorkItemResult>
       </section>}
-      {item.verificationCommand && !draft && !isRunning && !dispatch && <div className="wi-actions">
+      {confirmed && !draft && !isRunning && !dispatch && <div className="wi-actions">
         {retryable && <button type="button" className="btn secondary" disabled={busy} onClick={() => setDraft({ retry: attempt })}>{t("wi.redo")}</button>}
         {receipt?.exitCode !== 0 && <button type="button" className="btn secondary" disabled={busy} onClick={() => setDraft({})}>{t("wi.replan")}</button>}
         {(!attempt || dispatchFailed) && <button type="button" className="btn primary" disabled={busy} onClick={() => launch()}>{t(item.aeliaManaged ? "wi.delegate" : "wi.dispatch")}</button>}
       </div>}
-      {dispatch && item.verificationCommand && <section className="wi-version">
+      {dispatch && confirmed && <section className="wi-version">
         <div><CodexSelection ctx={ctx} /><p>{t("wi.quota")}</p>
           {dispatch.feedbackRunId && <p>{t("wi.rework")} · {dispatch.feedbackRunId}</p>}
           <button className="btn secondary" type="button" disabled={busy} onClick={() => setDispatch(null)}>{t("common.cancel")}</button>
           <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
+            setActionNotice(t("wi.dispatching"));
             await service.startWorkItem(dispatch);
             followLatest();
           })}>{t("wi.authorize")}</button>
@@ -685,7 +807,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
           <blockquote aria-label={t("wi.original")}>{item.originalText}</blockquote>
           <NextStep item={item} busy={busy} perform={perform} ctx={ctx} />
           {plan?.text.trim() && <details><summary>{t("wi.planRun")}</summary><MarkdownText text={plan.text} /></details>}
-          {data.delivery?.reportText.trim() && <details><summary>{t("wi.deliveryReport")}</summary><MarkdownText text={data.delivery.reportText} /></details>}
+          {!showResearch && data.delivery?.reportText.trim() && <details><summary>{t("wi.deliveryReport")}</summary><MarkdownText text={data.delivery.reportText} /></details>}
           {item.baselineCommit && <div className="wi-version">
             <Icon name="layers" /><div>
             {item.workingCommit && <p>{t("wi.draftBase")} · <code>{item.workingCommit}</code></p>}
@@ -697,7 +819,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
             <h3>{t("wi.attempts")} <small>{data.runs.length}</small></h3>
             <div className="wi-history">{data.runs.map((r) => <Link key={r.runId} to={workItemLink(taskId, r.runId)}
               aria-current={attempt?.runId === r.runId ? "true" : undefined}>
-              <code>{r.prompt?.slice(0,60) || r.runId}</code> <StatusBadge status={r.status} /> {adopted?.runId === r.runId && <span>{t("wi.adopted")}</span>}
+              <code>{r.prompt?.slice(0,60) || r.runId}</code> {r.runId === activeId ? <small>{statusText}</small> : <StatusBadge status={r.status} />} {adopted?.runId === r.runId && <span>{t("wi.adopted")}</span>}
             </Link>)}</div>
           </>}
           {progress && <div className="wi-next">
@@ -711,8 +833,10 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
           {receipt && <dl className="wi-facts">
             <dt>{t("wi.base")}</dt><dd><code>{receipt.baseCommit}</code></dd>
             <dt>{t("wi.candidate")}</dt><dd><code>{receipt.candidateCommit}</code></dd>
-            <dt>{t("wi.command")}</dt><dd><code>{receipt.command}</code></dd>
-            <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
+            {receipt.command && <>
+              <dt>{t("wi.command")}</dt><dd><code>{receipt.command}</code></dd>
+              <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
+            </>}
           </dl>}
             {receipt?.exitCode === 0 && attempt && item.allowedPaths.includes("index.html") && (trial ?
               <Link to={workItemLink(taskId, trial.runId)}>{t("wi.trialReport")}</Link> :
@@ -727,6 +851,6 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
     </>}
   </section>
   {composer && data && <ContinueWork ctx={ctx} data={data} busy={busy || !!dispatch} running={isRunning}
-    perform={perform} followLatest={followLatest} />}
+    perform={perform} followUp={followUp} />}
   </>;
 }

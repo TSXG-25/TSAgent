@@ -221,7 +221,7 @@ def test_simple_assignment_skips_research_and_planning(monkeypatch, tmp_path):
 
 
 def test_research_card_has_only_public_scope_and_flexible_queries(monkeypatch):
-    async def ask(system, data, *, stage, schema):
+    async def ask(system, data, *, stage, schema, allocation):
         assert stage == "flash_research"
         assert set(data) == {"目标", "重点", "允许范围", "交付", "停止条件"}
         assert data["目标"] == "相册参考"
@@ -790,9 +790,10 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
         cost_micro_cny=900,
     )
 
-    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None, fresh=False, query_kinds=()):
+    async def fake_collab(topic, *, goal_items=(), allow_flash=False, max_rounds=3, checkpoint_path=None, fresh=False, query_kinds=(), on_round):
         assert fresh
         assert topic == "个人知识库架构对比" and allow_flash is True and list(goal_items) == ["存储格式", "多端同步冲突"]
+        on_round({"round": 1, "max_rounds": max_rounds, "facts_count": 2, "gaps_count": 1})
         return fake_draft
 
     monkeypatch.setattr(research, "collaborative_research", fake_collab)
@@ -823,6 +824,8 @@ def test_omni_collaborative_research_persists_draft(monkeypatch, tmp_path):
             assert "文档写了" in text and "我们试过了" in text and "霄的建议" in text
             assert "| G2 | 多端同步冲突 | **缺失** |" in text
             events = store.read_events("t", handle.run_id, session_id="omni", after_sequence=0, limit=50)
+            [milestone] = [e for e in events if e.event_type == "project.research_round"]
+            assert json.loads(milestone.payload_json)["facts_count"] == 2
             res_events = [e for e in events if e.event_type == "project.research"]
             assert len(res_events) == 1
             payload = json.loads(res_events[0].payload_json)
@@ -1607,6 +1610,9 @@ def test_no_second_review_for_reposted_source(monkeypatch):
 
     monkeypatch.setattr(research, "collect_topic_evidence", collect)
     monkeypatch.setattr(research, "_review_research_round", review)
-    draft = asyncio.run(research.collaborative_research("游戏存档机制"))
+    rounds = []
+    draft = asyncio.run(research.collaborative_research("游戏存档机制", on_round=rounds.append))
+    assert [r["round"] for r in rounds] == [1, 2]
+    assert rounds[-1]["max_rounds"] == 3 and rounds[-1]["gaps_count"] == 1
     assert draft.rounds_completed == 2 and reviews == [1]
     assert draft.status == "partial" and draft.gaps == ["原子保存"]

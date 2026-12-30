@@ -594,3 +594,13 @@
 .wi-questions .wi-option:has(:checked) { border-color: var(--planet-accent); background: var(--accent-fill); }
 .wi-questions .wi-option small { color: var(--planet-accent); }
 .wi-questions input[name^="note-"], .wi-direction { min-width: 0; width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid var(--border-base); border-radius: 10px; background: transparent; color: var(--text-main); }
+
+.omni-feedback {
+  color: var(--text-muted);
+  font-size: .8125rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+}
+.omni-feedback summary { cursor: pointer; }
+.omni-feedback button { margin-inline-start: 8px; }

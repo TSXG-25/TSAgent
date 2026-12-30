@@ -104,6 +104,33 @@ def test_codex_access_and_candidate_recheck_wire_contract() -> None:
     assert start({**check, "resume_run_id": "run"}).verification_command == "node --test"
 
 
+def test_work_scope_and_planner_are_independent_of_verification_and_review() -> None:
+    ids = {"tenant_id": "tenant", "user_id": "user", "request_id": "request"}
+    confirm = WIRE_METHODS[LocalTransportMethod.CONFIRM_WORK_ITEM].params.from_dict
+    scope = {**ids, "task_id": "item", "workspace_id": "repo", "goal": "修改", "allowed_paths": ["."]}
+    assert confirm(scope).verification_command == ""
+    with pytest.raises(ValueError, match="allowed_paths"):
+        confirm({**scope, "allowed_paths": []})
+    with pytest.raises(ValueError, match="verification_command"):
+        confirm({**scope, "verification_command": " "})
+
+    start = WIRE_METHODS[LocalTransportMethod.START_RUN].params.from_dict
+    request = {**ids, "session_id": "session", "origin_planet": "sun", "request_text": "方案"}
+
+    def plan(**options):
+        return start({**request, "metadata": {"project_plan": {"task_id": "item", **options}}})
+
+    for model in ("local", "deepseek-flash"):
+        assert plan(planner=model).metadata["project_plan"]["planner"] == model
+    with pytest.raises(ValueError, match="topic"):
+        plan(planner="local", flash_design_review=True)
+    with pytest.raises(ValueError, match="unauthorized"):
+        plan(coordinator="deepseek-flash")
+    with pytest.raises(ValueError, match="OGrouter"):
+        plan(planner="kimi-k3")
+    plan(planner="kimi-k3", allow_ogrouter=True)
+
+
 def test_generated_typescript_is_current() -> None:
     assert TS_OUTPUT.read_text(encoding="utf-8") == render_typescript(), (
         "wire.generated.ts is stale — run: python scripts/gen_wire_types.py"

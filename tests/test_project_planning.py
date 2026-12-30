@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from agent import skills
+from agent.flash_budget import allocation_for_store
 from agent.llm import LLMRouter
 from agent.project_planning import make_plan
 from agent.service.contracts import StartRunRequest, WorkItemLookupRequest, EventStreamRequest
@@ -99,7 +100,7 @@ def test_flash_design_and_independent_review(monkeypatch, tmp_path, issues):
     monkeypatch.setattr(httpx.AsyncClient,"post",post)
     (tmp_path/"index.html").write_text("PRIVATE SOURCE")
     item=SimpleNamespace(repository_root=str(tmp_path),goal="已授权目标",next_step="PRIVATE",original_text="PRIVATE IDEA")
-    turn=make_plan(item,public_topic="卡牌",allow_flash=True,prior_research={
+    turn=make_plan(item,public_topic="卡牌",allow_flash=True,allocation=allocation_for_store(tmp_path/"runtime.db"),prior_research={
         "topic": "公开计息资料", "gaps": ["待检查存档"],
     })
     text,calls=asyncio.run(turn)
@@ -162,7 +163,7 @@ def test_chat_plan_for_existing_item(monkeypatch, tmp_path):
     monkeypatch.setenv("TSAGENT_QWEN_PORT", "18088")
     instructions = []
 
-    async def local(item, *, public_topic, allow_flash, instruction, identity_context="", prior_research=None):
+    async def local(item, *, public_topic, allow_flash, instruction, allocation, identity_context="", prior_research=None):
         assert not prior_research
         instructions.append(instruction)
         assert not public_topic and not allow_flash
@@ -295,7 +296,7 @@ def test_skill_body_stays_local_and_hold_is_not_a_plan(monkeypatch):
                              observation="UNRELATED")], []
     monkeypatch.setattr(planning, "research", offline)
     stages = []
-    async def ask(system, data, *, stage, schema):
+    async def ask(system, data, *, stage, schema, allocation=None):
         stages.append(stage)
         if stage == "skills":
             return '{"skills":["ui"],"public_skill":"","facts":["rule"]}', {}
@@ -320,11 +321,12 @@ def test_flash_reserves_before_call_and_settles_by_usage(tmp_path, monkeypatch):
     from agent import flash_budget
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(flash_budget, "LIMIT", 2 * flash_budget.MAX_INPUT + 8192)
-    ticket = flash_budget.reserve("flash_design", 1024)
+    allocation = allocation_for_store(tmp_path / "runtime.db")
+    ticket = flash_budget.reserve("flash_design", 1024, allocation=allocation)
     with pytest.raises(ValueError, match="预留"):
-        flash_budget.reserve("flash_review", 512)
+        flash_budget.reserve("flash_review", 512, allocation=allocation)
     assert flash_budget.settle(ticket, dict(prompt_tokens=100, completion_tokens=20)) == 360
-    flash_budget.reserve("flash_review", 512)
+    flash_budget.reserve("flash_review", 512, allocation=allocation)
 
 
 @pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout])
@@ -339,13 +341,14 @@ def test_flash_retains_reservation_only_if_call_might_have_reached_provider(tmp_
         raise failure("network")
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fail)
+    allocation = allocation_for_store(tmp_path / "runtime.db")
     with pytest.raises(failure):
-        asyncio.run(project_planning.review_design({}, {}))
+        asyncio.run(project_planning.review_design({}, {}, allocation=allocation))
     if failure == httpx.ReadTimeout:
         with pytest.raises(ValueError, match="预留"):
-            flash_budget.reserve("flash_review", 2048)
+            flash_budget.reserve("flash_review", 2048, allocation=allocation)
     else:
-        flash_budget.reserve("flash_review", 2048)
+        flash_budget.reserve("flash_review", 2048, allocation=allocation)
 
 @pytest.mark.parametrize("flags,expected", [
     ({"research": True}, ("mechanism",)),
@@ -361,8 +364,8 @@ async def test_work_preparation_honors_selected_sources_and_reports_gaps_to_plan
 
     observed = []
 
-    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds, fresh):
-        assert collaborative and not fresh and topic == "设计新的计数器"
+    async def research(self, ctx, task_id, topic, *, collaborative, query_kinds, fresh, allow_flash):
+        assert not allow_flash and collaborative and not fresh and topic == "设计新的计数器"
         observed.append(query_kinds)
         raise ModelOutputError("未能取得资料")
 
@@ -464,3 +467,116 @@ def test_plan_question_limits_and_recommendation():
                     [dict(q, options=["明亮"])], [dict(q, options=["明亮"] * 5)]):
         with pytest.raises(ValueError):
             Proposal(**plan, questions=invalid)
+
+
+@pytest.mark.parametrize("standalone", [True, False])
+async def test_work_research_and_single_metered_design(monkeypatch, tmp_path, standalone):
+    from agent import flash_budget, project_research as research
+
+    provider = setup_provider(monkeypatch, [])
+    searches, designs = [], []
+
+    async def collect(topic, *, query_kinds, **kwargs):
+        searches.append((topic, query_kinds))
+        return research.ResearchPacket(topic=topic, facts=[research.EvidenceFact(
+            fact="撤销应保存上一步", quote="不要上传原文", url="https://example.org/counter",
+            kind="web", version="1", accessed_at="2026-12-26",
+        )])
+
+    async def review(topic, *, allow_flash, **kwargs):
+        assert not allow_flash
+        return research.ReviewOutput(accepted_ids=[1]), {}, "qwen"
+
+    async def post(self, url, *, headers, json):
+        assert json["model"] == "deepseek-flash"
+        prompt, content = (x["content"] for x in json["messages"])
+        assert len((prompt + content).encode()) + 1024 <= 120_000
+        assert "撤销应保存上一步" in content and "不要上传原文" not in content
+        assert "private-credential" not in content and "REDACTED" in content
+        assert "保留后续要求" in content
+        designs.append(content)
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "model": json["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            "choices": [{"finish_reason": "stop", "message": {"content":
+                '{"applications":{},"steps":[{"task":"保存上一步","check":"回退"}],"trial":"点击撤销"}'}}],
+        })
+
+    monkeypatch.setattr(research, "collect_topic_evidence", collect)
+    monkeypatch.setattr(research, "_review_research_round", review)
+    monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY", "fake")
+    monkeypatch.setattr("agent.project_planning.project_context", lambda *args: {
+        "README.md": 'password=private-credential"\n保留后续要求' + "中文" * 30_000,
+    })
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    service, store = service_at(tmp_path)
+    try:
+        goal = "给计数器加撤销 password=private-credential"
+        item = store.create_work_item("t", "u", "new", goal)
+        store.update_work_item("t", "u", item.task_id, goal=goal, next_step="")
+
+        async def submit(kind, **options):
+            run = await service.start_run(StartRunRequest(
+                "t", "u", item.session_id, kind, goal, origin_planet="sun",
+                metadata={kind: {"task_id": item.task_id, **options}},
+            ))
+            async for _ in service.stream_events(EventStreamRequest(
+                    tenant_id="t", user_id="u", session_id=item.session_id, request_id=kind + "-events",
+                    run_id=run.run_id)):
+                pass
+            return await service.get_work_item(WorkItemLookupRequest("t", "u", "lookup", item.task_id))
+
+        if standalone:
+            report = await submit("project_research", query_kinds=["mechanism"], collaborative=True,
+                                  public_topic=goal, allow_flash=False, fresh=True)
+            assert report.delivery.facts_count == 1 and report.item.goal == goal
+            assert not report.plan_run_id and not designs
+        detail = await submit("project_plan", planner="deepseek-flash", reuse_research=standalone,
+                              research=not standalone, skills=False, examples=False)
+        assert searches == [("给计数器加撤销 password=[REDACTED]", ("mechanism",))]
+        assert detail.plan_status == "COMPLETED" and "保存上一步" in detail.plan_text
+        assert detail.plan_options["planner"] == "deepseek-flash"
+        assert len(designs) == 1 and not provider.calls
+        allocation = flash_budget.allocation_for_store(store.path)
+        assert flash_budget.budget_snapshot(allocation=allocation)["spent_micro_cny"] == 360
+        assert flash_budget.work_item_cost_summary(item.task_id, allocation=allocation)["model_micro_cny"] == 360
+        assert detail.delivery.cost_micro_cny == 360
+    finally:
+        await service.close()
+
+
+async def test_planner_rejects_missing_key_blackhole_and_unknown_model(monkeypatch, tmp_path):
+    allocation = allocation_for_store(tmp_path / "runtime.db")
+    item = SimpleNamespace(goal="计数器", repository_root="", next_step="", original_text="计数器")
+    options = dict(public_topic="", allow_flash=False, use_skills=False, use_examples=False,
+                   allocation=allocation)
+    async def no_request(*args, **kwargs):
+        pytest.fail("Rejected planning must not send any requests")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", no_request)
+    with pytest.raises(ValueError, match="Unknown project planner"):
+        await make_plan(item, planner="unknown", **options)
+    monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY", "")
+    with pytest.raises(ValueError, match="Missing DeepSeek key.*本地千问"):
+        await make_plan(item, planner="deepseek-flash", **options)
+    monkeypatch.setattr("agent.llm.DEEPSEEK_API_KEY", "fake")
+    with pytest.raises(PermissionError, match="黑洞"):
+        await make_plan(item, planner="deepseek-flash", prior_research={"facts": [{"scope": "blackhole"}]}, **options)
+    assert not allocation.ledger.exists()
+
+
+@pytest.mark.parametrize("planner", ["local", "kimi-k3", "qwen3.8-max"])
+async def test_selected_planner_without_cloud_review(monkeypatch, tmp_path, planner):
+    allocation = allocation_for_store(tmp_path / "runtime.db")
+    item = SimpleNamespace(goal="撤销", repository_root="", next_step="")
+    stages = []
+
+    async def generate(system, data, *, stage, schema, **kwargs):
+        stages.append(stage)
+        if planner != "local":
+            assert kwargs["allocation"] == allocation and kwargs["model"] == planner
+        return '{"applications":{},"steps":[{"task":"保存上一步","check":"回退"}],"trial":"点击撤销"}', {}
+
+    monkeypatch.setattr("agent.project_planning._ask" if planner == "local" else "agent.project_cloud.ask", generate)
+    await make_plan(item, planner=planner, public_topic="", allow_flash=False, allocation=allocation,
+                    use_skills=False, use_examples=False)
+    assert stages == (["plan"] if planner == "local" else ["design"])

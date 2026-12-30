@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -1700,6 +1700,7 @@ async def collaborative_research(
     checkpoint_path: Path | None = None,
     fresh: bool = False,
     query_kinds: tuple[str, ...] = (),
+    on_round: Callable[[dict[str, int]], None] | None = None,
 ) -> CollaborativeResearchDraft:
     """Batch 4/5 (C5–C6, D1, D3, D5, H3, H4): Multi-round Qwen + Flash collaborative research.
 
@@ -1750,6 +1751,11 @@ async def collaborative_research(
     question_for_user = ""
     focus_gaps: list[str] = []
     rounds_completed = 0
+
+    def report_round() -> None:
+        if on_round:
+            on_round({"round": rounds_completed, "max_rounds": bounded_rounds,
+                      "facts_count": len(all_facts), "gaps_count": len(final_gaps)})
 
     for round_index in range(1, bounded_rounds + 1):
         rounds_completed = round_index
@@ -1819,12 +1825,14 @@ async def collaborative_research(
             focus_gaps = list(final_gaps)
             checkpoint["next_step"] = f"r{round_index + 1}:research" if round_index < bounded_rounds else "done"
             _save_research_checkpoint(checkpoint_path, checkpoint)
+            report_round()
             continue
         if deduped_facts == previous_facts and len(all_skills) == previous_skill_count:
             # C5/H4: no new evidence gathered in this follow-up round — do not re-bill Flash on unchanged facts.
             all_notes.append(f"第 {round_index} 轮未取得新增原文证据，已跳过重复审查以避免重复计费")
             checkpoint["next_step"] = "done"
             _save_research_checkpoint(checkpoint_path, checkpoint)
+            report_round()
             break
 
         rev_step = f"r{round_index}:review"
@@ -1905,6 +1913,7 @@ async def collaborative_research(
             checkpoint["next_step"] = f"r{round_index + 1}:research" if follow_up else "done"
             _save_research_checkpoint(checkpoint_path, checkpoint)
 
+        report_round()
         rev_status = derive_work_status(
             question_for_user="" if follow_up else question_for_user,
             gaps=final_gaps,

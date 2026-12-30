@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
 
+from agent.flash_budget import allocation_for_store, record_work_item_cost
 from agent.runtime_store import SqliteRuntimeStore
 from agent.security import redact_sensitive_text
 
@@ -55,11 +56,12 @@ class WorkItemChat:
             save_research_dossier,
         )
 
-        goal = "\n".join([public_topic.strip(), *(g.strip() for g in goal_items if g.strip())])
         if query_kinds:
             # Work already owns the private prompt. A public search topic cannot replace it.
+            public_topic = redact_sensitive_text(public_topic)
             item = self.store.get_work_item(self.tenant, self.user, task_id)
         else:
+            goal = "\n".join([public_topic.strip(), *(g.strip() for g in goal_items if g.strip())])
             item = self.store.update_work_item(
                 self.tenant, self.user, task_id, goal=goal, next_step="", draft_if_empty=True,
             )
@@ -71,12 +73,21 @@ class WorkItemChat:
         if collaborative or allow_flash or goal_items or fresh:
             from time import monotonic
             started = monotonic()
+            def report_round(summary: dict[str, int]) -> None:
+                self.store.append_event(
+                    self.tenant, ctx.session_id, self.run_id,
+                    event_id=f"research-round:{self.run_id}:{summary['round']}",
+                    event_type="project.research_round", timestamp=datetime.now(timezone.utc).isoformat(),
+                    payload={"task_id": item.task_id, **summary},
+                )
+
             draft = await await_interruptibly(
                 collaborative_research(
                     public_topic,
                     goal_items=list(goal_items),
                     allow_flash=allow_flash,
                     max_rounds=max_collab_rounds,
+                    on_round=report_round,
                     checkpoint_path=checkpoint_path,
                     fresh=fresh,
                     query_kinds=query_kinds,
@@ -90,7 +101,6 @@ class WorkItemChat:
                 / f"{item.task_id}.json"
             )
             save_research_dossier(draft, dossier_path, run_id=self.run_id)
-            from agent.flash_budget import allocation_for_store, record_work_item_cost
             record_work_item_cost(
                 item.task_id,
                 model_micro_cny=draft.new_model_micro_cny,
@@ -144,9 +154,10 @@ class WorkItemChat:
         preparation_note = ""
         if kinds:
             persist("preparing", {"sources": list(kinds)})
-            topic = public_topic.strip() or redact_sensitive_text(item.goal.strip() or item.original_text)
+            topic = public_topic.strip() or item.goal.strip() or item.original_text
             try:
-                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds, fresh=bool(spec.get("fresh")))
+                await self.research(ctx, task_id, topic, collaborative=True, query_kinds=kinds,
+                                    allow_flash=False, fresh=bool(spec.get("fresh")))
             except (ModelOutputError, httpx.HTTPError) as exc:
                 # Optional material may fail. Tell the planner what is missing and why.
                 reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
@@ -154,12 +165,11 @@ class WorkItemChat:
 
         selected = any(key in spec for key in options)
         prior_research = {}
-        if not selected or (kinds and not preparation_note):
+        if not selected or spec.get("reuse_research") or (kinds and not preparation_note):
             prior_research = prior_research_for_item(self.store, self.tenant, task_id)
-        roles: dict[str, Any] = {}
+        allocation = allocation_for_store(self.store.path)
+        roles: dict[str, Any] = {k: spec[k] for k in ("planner", "coordinator") if k in spec}
         if allow_flash:
-            assert self.plan_request is not None
-            roles = {k: self.plan_request[k] for k in ("planner", "coordinator") if k in self.plan_request}
             roles["on_review"] = lambda record: persist("review", record)
             roles["on_decision"] = lambda record: persist("decision", record)
         scope: dict[str, Any] = {}
@@ -187,13 +197,16 @@ class WorkItemChat:
                     item = replace(item, repository_root=str(root))
                 plan, calls = await await_interruptibly(
                     make_plan(item, public_topic=public_topic.strip(), allow_flash=allow_flash,
-                              prior_research=prior_research,
+                              prior_research=prior_research, allocation=allocation,
                               instruction=self.text if self.plan_request is None else preparation_note,
                               identity_context=render_identity_constraint(identity_ctx), **roles),
                     view=ctx.cancellation_view,
                 )
         except httpx.HTTPError as exc:
-            raise ValueError(f"规划服务未完成请求（{network_error(exc)}）。请检查模型连接后重试，已完成的调研会复用。") from exc
+            raise ValueError(f"规划服务未完成请求（{network_error(exc)}）。请检查模型连接后重试，或改选本地千问并关闭云端独立复审。") from exc
+        cost = sum(call.get("upper_micro_cny", 0) for call in calls)
+        if cost:
+            record_work_item_cost(task_id, model_micro_cny=cost, note="项目规划", allocation=allocation)
         self.store.append_event(
             self.tenant, ctx.session_id, self.run_id, event_id=f"project-plan:{self.run_id}",
             event_type="project.planned", timestamp=datetime.now(timezone.utc).isoformat(),
@@ -253,8 +266,8 @@ class WorkItemChat:
         lines = [f"「{title}」{_link(item.task_id)}"]
         if not item.scope_requested:
             lines.append("已记下，尚未开始。点「开始」后可确认范围。")
-        elif not item.verification_command:
-            lines.append("等待你确认仓库、允许修改的路径和核验命令。")
+        elif not item.allowed_paths:
+            lines.append("等待你确认仓库和允许修改的路径，核验命令可选。")
         else:
             lines.append("范围已确认。")
         if runs:
@@ -289,6 +302,6 @@ class WorkItemChat:
             lines.append(f"已停止。{detail}后续自动派发已撤销，已产出的版本保留。想重新开工随时说。")
         elif action == "pause":
             lines.append("当前没有进行中的尝试，本次没有取消任务。")
-        elif action in {"start", "continue"} and item.verification_command:
+        elif action in {"start", "continue"} and item.allowed_paths:
             lines.append("本次没有派发。若要执行备忘中的新要求，先修改范围并确认目标，再从事项页派发。")
         return "\n\n".join(lines)

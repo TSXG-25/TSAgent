@@ -900,7 +900,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
         gaps: [...raw.delivery.gaps],
         costMicroCny: raw.delivery.cost_micro_cny,
         nextStep: raw.delivery.next_step,
-        reportText: raw.delivery.report_text,
+        reportText: raw.delivery.report_text, prompt: raw.delivery.prompt,
       } : undefined,
       runs: raw.runs.map((r) => {
         const p = r.progress;

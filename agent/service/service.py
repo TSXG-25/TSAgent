@@ -1086,6 +1086,7 @@ class AgentService:
                 cost_micro_cny=cost,
                 next_step=next_step,
                 report_text=(res_snap.output.text if res_snap and res_snap.output else ""),
+                prompt=_request_record(res_snap).get("request_text", "") if res_snap and res_snap.start_intent else "",
             )
         return WorkItemDetail(
             plan_run_id=plan_id,
@@ -1093,7 +1094,10 @@ class AgentService:
             plan_status=plan.head.run_status if plan else "",
             plan_text=plan.output.text if plan and plan.head.run_status == "COMPLETED" and plan.output else "",
             plan_prompt=plan_request.get("request_text", "") if "research" in spec else "",
-            plan_options={k: spec[k] for k in ("research", "skills", "examples") if k in spec},
+            plan_options={k: spec[k] for k in (
+                "research", "skills", "examples", "planner", "flash_design_review",
+                "public_topic", "coordinator", "allow_ogrouter",
+            ) if k in spec},
             plan_paths=tuple(proposal.get("allowed_paths", ())),
             plan_command=proposal.get("verification_command", ""),
             plan_questions=tuple(
@@ -1131,7 +1135,7 @@ class AgentService:
                     item = self._store.get_work_item(*ids)
                     receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.verification_run_id)
                     if receipt.exit_code:
-                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "只能写入独立核验通过的版本。")
+                        raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "不能写入独立核验失败的版本。")
                     await apply_candidate(Path(item.repository_root), receipt.candidate_commit)
                 item = self._store.adopt_work_item_version(*ids, request.verification_run_id)
             except DurableStoreError as error:
@@ -1177,9 +1181,6 @@ class AgentService:
 
         self._ensure_open()
         try:
-            item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
-            if item.repository_root and not item.allowed_paths and not request.plan_run_id:
-                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先生成并确认当前方案。")
             if request.plan_run_id:
                 plan_id = self._store.work_item_plan(request.tenant_id, request.user_id, request.task_id)
                 if plan_id != request.plan_run_id:
@@ -1252,10 +1253,10 @@ class AgentService:
                 next_action="等你决定是否开工：点「开始」进入范围确认，未启动不花钱",
                 waiting_decision=True, options=("start",),
             )
-        if not item.verification_command:
+        if not item.allowed_paths:
             return WorkItemNextActionResult(
                 task_id=item.task_id, status="waiting_user",
-                next_action="等你确认执行范围：请确认项目仓库、允许修改路径与独立核验命令",
+                next_action="等你确认执行范围：请确认项目仓库和允许修改路径，独立核验命令选填",
                 waiting_decision=True, options=("confirm_scope",),
             )
         if runs and runs[0].run_status in {"FAILED_TERMINAL", "CANCELLED", "TIMED_OUT"}:
@@ -1274,9 +1275,10 @@ class AgentService:
                 task_id=item.task_id, status="waiting_user", next_action=action, waiting_decision=True,
             )
         if verifications and verifications[0].exit_code == 0 and item.adopted_verification_run_id != verifications[0].run_id:
+            result = "已通过核验" if verifications[0].command else "未配置宿主独立核验命令，待人工验收"
             return WorkItemNextActionResult(
                 task_id=item.task_id, status="waiting_user",
-                next_action=f"等你决定是否采用新版本：候选提交 {verifications[0].candidate_commit[:12]} 已通过核验",
+                next_action=f"等你决定是否采用新版本：候选提交 {verifications[0].candidate_commit[:12]} {result}",
                 waiting_decision=True, options=("adopt", "continue_adjust"),
             )
         return WorkItemNextActionResult(
@@ -1747,9 +1749,9 @@ class AgentService:
                     if managed and not item.aelia_managed:
                         raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Aelia needs a confirmed project grant")
                     bound = self._store.session_workspace_path(request.tenant_id, item.session_id)
-                    if not item.verification_command or not bound or str(Path(bound).expanduser().resolve()) != item.repository_root:
+                    if not item.allowed_paths or not bound or str(Path(bound).expanduser().resolve()) != item.repository_root:
                         raise AgentServiceError(
-                            ServiceErrorCode.INVALID_REQUEST, "confirm the work item repository, scope and verification first",
+                            ServiceErrorCode.INVALID_REQUEST, "confirm the work item repository and scope first",
                         )
                     feedback = ""
                     if continuation_instruction.strip():
@@ -1851,7 +1853,7 @@ class AgentService:
                     lessons = await asyncio.to_thread(
                         recall_failure_lessons, f"{request.tenant_id}:{request.user_id}", item.verification_command,
                         task_id=item.task_id,
-                    )
+                    ) if item.verification_command else []
                     if lessons:
                         lesson_lines = "\n".join(
                             f"- 错误特征：{l['error_signature'][:160]}\n  修复经验：{l['fix_summary'][:240]}"

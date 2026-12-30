@@ -1342,12 +1342,13 @@ export interface WorkItemDelivery {
   costMicroCny: number;
   nextStep: string;
   reportText: string;
+  prompt?: string;
 }
 
 export interface WorkItemDetail {
   plan?: {
     runId: string; sessionId: string; status: RunStatus; text: string;
-    prompt?: string; options?: Record<string, boolean>; paths?: string[]; command?: string;
+    prompt?: string; options?: Record<string, boolean | string>; paths?: string[]; command?: string;
     questions?: { question: string; options: string[]; default: string }[];
   };
   delivery?: WorkItemDelivery;
@@ -1372,7 +1373,7 @@ export interface WorkItemScope extends WorkItemLookup {
   workspaceId: string;
   goal: string;
   allowedPaths: string[];
-  verificationCommand: string;
+  verificationCommand?: string;
 }
 
 export interface WorkItemNextAction {

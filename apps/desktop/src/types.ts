@@ -123,6 +123,8 @@ export interface VerifierView {
 }
 
 export interface RunView {
+  progressUnavailable?: boolean;
+  artifactsUnavailable?: boolean;
   runId: string;
   tenantId?: string;
   requestId?: string;

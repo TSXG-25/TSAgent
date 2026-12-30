@@ -1,3 +1,5 @@
+import { LastUpdate } from "./LastUpdate";
+import { stageLabel } from "./workItemStatus";
 import { useEffect, useState, type ReactNode } from "react";
 import { DOCUMENT_FILE, MEDIA_FILE } from "../../app/artifactLinks";
 import { t } from "../../app/i18n";
@@ -5,9 +7,9 @@ import type { RunCtx } from "../../app/runCtx";
 import { MarkdownText, ShortPath, statusLabel } from "../../app/ui";
 import { RunEvidence } from "../../app/WorkspaceThread";
 import { readAllEvents } from "../../features/runs/runHistory";
-import { toRunView } from "../../service/viewMapper";
+import { mapArtifacts, toRunView } from "../../service/viewMapper";
 import type { RunView } from "../../types";
-import type { RunEvent, WorkItemAttempt } from "../../types/service";
+import type { RunEvent, WorkItemAttempt, WorkItemVerification } from "../../types/service";
 
 const terminal = ["completed", "failed", "cancelled", "timed_out"];
 
@@ -17,11 +19,6 @@ function timeline(events: RunView["events"], outputText?: string) {
   const rows: (string | Command[])[] = [];
   const seen = new Set<string>();
   const commands = new Map<string, Command>();
-  const stages: Record<string, string> = {
-    prepared: t("wi.prepared"), planned: t("wi.planned"), coding: t("wi.implementing"),
-    draft: t("wi.draftSaved"), candidate: t("wi.verifyNow"), trial: t("wi.playing"),
-    review: t("wi.reviewing"), interrupted: t("wi.stopped"), trial_paused: t("wi.stopped"),
-  };
   function report(value: unknown) {
     const text = typeof value === "string" && value.trim();
     if (!text || seen.has(text)) return;
@@ -31,12 +28,18 @@ function timeline(events: RunView["events"], outputText?: string) {
   for (const { eventType, payload } of events) {
     if (!payload) continue;
     if (eventType === "project.preparing") report(t("wi.collecting"));
+    if (eventType === "project.research_round") report(t("wi.roundSummary", {
+      round: Number(payload.round), facts: Number(payload.facts_count), gaps: Number(payload.gaps_count),
+    }));
+    if (eventType === "project.research") report(t("wi.materialsReady"));
     if (eventType === "project.designing") {
       report(payload.preparation_note);
       report(t("wi.designing"));
     }
     if (eventType === "project.assignment") report(payload.reason);
-    if (eventType === "project.progress") report(payload.message || payload.detail || stages[String(payload.stage)] || payload.stage);
+    if (eventType === "project.progress") {
+      report(payload.message || payload.detail || stageLabel(String(payload.stage), payload.command as string | undefined));
+    }
     if (eventType !== "codex_event") continue;
     const item = payload.item as { type: string; id?: string; text?: string; command?: string; exit_code?: number } | undefined;
     if (payload.type === "item.completed" && item?.type === "agent_message") {
@@ -67,7 +70,7 @@ export function WorkLocation({ path }: { path: string }) {
 }
 
 /** The selected attempt owns the event cursor, including when two attempts share a session. */
-export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, children }: { root?: string; children?: ReactNode; exitCode?: number; ctx: RunCtx; attempt: WorkItemAttempt; onEnd?: (id: string) => void }) {
+export default function WorkItemResult({ ctx, attempt, onEnd, onStage, receipt, root, children }: { root?: string; children?: ReactNode; receipt?: WorkItemVerification; ctx: RunCtx; attempt: WorkItemAttempt; onStage?: (stage: string) => void; onEnd?: (id: string) => void }) {
   const { service } = ctx;
   const { runId, sessionId } = attempt;
   const [view, setView] = useState<RunView | null>(null);
@@ -76,16 +79,27 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, ch
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     const events: RunEvent[] = [];
+    let artifactRead = 0;
     async function read() {
       try {
         const request = { runId, sessionId };
         const snapshot = await service.getRun(request);
-        const [artifacts, page] = await Promise.all([
-          service.listArtifacts(request), readAllEvents(service, request, events.at(-1)?.sequenceNumber ?? -1),
-        ]);
+        const page = await readAllEvents(service, request, events.at(-1)?.sequenceNumber ?? -1);
         if (!current) return;
         events.push(...page);
-        setView(toRunView(snapshot, artifacts, events));
+        const next = toRunView(snapshot, snapshot.artifacts ?? [], events);
+        setView(previous => ({ ...next, artifacts: snapshot.artifacts ? next.artifacts : previous?.artifacts ?? [] }));
+        const stage = page.filter(event => event.eventType === "project.progress").at(-1)?.payload.stage;
+        if (typeof stage === "string") onStage?.(stage);
+        const readId = ++artifactRead;
+        void service.listArtifacts(request).then(items => {
+          if (current && readId === artifactRead) {
+            const artifacts = mapArtifacts(items);
+            setView(v => v && { ...v, artifacts, artifactsUnavailable: false });
+          }
+        }, () => {
+          if (current && readId === artifactRead) setView(v => v && { ...v, artifactsUnavailable: true });
+        });
         setError("");
         if (terminal.includes(snapshot.status)) {
           onEnd?.(runId);
@@ -99,19 +113,25 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, ch
     }
     void read();
     return () => { current = false; clearTimeout(timer); };
-  }, [service, runId, sessionId, onEnd]);
+  }, [service, runId, sessionId, onEnd, onStage]);
 
   const assignment = view?.events.find(e => e.eventType === "project.assignment")?.payload;
   const ended = view && terminal.includes(view.status);
   const activity = timeline(view?.events ?? [], ended ? view.output?.text : undefined);
   const exit = view?.events.find((e) => e.eventType === "codex_event" && e.payload?.type === "process.exited");
   return <div className="wi-evidence">
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{t("wi.connectionLost")} · {error}</p>}
     {view && <>
+      {!ended && view.status !== "blocked" && <LastUpdate run={view} />}
+      {!ended && attempt.progress?.commit && <p className="omni-feedback">
+        <code>{attempt.progress.commit.slice(0, 8)}</code> · {t("wi.changedCount", { n: attempt.progress.files.length })}
+      </p>}
       {activity.length > 0 && <ol className="wi-activity" aria-live="polite">
         {activity.map((line, i) => <li key={i}>
           {typeof line === "string" ? <MarkdownText text={line} /> : <details className="wi-commands">
-            <summary>{t("wi.commands", { n: line.length })}</summary>
+            <summary><span>{t("wi.commands", { n: line.length })}</span>
+              {line.some(c => c.exit_code) && <strong> · {t("wi.failedCommands", { n: line.filter(c => c.exit_code).length })}</strong>}
+            </summary>
             {line.map((cmd, index) => <pre key={index}>{cmd.command}{cmd.exit_code != null && " · exit " + cmd.exit_code}</pre>)}
           </details>}
         </li>)}
@@ -128,7 +148,7 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, ch
           <span className="wi-delivery-badge" data-status={view.status}>
             {view.status === "cancelled" ? t("wi.stopped") : <>
               {view.status === "completed" ? "✓" : "✕"} {t("wi.ended")} ·
-              <span>{exitCode == null ? statusLabel(view.status) : t(exitCode === 0 ? "wi.passed" : "wi.failed")}</span>
+              <span>{!receipt ? statusLabel(view.status) : t(!receipt.command ? "wi.manual" : receipt.exitCode === 0 ? "wi.passed" : "wi.failed")}</span>
             </>}
           </span>
         </header>
@@ -139,6 +159,7 @@ export default function WorkItemResult({ ctx, attempt, onEnd, exitCode, root, ch
         </div>
         {children && <footer className="wi-delivery-actions">{children}</footer>}
       </section>}
+      {view.artifactsUnavailable && <small role="status">{t("wi.artifactError")}</small>}
       <RunEvidence run={view} />
       <div className="wi-actions">
         {view.originPlanet === "mars" && <button className="btn compact" type="button"

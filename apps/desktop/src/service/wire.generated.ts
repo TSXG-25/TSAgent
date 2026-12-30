@@ -400,7 +400,7 @@ export interface WireConfirmWorkItemRequest {
   workspace_id: string;
   goal: string;
   allowed_paths: string[];
-  verification_command: string;
+  verification_command?: string;
   aelia_managed?: boolean;
   plan_run_id?: string;
   clarifications?: string;
@@ -1610,6 +1610,7 @@ export interface WireWorkItemDeliverySummary {
   cost_micro_cny: number;
   next_step: string;
   report_text: string;
+  prompt: string;
 }
 
 export interface WireWorkItemDetail {
@@ -1621,7 +1622,7 @@ export interface WireWorkItemDetail {
   plan_status: string;
   plan_text: string;
   plan_prompt: string;
-  plan_options: Record<string, boolean>;
+  plan_options: Record<string, boolean | string>;
   plan_paths: string[];
   plan_command: string;
   plan_questions: WireWorkItemPlanQuestion[];

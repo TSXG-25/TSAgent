@@ -174,3 +174,58 @@ test("a delayed preview cannot replace the more recently selected document", asy
   expect(screen.queryByText("body-a")).toBeNull();
   expect(screen.getByText("body-b")).toBeTruthy();
 });
+
+test("Chat echoes immediately and preserves a new draft during admission", async () => {
+  const ctx = ctxFor(new MockAgentServiceClient([]), "send-chat");
+  let finish!: () => void;
+  ctx.controller.startRun = vi.fn(() => new Promise<RunView>(resolve => { finish = () => resolve(runView({})); }));
+  render(<RunThread ctx={ctx} />);
+  const text = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(text, { target: { value: "Compare the articles" } });
+  fireEvent.keyDown(text, { key: "Enter" });
+  expect(screen.getByText("Compare the articles")).toBeTruthy();
+  expect(screen.getByText(t("chat.sending"))).toBeTruthy();
+  expect(text.value).toBe("");
+  fireEvent.change(text, { target: { value: "next request" } });
+  await act(async () => finish());
+  expect(text.value).toBe("next request");
+});
+
+test("C2 chat shows actual tool activity before any answer", () => {
+  const run = runView({ status: "active", events: [{
+    eventId: "web", eventType: "task_started", type: "tool", title: "", description: "", at: "", tone: "info",
+    payload: { task_id: "t", tool: "web_fetch", target: "https://example.org/article?token=private" },
+  }] });
+  const ctx = ctxFor(new MockAgentServiceClient([]), "s-omni", { runs: [run] });
+  render(<RunThread ctx={ctx} viewRun={run} />);
+  expect(screen.getByRole("status").textContent).toContain("example.org/article");
+  expect(screen.getByRole("status").textContent).toContain(t("chat.readWeb"));
+  expect(document.body.textContent).not.toContain("private");
+});
+
+test("landing examples only fill the draft and late status uses the last event", () => {
+  const ctx = ctxFor(new MockAgentServiceClient([]), "s-omni");
+  ctx.controller.startRun = vi.fn();
+  const { rerender } = render(<RunThread ctx={ctx} />);
+  fireEvent.click(screen.getByText(t("chat.ex2")));
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value.trim()).toBe(t("chat.ex2"));
+  expect(ctx.controller.startRun).not.toHaveBeenCalled();
+  const run = runView({ status: "pending", updatedAt: new Date(Date.now() - 21_000).toISOString() });
+  rerender(<RunThread ctx={{ ...ctx, runs: [run] }} viewRun={run} />);
+  expect(screen.getByText(t("wi.lastSeen", { n: 21 }))).toBeTruthy();
+});
+
+test("pending Chat can be stopped and the button waits for acknowledgement", async () => {
+  const run = runView({ status: "pending" });
+  const ctx = ctxFor(new MockAgentServiceClient([]), "s-omni", { runs: [run] });
+  let finish!: () => void;
+  ctx.controller.cancelRun = vi.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); }));
+  const { rerender } = render(<RunThread ctx={ctx} viewRun={run} />);
+  fireEvent.click(screen.getByText(t("composer.stop")));
+  expect(ctx.controller.cancelRun).toHaveBeenCalledWith(run.runId);
+  expect(screen.getByText(t("chat.stopping"))).toBeTruthy();
+  await act(async () => finish());
+  const stopped = { ...run, status: "cancelled" as const };
+  rerender(<RunThread ctx={{ ...ctx, runs: [stopped] }} viewRun={stopped} />);
+  expect(screen.getByText(t("chat.stopped"))).toBeTruthy();
+});

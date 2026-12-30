@@ -12,7 +12,7 @@ import {
   type StartRunRequest,
 } from "../../types/service";
 import type { RunView } from "../../types";
-import { foldAssistantNotes, foldLiveDelta, mergeRunEvents, projectRuntimeWorkflow, toRunView } from "../../service/viewMapper";
+import { foldAssistantNotes, foldLiveDelta, mapArtifacts, mergeRunEvents, projectRuntimeWorkflow, toRunView } from "../../service/viewMapper";
 
 export interface RunControllerState {
   runs: RunView[];
@@ -142,6 +142,7 @@ export class RunController {
         const existing = this.runs.get(view.runId);
         if (existing?.revision !== undefined && existing.revision > snapshots[index].revision) continue;
         this.runs.set(view.runId, view);
+        this.loadArtifacts(view);
         this.cursors.set(view.runId, cursor);
         if (isLiveStatus(view.status)) this.startPollingIfLive(view);
         else this.stopPolling(view.runId);
@@ -167,11 +168,24 @@ export class RunController {
     this.dismissError();
     try {
       const handle = await this.client.startRun(request);
+      if (request.metadata?.chat_only) {
+        const pending = toRunView({
+          ...handle, status: "pending", requestText: request.requestText, originPlanet: request.originPlanet,
+          completedWorkflows: [], pendingWorkflows: [], workflows: [], conversation: [],
+        }, [], []);
+        this.runs.set(handle.runId, pending);
+        this.activeRunId = handle.runId;
+        this.emit();
+        // Admission succeeded. A read failure must not resubmit the message.
+        void this.refreshRun(handle.runId).catch(() => { /* refreshRun publishes the read error */ });
+        return pending;
+      }
       const requestLocator = locator(handle);
       const snapshot = await this.client.getRun(requestLocator);
       const { view, cursor } = await this.hydrateRun(snapshot);
       this.cursors.set(view.runId, cursor);
       this.runs.set(view.runId, view);
+      this.loadArtifacts(view);
       this.activeRunId = view.runId;
       this.emit();
       this.startPollingIfLive(view);
@@ -214,7 +228,7 @@ export class RunController {
 
   async cancelRun(runId: string): Promise<RunView | undefined> {
     const current = this.runs.get(runId);
-    if (!current || current.status !== "active" || this.controlOps.has(runId)) return current;
+    if (!current || !["pending", "active"].includes(current.status) || this.controlOps.has(runId)) return current;
 
     this.controlOps.set(runId, "cancelling");
     this.dismissError();
@@ -226,7 +240,7 @@ export class RunController {
         requestId: `cancel-${current.runId}`,
         requestedBy: this.client.identity.userId,
       });
-      return await this.applySnapshot(snapshot, current);
+      return await this.applySnapshot(snapshot);
     } catch (error) {
       this.setError(error);
       throw error;
@@ -280,8 +294,10 @@ export class RunController {
         runId,
       });
       const snapshot = await this.client.getRun(request);
-      return await this.applySnapshot(snapshot, current, prefetchedEvents);
+      return await this.applySnapshot(snapshot, prefetchedEvents);
     } catch (error) {
+      const latest = this.runs.get(runId);
+      if (latest && isLiveStatus(latest.status)) this.runs.set(runId, { ...latest, progressUnavailable: true });
       this.setError(error, `run:${runId}`);
       throw error;
     } finally {
@@ -307,15 +323,13 @@ export class RunController {
 
   private async applySnapshot(
     snapshot: RunSnapshot,
-    current: RunView | undefined,
     prefetchedEvents?: RunEvent[],
   ): Promise<RunView> {
     const request = locator(snapshot);
     const afterSequence = this.cursors.get(snapshot.runId)?.lastSequence ?? -1;
-    const [artifacts, incomingEvents] = await Promise.all([
-      this.client.listArtifacts(request),
-      prefetchedEvents ?? this.client.readEvents({ ...request, afterSequence } satisfies EventStreamRequest),
-    ]);
+    const incomingEvents = prefetchedEvents ?? await this.client.readEvents({ ...request, afterSequence });
+    const latest = this.runs.get(snapshot.runId);
+    if (latest && (latest.revision ?? 0) > snapshot.revision) return latest;
 
     const cursor = this.cursors.get(snapshot.runId) ?? { lastSequence: afterSequence, eventIds: new Set<string>() };
     const unseenEvents = incomingEvents.filter((event) => !cursor.eventIds.has(event.eventId));
@@ -323,8 +337,9 @@ export class RunController {
     cursor.lastSequence = Math.max(afterSequence, ...incomingEvents.map((event) => event.sequenceNumber));
     this.cursors.set(snapshot.runId, cursor);
 
-    const next = toRunView(snapshot, artifacts, []);
-    next.events = mergeRunEvents(current?.events ?? [], unseenEvents);
+    const next = toRunView(snapshot, snapshot.artifacts ?? [], []);
+    if (!snapshot.artifacts && latest) next.artifacts = latest.artifacts;
+    next.events = mergeRunEvents(latest?.events ?? [], unseenEvents);
     next.conversation = foldLiveDelta(
       foldAssistantNotes(next.conversation, next.events),
       next.events,
@@ -334,6 +349,7 @@ export class RunController {
     // view carries its own session locator, so a refreshed run lands in
     // its owning scope without a per-session write gate.
     this.runs.set(snapshot.runId, next);
+    this.loadArtifacts(next);
     this.clearErrorFrom(`run:${snapshot.runId}`);
     this.emit();
     if (isLiveStatus(next.status)) this.startPollingIfLive(next);
@@ -341,13 +357,24 @@ export class RunController {
     return next;
   }
 
+  private loadArtifacts(view: RunView): void {
+    const { runId } = view;
+    this.client.listArtifacts(locator(view)).then(
+      items => ({ artifacts: mapArtifacts(items) }),
+      () => ({ artifactsUnavailable: true }),
+    ).then(update => {
+      if (this.runs.get(runId) !== view) return;
+      if ("artifacts" in update && !update.artifacts.length && !view.artifacts.length) return;
+      this.runs.set(runId, { ...view, ...update });
+      this.emit();
+    });
+  }
+
   private async hydrateRun(snapshot: RunSnapshot): Promise<{ view: RunView; cursor: CursorState }> {
     const request = locator(snapshot);
-    const [artifacts, events] = await Promise.all([
-      this.client.listArtifacts(request),
-      readAllEvents(this.client, request, -1),
-    ]);
-    const view = toRunView(snapshot, artifacts, events);
+    const events = await readAllEvents(this.client, request, -1);
+    const view = toRunView(snapshot, snapshot.artifacts ?? [], events);
+    if (!snapshot.artifacts) view.artifacts = this.runs.get(snapshot.runId)?.artifacts ?? [];
     this.projectRuntimeWorkflowIfMissing(view);
     const eventIds = new Set(events.map((event) => event.eventId));
     const lastSequence = events.at(-1)?.sequenceNumber ?? -1;
@@ -387,6 +414,11 @@ export class RunController {
           await this.refreshRun(runId, undefined, pushed);
         } catch {
           if (!running) break;
+          const latest = this.runs.get(runId);
+          if (latest && !latest.progressUnavailable) {
+            this.runs.set(runId, { ...latest, progressUnavailable: true });
+            this.emit();
+          }
           await new Promise((resolve) => globalThis.setTimeout(resolve, this.pollIntervalMs));
           if (!running) break;
           try { await this.refreshRun(runId); } catch { /* surfaced via setError */ }

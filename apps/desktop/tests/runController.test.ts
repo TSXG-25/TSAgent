@@ -465,3 +465,36 @@ test("a session page refresh keeps an explicitly opened older run and its cursor
   await controller.refreshRun("run-1");
   assert.equal(client.eventCursors.at(-1), 1);
 });
+
+test("C1 chat publishes admission, then events without waiting for artifacts", async () => {
+  const client = new FakeAgentServiceClient(null, []);
+  client.holdGetRun = true;
+  client.listArtifacts = () => new Promise(() => {});
+  const controller = new RunController(client);
+  controller.stopAllPolling();
+  const handle = await controller.startRun({ sessionId: identity.sessionId, requestText: "Read this", metadata: { chat_only: true } });
+  assert.equal(controller.getState().runs[0]?.request, "Read this");
+  assert.equal(handle.status, "pending");
+  client.releaseGetRun();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(controller.getState().runs[0]?.events.length, 1);
+  assert.equal(controller.getState().runs[0]?.status, "active");
+});
+
+test("accepted chat read failure can be refreshed without re-submission", async () => {
+  const client = new FakeAgentServiceClient(null, []);
+  const read = client.getRun.bind(client);
+  let writes = 0;
+  const submit = client.startRun.bind(client);
+  client.startRun = r => { writes++; return submit(r); };
+  client.getRun = async () => { throw new Error("offline"); };
+  const controller = new RunController(client);
+  controller.stopAllPolling();
+  const handle = await controller.startRun({ sessionId: identity.sessionId, requestText: "Read this", metadata: { chat_only: true } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(controller.getState().runs[0]?.progressUnavailable, true);
+  client.getRun = read;
+  await controller.refreshRun(handle.runId);
+  assert.equal(controller.getState().runs[0]?.status, "active");
+  assert.equal(writes, 1);
+});

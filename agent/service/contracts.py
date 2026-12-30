@@ -476,7 +476,7 @@ class StartRunRequest:
             topic = spec.get("public_topic", "")
             if not isinstance(topic, str) or len(topic) > 120:
                 raise ValueError("Expected a public topic up to 120 characters")
-            for option in ("research", "skills", "examples"):
+            for option in ("research", "skills", "examples", "reuse_research"):
                 if not isinstance(spec.get(option, False), bool):
                     raise ValueError(f"project_plan.{option} must be boolean")
             cloud = spec.get("flash_design_review", False)
@@ -485,7 +485,9 @@ class StartRunRequest:
             for role in ("planner", "coordinator"):
                 if role not in spec:
                     continue
-                if not cloud or spec[role] not in PROJECT_MODELS:
+                if role == "planner" and spec[role] == "local":
+                    continue
+                if (role == "coordinator" and not cloud) or spec[role] not in PROJECT_MODELS:
                     raise ValueError("Unknown or unauthorized project role")
                 if spec[role] != "deepseek-flash" and spec.get("allow_ogrouter") is not True:
                     raise ValueError("OGrouter requires explicit consent")
@@ -498,7 +500,10 @@ class StartRunRequest:
             topic = spec.get("public_topic", "")
             if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
                 raise ValueError("Research requires a public topic up to 200 characters")
-            for flag in ("allow_flash", "fresh"):
+            kinds = spec.get("query_kinds", ())
+            if not isinstance(kinds, (list, tuple)) or any(k not in ("mechanism", "skill", "project") for k in kinds):
+                raise ValueError("Invalid project research query kinds")
+            for flag in ("allow_flash", "fresh", "collaborative"):
                 if not isinstance(spec.get(flag, False), bool):
                     raise ValueError(f"{flag} must be boolean")
             goal_items = spec.get("goal_items", ())
@@ -953,7 +958,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
     workspace_id: str
     goal: str
     allowed_paths: tuple[str, ...]
-    verification_command: str
+    verification_command: str = ""
     aelia_managed: bool = False
     plan_run_id: str = ""
     clarifications: str = ""
@@ -966,7 +971,8 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
             raise ValueError("aelia_managed must be a boolean")
         object.__setattr__(self, "workspace_id", _required_identifier(self.workspace_id, "workspace_id"))
         _required_identifier(self.goal, "goal")
-        _required_identifier(self.verification_command, "verification_command")
+        if self.verification_command != "":
+            _required_identifier(self.verification_command, "verification_command")
         if not isinstance(self.allowed_paths, (tuple, list)) or not self.allowed_paths:
             raise ValueError("allowed_paths requires at least one repository-relative path")
         paths = tuple(PurePosixPath(_required_identifier(path, "allowed_path")) for path in self.allowed_paths)
@@ -978,7 +984,7 @@ class ConfirmWorkItemRequest(WorkItemLookupRequest):
     def from_dict(cls, value: Mapping[str, Any]) -> "ConfirmWorkItemRequest":
         return cls(
             value["tenant_id"], value["user_id"], value["request_id"], value["task_id"],
-            value["workspace_id"], value["goal"], value["allowed_paths"], value["verification_command"],
+            value["workspace_id"], value["goal"], value["allowed_paths"], value.get("verification_command", ""),
             value.get("aelia_managed", False), value.get("plan_run_id", ""), value.get("clarifications", ""),
         )
 
@@ -1192,6 +1198,7 @@ class WorkItemDeliverySummary(_ToDictMixin):
     cost_micro_cny: int = 0
     next_step: str = ""
     report_text: str = ""
+    prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -1211,7 +1218,7 @@ class WorkItemDetail:
     plan_status: str = ""
     plan_text: str = ""
     plan_prompt: str = ""
-    plan_options: dict[str, bool] = field(default_factory=dict)
+    plan_options: dict[str, bool | str] = field(default_factory=dict)
     plan_paths: tuple[str, ...] = ()
     plan_command: str = ""
     plan_questions: tuple[WorkItemPlanQuestion, ...] = ()

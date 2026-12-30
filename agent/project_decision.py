@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agent.flash_budget import Allocation
+
 Action = Literal["prototype", "investigate", "clarify", "rework", "deliver", "pause"]
 OWNERS = {"prototype": "programmer", "investigate": "researcher", "clarify": "user",
           "rework": "programmer", "deliver": "runtime", "pause": "runtime"}
@@ -84,7 +86,8 @@ def mechanical(context: DecisionInput) -> Decision:
                     evidence_refs=list(context.evidence), acceptance_ids=list(context.criteria))
 
 
-async def decide(context: DecisionInput, model: str, *, replay: bool = False) -> dict:
+async def decide(context: DecisionInput, model: str, *, replay: bool = False,
+                 allocation: Allocation | None = None) -> dict:
     from agent.project_cloud import ask
     options = context.options()
     inputs = dict(context.model_dump(), options=options)
@@ -99,7 +102,8 @@ async def decide(context: DecisionInput, model: str, *, replay: bool = False) ->
             "prototype 表示建议先做可回退小样，不能声称已完成。未出现候选前的视觉担忧随候选实测。"
             "investigate 仅用于缺失关键事实，clarify 仅用于用户必须裁决的分歧。"
             "按原编号引用 evidence 和 criteria，说明取舍和下一次可观察检查。只输出 JSON。",
-            inputs, stage="replay" if replay else "coordination", model=model, schema=schema, limit=1536)
+            inputs, stage="replay" if replay else "coordination", model=model, schema=schema, limit=1536,
+            allocation=allocation)
         decision = Decision.model_validate_json(raw)
     return {"input": inputs, "decision": decision.record(context), "receipt": receipt}
 

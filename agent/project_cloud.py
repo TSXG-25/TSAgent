@@ -40,7 +40,8 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     gateway = model in flash_budget.USD_CAPS
     key = api_key if api_key is not None else (os.getenv("OGROUTER_API_KEY") if gateway else llm.DEEPSEEK_API_KEY)
     if not key:
-        raise ValueError("Missing OGROUTER_API_KEY" if gateway else "Missing DeepSeek key")
+        missing = "Missing OGROUTER_API_KEY" if gateway else "Missing DeepSeek key"
+        raise ValueError(f"{missing}。请配置密钥，或改选本地千问并关闭云端独立复审。")
     headers = {"Authorization": f"Bearer {key}"}
     url = GATEWAY if gateway else llm.DEEPSEEK_BASE_URL
     # J7: blackhole memory content never leaves for a cloud endpoint
@@ -50,7 +51,18 @@ async def ask(system: str, data: dict, *, stage: str, model: str, schema: dict,
     text = json.dumps(data, ensure_ascii=False)
     # Bound the two messages by UTF-8 byte count plus envelope. Images have a
     # separate allowance; the trial caller caps the resolution before encoding.
-    inputs = len((system + text).encode()) + 1024 + (32768 if image else 0)
+    overhead = len(system.encode()) + 1024 + (32768 if image else 0)
+    inputs = overhead + len(text.encode())
+    if inputs > 120_000 and "项目节选" in data:
+        # Preserve requirements and research first. Shrink excerpts using actual wire bytes.
+        excerpts = dict(data["项目节选"])
+        while inputs > 120_000 and excerpts:
+            name = max(excerpts, key=lambda key: len(excerpts[key]))
+            excerpt = excerpts.pop(name)
+            if len(excerpt) > 1:
+                excerpts[name] = excerpt[:len(excerpt) // 2]
+            text = json.dumps({**data, "项目节选": excerpts}, ensure_ascii=False)
+            inputs = overhead + len(text.encode())
     if inputs > 120_000:
         raise ValueError("Project input exceeds limit")
     content: Any = text

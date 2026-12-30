@@ -126,6 +126,24 @@ export function toServiceArtifact(
   };
 }
 
+export function mapArtifacts(artifacts: ArtifactSummary[]): RunView["artifacts"] {
+  return artifacts.map((artifact) => ({
+    artifactId: artifact.artifactId,
+    path: artifact.displayName,
+    kind: artifact.type,
+    size: formatSize(artifact.size),
+    updatedAt: artifact.createdAt,
+    status: artifact.verified ? "verified" : artifact.exists ? "generated" : "pending",
+    reference: artifact.reference,
+    workspacePath: artifact.workspacePath,
+    digest: artifact.digest,
+    producer: artifact.producer
+      ? [artifact.producer.workflowId, artifact.producer.stageId].filter(Boolean).join(" / ")
+      : undefined,
+    createdRevision: artifact.createdRevision,
+  }));
+}
+
 export function toRunView(
   snapshot: RunSnapshot,
   artifacts: ArtifactSummary[],
@@ -155,21 +173,7 @@ export function toRunView(
     animation: snapshot.animation,
     writing: snapshot.writing,
     workflows: snapshot.workflows.map(mapWorkflow),
-    artifacts: artifacts.map((artifact) => ({
-      artifactId: artifact.artifactId,
-      path: artifact.displayName,
-      kind: artifact.type,
-      size: formatSize(artifact.size),
-      updatedAt: artifact.createdAt,
-      status: artifact.verified ? "verified" : artifact.exists ? "generated" : "pending",
-      reference: artifact.reference,
-      workspacePath: artifact.workspacePath,
-      digest: artifact.digest,
-      producer: artifact.producer
-        ? [artifact.producer.workflowId, artifact.producer.stageId].filter(Boolean).join(" / ")
-        : undefined,
-      createdRevision: artifact.createdRevision,
-    })),
+    artifacts: mapArtifacts(artifacts),
     events: events.map(toRunEventView),
     conversation: snapshot.conversation.map((message: ConversationMessageSnapshot) => ({ ...message })),
     output: snapshot.output

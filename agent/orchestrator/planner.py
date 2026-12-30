@@ -396,6 +396,7 @@ class PlannerStage:
                 collaborative=bool(spec.get("collaborative", False)),
                 max_collab_rounds=int(spec.get("max_collab_rounds", 3)),
                 fresh=spec.get("fresh", False),
+                query_kinds=tuple(spec.get("query_kinds") or ()),
             )
         if item_chat is not None and item_chat.plan_request is not None:
             spec = item_chat.plan_request

@@ -23,7 +23,7 @@ async def main():
         "程序员只允许在原 style 末尾追加以 #shop-screen 开头的平铺 CSS 规则，禁外部资源，不能拆分同一文本节点。"
         "霄独立负责原版与候选的截图、试玩、数字验证和结果对比，程序员不写测试或额外文件。")
     if not (root / "design.json").exists():
-        plan, receipt = await design(material, allow_flash=True, planner="kimi-k3", public_material=True)
+        plan, receipt = await design(material, planner="kimi-k3", public_material=True)
         save(root / "design.json", dict(material=material, result=plan.model_dump(), receipt=receipt))
     saved = read(root, "design.json")
     plan = Proposal.model_validate(saved["result"])

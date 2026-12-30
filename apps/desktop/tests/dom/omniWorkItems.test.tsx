@@ -36,6 +36,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   const mounted = mount();
   await screen.findByRole("link", { name: /Another idea/ });
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "  Repair search  " } });
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
   expect(button(t("wi.prepare")).hasAttribute("disabled")).toBe(true);
   await screen.findByRole("option", { name: /Project A/ });
   fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
@@ -188,7 +189,100 @@ async function brief(mount: () => void) {
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "Repair index" } });
 }
 
-test("preparation is optional, planning is mandatory and starts inside Work", async () => {
+test("Work defaults to Codex with a confirmed scope, an optional check and a reusable candidate", async () => {
+  const { service, mount } = await setup();
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  const dispatch = vi.spyOn(service, "startWorkItem");
+  const start = vi.spyOn(service, "startRun");
+  await brief(mount);
+  for (const label of [t("wi.researchOpt"), t("wi.planOpt")]) {
+    expect(screen.getByLabelText<HTMLInputElement>(label).checked).toBe(false);
+  }
+  expect(screen.queryByLabelText(t("wi.skillsOpt"))).toBeNull();
+  expect(screen.queryByLabelText(t("wi.planner"))).toBeNull();
+  const paths = screen.getByLabelText<HTMLTextAreaElement>(t("wi.paths"));
+  expect(paths.value).toBe(".");
+  fireEvent.change(paths, { target: { value: "  " } });
+  expect(button(t("wi.direct")).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(paths, { target: { value: "." } });
+  fireEvent.click(button(t("wi.direct")));
+  const delivery = await screen.findByLabelText(t("wi.deliveryCard"));
+  expect(delivery.textContent).toContain(t("wi.manual"));
+  expect(delivery.textContent).not.toContain(t("wi.passed"));
+  const [item] = await service.listWorkItems();
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    taskId: item!.taskId, workspaceId: "repo-a", goal: "Repair index", allowedPaths: ["."],
+    verificationCommand: "", aeliaManaged: false,
+  }));
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ approvedModel: "codex" }));
+  expect(start.mock.calls.some(([request]) => request.originPlanet === "sun")).toBe(false);
+  expect(button(t("wi.preview"))).toBeTruthy();
+  expect(button(t("wi.adopt"))).toBeTruthy();
+  const next = screen.getByLabelText(t("wi.followUp"));
+  for (const label of [t("wi.continueResearch"), t("wi.continuePlan")]) {
+    expect(screen.getByLabelText<HTMLInputElement>(label).checked).toBe(false);
+  }
+  fireEvent.change(next, { target: { value: "Fix sort order" } });
+  fireEvent.keyDown(next, { key: "Enter" });
+  await waitFor(() => expect(document.querySelector(".wi-attempt blockquote")?.textContent).toBe("Fix sort order"));
+  const { runs, verifications } = await service.getWorkItem(item!);
+  expect(runs[0]!.baseCommit).toBe(verifications[1]!.candidateCommit);
+  expect(verifications.map(v => v.command)).toEqual(["", ""]);
+  expect(confirm).toHaveBeenCalledTimes(1);
+});
+
+test.each(["direct", "plan"])("research alone shows the dossier and supports %s without repeating research", async action => {
+  const { service, mount } = await setup();
+  const start = vi.spyOn(service, "startRun");
+  const dispatch = vi.spyOn(service, "startWorkItem");
+  await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.researchOpt")));
+  fireEvent.click(screen.getByLabelText(t("wi.examplesOpt")));
+  fireEvent.click(button(t("wi.researchOnly")));
+  await screen.findByText("演示调研摘要 · Repair index");
+  expect(screen.getByText(t("wi.deliveryReport")).closest("details")?.open).toBe(false);
+  expect(dispatch).not.toHaveBeenCalled();
+  const [item] = await service.listWorkItems();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls[0]![0].metadata?.project_research).toMatchObject({
+    task_id: item!.taskId, collaborative: true, allow_flash: false, query_kinds: ["mechanism", "project"],
+  });
+  if (action === "direct") {
+    fireEvent.click(button(t("wi.direct")));
+    await screen.findByLabelText(t("wi.followUp"));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ taskId: item!.taskId, approvedModel: "codex" }));
+  } else {
+    fireEvent.click(button(t("wi.fromResearch")));
+    await screen.findByText(t("wi.reviewPlan"));
+    expect(start.mock.calls[1]![0].metadata?.project_plan).toMatchObject({
+      task_id: item!.taskId, planner: "deepseek-flash", reuse_research: true,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+  }
+  expect(start.mock.calls.filter(([req]) => req.metadata?.project_research)).toHaveLength(1);
+});
+
+test("a plan alone defaults to DeepSeek without independent review, a topic or a required check", async () => {
+  const { service, mount } = await setup();
+  const start = vi.spyOn(service, "startRun");
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
+  expect(screen.getByLabelText<HTMLSelectElement>(t("wi.planner")).value).toBe("deepseek-flash");
+  expect(screen.queryByLabelText(t("wi.planTopic"))).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>(t("wi.planFlash")).checked).toBe(false);
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(start.mock.calls[0]![0].metadata?.project_plan).toEqual({
+    task_id: expect.any(String), research: false, skills: false, examples: false, planner: "deepseek-flash",
+  });
+  fireEvent.change(screen.getByLabelText(t("wi.command")), { target: { value: " " } });
+  fireEvent.click(button(t("wi.confirmWork")));
+  await screen.findByLabelText(t("wi.followUp"));
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ planRunId: expect.any(String), verificationCommand: "" }));
+});
+
+test("research and DeepSeek planning share one Work request and wait for confirmation", async () => {
   const { service, mount, ctx } = await setup();
   const plan = vi.spyOn(service, "startRun");
   const run = vi.spyOn(service, "startWorkItem");
@@ -197,7 +291,8 @@ test("preparation is optional, planning is mandatory and starts inside Work", as
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: prompt } });
   fireEvent.click(screen.getByLabelText(t("wi.researchOpt")));
   fireEvent.click(screen.getByLabelText(t("wi.skillsOpt")));
-  fireEvent.click(button(t("wi.prepare")));
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
+  fireEvent.click(button(t("wi.researchPlan")));
   await screen.findByText(t("wi.reviewPlan"));
   const [item] = await service.listWorkItems();
   expect(document.querySelector(".wi-plan-body .md-h4")?.textContent).toBe("Plan");
@@ -206,7 +301,8 @@ test("preparation is optional, planning is mandatory and starts inside Work", as
   expect(screen.getByText(t("wi.planRun")).closest("details")?.querySelector("strong code")?.textContent).toBe("index");
   expect(ctx.openRun).not.toHaveBeenCalled();
   expect(plan).toHaveBeenCalledWith(expect.objectContaining({ sessionId: item!.sessionId, requestText: prompt,
-    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false } } }));
+    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, planner: "deepseek-flash" } } }));
+  expect(plan).toHaveBeenCalledTimes(1);
   expect(run).not.toHaveBeenCalled();
   fireEvent.click(button(t("wi.confirmWork")));
   await waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ approvedModel: "aelia" })));
@@ -216,8 +312,7 @@ test("improving a candidate uses its commit without adopting it", async () => {
   const { service, mount } = await setup();
   const adopt = vi.spyOn(service, "adoptWorkItemVersion");
   await brief(mount);
-  fireEvent.click(button(t("wi.prepare")));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
+  fireEvent.click(button(t("wi.direct")));
   fireEvent.click(await screen.findByRole("button", { name: t("wi.replan") }));
   fireEvent.change(screen.getByLabelText(t("wi.goal")), { target: { value: "Index titles too" } });
   fireEvent.click(button(t("wi.prepare")));
@@ -231,12 +326,11 @@ test("improving a candidate uses its commit without adopting it", async () => {
   expect(result.runs[0]!.baseCommit).toBe(result.verifications[1]!.candidateCommit);
 });
 
-test("editing an older request rewinds to its own base and requires a fresh plan", async () => {
+test("editing an older request rewinds to its own base with a fresh plan", async () => {
   const { service, mount } = await setup();
   const revise = vi.spyOn(service, "reviseWorkItemGoal");
   await brief(mount);
-  fireEvent.click(button(t("wi.prepare")));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
+  fireEvent.click(button(t("wi.direct")));
   fireEvent.click(await screen.findByRole("button", { name: t("wi.adopt") }));
   await screen.findByText(t("wi.adopted-base"));
   const [item] = await service.listWorkItems();
@@ -251,6 +345,7 @@ test("editing an older request rewinds to its own base and requires a fresh plan
   const changed = await service.getWorkItem(item!);
   expect(changed.item.adoptedVerificationRunId).toBeNull();
   expect(changed.item.verificationCommand).toBe("");
+  expect(changed.item.allowedPaths).toEqual([]);
   expect(changed.runs).toHaveLength(1);
   expect(changed.plan?.prompt).toBe("Index only headings");
 });
@@ -318,10 +413,11 @@ test("a saved candidate resumes verification without buying a coding attempt", a
   expect(screen.queryByText(t("wi.quota"))).toBeNull();
 });
 
-test("cloud roles are explicitly enabled and require a public topic", async () => {
+test("opting into an independent cloud review requires a public topic", async () => {
   const { service, mount } = await setup();
   const plan = vi.spyOn(service, "startRun");
   await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
   fireEvent.click(screen.getByLabelText(t("wi.planFlash")));
   expect(button(t("wi.prepare")).hasAttribute("disabled")).toBe(true);
   fireEvent.change(screen.getByLabelText(t("wi.planTopic")), { target: { value: "Index" } });
@@ -349,6 +445,7 @@ test("a rejected submission keeps the draft and retry does not duplicate Work", 
   const { service, mount } = await setup();
   vi.spyOn(service, "startRun").mockRejectedValueOnce(new Error("offline"));
   await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
   fireEvent.click(button(t("wi.prepare")));
   await screen.findByText("offline");
   expect((screen.getByLabelText(t("wi.idea")) as HTMLTextAreaElement).value).toBe("Repair index");
@@ -387,7 +484,7 @@ test.each([true, false])("Work shows the inline research report only when popula
   });
   mount(workItemLink(created.taskId));
   await screen.findByText(t("wi.projectInfo"));
-  expect(screen.queryByText(/已核验 4 条原文事实/)).toBeNull();
+  expect(screen.getByText(/已核验 4 条原文事实/).closest("details")).toBeNull();
   if (!populated) {
     expect(screen.queryByText(t("wi.deliveryReport"))).toBeNull();
     return;
@@ -479,7 +576,7 @@ test("Chat sends without a folder or a project plan", async () => {
   mount("/w/sun?tab=chat");
   fireEvent.change(screen.getByLabelText(t("sun.chat-hint")), { target: { value: "How is the weather?" } });
   fireEvent.click(button(t("composer.send-enter")));
-  await waitFor(() => expect(start).toHaveBeenCalledWith({ sessionId: "omni", requestText: "How is the weather?",
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ requestId: expect.any(String), sessionId: "omni", requestText: "How is the weather?",
     originPlanet: "sun", metadata: { chat_only: true } }));
   expect(list).not.toHaveBeenCalled();
   expect(screen.queryByLabelText(t("wi.repo"))).toBeNull();
@@ -520,7 +617,8 @@ test("Work shows all milestones, compact command groups, delivery and folded evi
     tenantId: run.tenantId, sessionId: run.sessionId, runId: run.runId, eventId: String(i),
     sequenceNumber: i + 1, eventType, payload, runRevision: 1, timestamp: run.createdAt,
   }))).mockResolvedValue([]);
-  const { container } = render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }} exitCode={0} />);
+  const { container } = render(<WorkItemResult ctx={ctx} attempt={{ ...run, status: "completed" }}
+    receipt={{ runId: run.runId, command: "pytest", exitCode: 0, baseCommit: "base", candidateCommit: "sha", checkedAt: "now" }} />);
   const card = await screen.findByLabelText(t("wi.deliveryCard"));
   expect(card.closest("details")).toBeNull();
   expect(screen.queryByText(t("wi.executor-exit", { code: "0" }))).toBeNull();
@@ -562,7 +660,8 @@ test.each(["failed", "cancelled", "timed_out"] as const)("Work shows %s without 
   const run = await service.getRun(await service.startRun({ sessionId: "item-demo", requestText: "Build" }));
   const output = { runId: run.runId, revision: 1, text: "**Next step**", evidenceIds: [], artifactIds: [], createdAt: "now" };
   vi.spyOn(service, "getRun").mockResolvedValue({ ...run, status, output });
-  render(<WorkItemResult ctx={ctx} attempt={{ ...run, status }} exitCode={status === "failed" ? 1 : undefined} />);
+  render(<WorkItemResult ctx={ctx} attempt={{ ...run, status }} receipt={status === "failed" ?
+    { runId: run.runId, command: "pytest", exitCode: 1, baseCommit: "base", candidateCommit: "sha", checkedAt: "now" } : undefined} />);
   const card = await screen.findByLabelText(t("wi.deliveryCard"));
   expect(card.textContent).toContain(t(status === "failed" ? "wi.failed" : status === "cancelled" ? "wi.stopped" : "status.timed_out"));
   expect(screen.getByText("Next step").tagName).toBe("STRONG");
@@ -588,8 +687,8 @@ test("Work rail switches projects and creates a Git subfolder without entering C
   expect((await screen.findByLabelText(t("wi.initGit")) as HTMLInputElement).checked).toBe(true);
   expect(create).toHaveBeenCalledWith("/mock", "New project");
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "Build" } });
-  fireEvent.click(button(t("wi.prepare")));
-  await screen.findByText(t("wi.reviewPlan"));
+  fireEvent.click(button(t("wi.direct")));
+  await screen.findByLabelText(t("wi.followUp"));
   expect(createWork).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "/mock/New project", initializeGit: true }));
   expect(ctx.selectSession).not.toHaveBeenCalled();
 });
@@ -633,6 +732,90 @@ test("Work continues directly, preserves drafts, lazily opens history and reveal
   await waitFor(() => expect(history.querySelector(".wi-delivery-card")).toBeTruthy());
 });
 
+test.each([false, true])("continuing with a plan uses the latest candidate and defers coding (research %s)", async research => {
+  const { service, mount } = await setup();
+  await brief(mount);
+  fireEvent.click(button(t("wi.direct")));
+  const input = await screen.findByLabelText(t("wi.followUp"));
+  const [item] = await service.listWorkItems();
+  const { verifications } = await service.getWorkItem(item!);
+  const revise = vi.spyOn(service, "reviseWorkItemGoal");
+  const start = vi.spyOn(service, "startRun");
+  const send = vi.spyOn(service, "continueWorkItem");
+  fireEvent.change(input, { target: { value: "Add a title" } });
+  if (research) fireEvent.click(screen.getByLabelText(t("wi.continueResearch")));
+  fireEvent.click(screen.getByLabelText(t("wi.continuePlan")));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText(t("wi.reviewPlan"));
+  expect(send).not.toHaveBeenCalled();
+  expect(revise).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    taskId: item!.taskId, workspaceId: "repo-a", newGoal: "Add a title", improveRunId: verifications[0]!.runId,
+  }));
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls[0]![0].metadata?.project_plan).toMatchObject({
+    task_id: item!.taskId, research, planner: "deepseek-flash",
+  });
+  const detail = await service.getWorkItem(item!);
+  expect(detail.item.allowedPaths).toEqual([]);
+  expect(detail.item.workingCommit).toBe(verifications[0]!.candidateCommit);
+  expect(detail.runs).toHaveLength(1);
+  await waitFor(() => expect(button(t("wi.confirmWork")).matches(":disabled")).toBe(false));
+  fireEvent.click(button(t("wi.confirmWork")));
+  expect((await screen.findByLabelText<HTMLTextAreaElement>(t("wi.followUp"))).value).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>(t("wi.continuePlan")).checked).toBe(false);
+  expect((await service.getWorkItem(item!)).runs[0]!.baseCommit).toBe(verifications[0]!.candidateCommit);
+});
+
+test("continuation research refreshes the dossier on completion, keeps the scope and preserves newer input", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Build a search page", workspaceId: "repo-a" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: item.originalText, workspaceId: "repo-a",
+    allowedPaths: ["src"], verificationCommand: "npm test" });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
+  const before = await service.getWorkItem(item);
+  const revise = vi.spyOn(service, "reviseWorkItemGoal");
+  const read = service.getWorkItem.bind(service);
+  let ended = false;
+  vi.spyOn(service, "getWorkItem").mockImplementation(async request => {
+    const detail = await read(request);
+    if (!ended) delete detail.delivery;
+    return detail;
+  });
+  const getRun = service.getRun.bind(service);
+  vi.spyOn(service, "getRun").mockImplementation(async request => {
+    const run = await getRun(request);
+    if (run.runId !== before.runs[0]!.runId && run.status === "completed") ended = true;
+    return run;
+  });
+  let accept!: () => void;
+  const delay = new Promise<void>(resolve => { accept = resolve; });
+  const launch = service.startRun.bind(service);
+  const start = vi.spyOn(service, "startRun").mockImplementationOnce(async request => {
+    await delay;
+    return launch(request);
+  });
+  mount(workItemLink(item.taskId));
+  const input = await screen.findByLabelText<HTMLTextAreaElement>(t("wi.followUp"));
+  fireEvent.change(input, { target: { value: "Compare indexes" } });
+  fireEvent.click(screen.getByLabelText(t("wi.continueResearch")));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  expect(start.mock.calls[0]![0].metadata?.project_research).toMatchObject({
+    task_id: item.taskId, collaborative: true, fresh: true, allow_flash: false, query_kinds: ["mechanism"],
+  });
+  fireEvent.change(input, { target: { value: "Keep typing" } });
+  await act(async () => { accept(); });
+  await screen.findByText("演示调研摘要 · Compare indexes");
+  expect(screen.getByLabelText<HTMLTextAreaElement>(t("wi.followUp")).value).toBe("Keep typing");
+  expect(screen.getByLabelText<HTMLInputElement>(t("wi.continueResearch")).checked).toBe(false);
+  expect(revise).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledTimes(1);
+  const after = await read(item);
+  expect(after.item.allowedPaths).toEqual(["src"]);
+  expect(after.item.verificationCommand).toBe("npm test");
+  expect(after.verifications).toEqual(before.verifications);
+});
+
 async function answeredPlan() {
   const { service, mount } = await setup();
   await service.updateSettings({ codexExternalAccess: false });
@@ -652,8 +835,11 @@ async function answeredPlan() {
   await screen.findByRole("option", { name: /Project A/ });
   fireEvent.change(screen.getByLabelText(t("wi.idea")), { target: { value: "New layout" } });
   fireEvent.change(screen.getByLabelText(t("wi.repo")), { target: { value: "repo-a" } });
+  fireEvent.click(screen.getByLabelText(t("wi.researchOpt")));
   fireEvent.click(screen.getByLabelText(t("wi.skillsOpt")));
-  fireEvent.click(button(t("wi.prepare")));
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
+  fireEvent.change(screen.getByLabelText(t("wi.planner")), { target: { value: "local" } });
+  fireEvent.click(button(t("wi.researchPlan")));
   await screen.findByText(t("wi.questions"));
   expect((screen.getByRole("radio", { name: /浅色/ }) as HTMLInputElement).checked).toBe(true);
   fireEvent.click(screen.getByRole("radio", { name: "深色" }));
@@ -697,10 +883,77 @@ test("research again saves the answers and opens a fresh plan without dispatchin
   });
   expect(start).toHaveBeenCalledExactlyOnceWith({
     sessionId: item!.sessionId, originPlanet: "sun", requestText: newGoal,
-    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, fresh: true } },
+    metadata: { project_plan: { task_id: item!.taskId, research: true, skills: true, examples: false, fresh: true, planner: "local" } },
   });
   expect((await read(item!)).item.goal).toBe(newGoal);
   expect(screen.queryByText(t("wi.questions"))).toBeNull();
   expect(confirm).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("W1 W2 keep the submitted request and confirmation visible until admission", async () => {
+  const { service, mount } = await setup();
+  const real = service.startRun.bind(service);
+  let release!: () => void;
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(service, "startRun").mockImplementationOnce(async r => { await delay; return real(r); });
+  vi.spyOn(service, "startWorkItem").mockImplementation(() => new Promise(() => {}));
+  await brief(mount);
+  fireEvent.click(screen.getByLabelText(t("wi.planOpt")));
+  fireEvent.click(button(t("wi.prepare")));
+  await screen.findByText(t("wi.requestPlan"));
+  release();
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.confirmWork") }));
+  await screen.findByText(t("wi.launching"));
+});
+
+test("W3 slow artifacts do not hold progress and their failure keeps evidence", async () => {
+  const { service, ctx } = await setup();
+  const handle = await service.startRun({ sessionId: "item-demo", requestText: "Build" });
+  let reject!: () => void;
+  vi.spyOn(service, "listArtifacts").mockImplementation(() => new Promise((_, fail) => { reject = () => fail(new Error("offline")); }));
+  vi.spyOn(service, "readEvents").mockResolvedValueOnce([{
+    ...handle, eventId: "p", sequenceNumber: 1, eventType: "project.progress", timestamp: "now",
+    runRevision: 1, payload: { stage: "prepared" },
+  }]).mockResolvedValue([]);
+  render(<WorkItemResult ctx={ctx} attempt={handle} />);
+  await screen.findByText(t("wi.prepared"));
+  reject();
+  await screen.findByText(t("wi.artifactError"));
+  expect(screen.getByText(t("wi.prepared"))).toBeTruthy();
+});
+
+test.each([
+  ["pending", "", "wi.waiting"], ["blocked", "prepared", "wi.block"], ["active", "trial", "wi.playing"],
+  ["active", "review", "wi.trialOutcome"], ["active", "candidate", "wi.candidateReady"],
+] as const)("Work header and rail agree for %s / %s", async (status, stage, key) => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Undo" });
+  await service.confirmWorkItem({ taskId: item.taskId, goal: "Undo", workspaceId: "repo-a", allowedPaths: ["."], verificationCommand: "pytest" });
+  await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
+  const detail = await service.getWorkItem(item);
+  const run = detail.runs[0]!;
+  const snapshot = await service.getRun(run);
+  detail.verifications = [];
+  detail.runs = [{ ...run, status, progress: { stage, calls: 0, files: [], plan: "", parent: "", commit: "", error: "", detail: "", retryAt: "" } }];
+  vi.spyOn(service, "getWorkItem").mockResolvedValue(detail);
+  vi.spyOn(service, "getRun").mockResolvedValue({ ...snapshot, status, output: undefined });
+  vi.spyOn(service, "readEvents").mockResolvedValue([]);
+  mount(workItemLink(item.taskId));
+  await waitFor(() => expect(document.querySelector(".wi-rail [aria-current=page] em")?.textContent).toBe(t(key)));
+  expect(document.querySelector(".wi-running-wave")?.textContent).toContain(t(key));
+});
+
+test("Chat shows one pending Work badge per task, excluding schedule failures", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "Undo" });
+  await service.requestWorkItemScope({ taskId: item.taskId });
+  mount("/w/sun?tab=chat");
+  expect((await screen.findByLabelText(t("wi.awaitDecision"))).textContent).toContain("1");
+});
+
+test("a candidate without a check never promises verification", async () => {
+  const { stageLabel } = await import("../../src/workspaces/sun/workItemStatus");
+  expect(stageLabel("candidate", "")).toBe(t("wi.trialWaiting"));
+  expect(stageLabel("verifying", "pytest")).toBe(t("wi.verifyNow"));
 });

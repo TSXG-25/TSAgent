@@ -762,6 +762,9 @@ def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, cas
                 assert "SKILL.md" not in git(project, "ls-tree", "-r", draft["commit"])
             elif case == "dispatch":
                 assert done["status"] == "COMPLETED", done
+                stages = [e["payload"]["stage"] for e in events if e["event_type"] == "project.progress"]
+                assert stages.index("baseline_check") < stages.index("prepared")
+                assert stages.index("candidate") < stages.index("verifying")
                 assert kinds.index("project.assignment") < kinds.index("codex_event")
                 assert events[-1]["payload"]["reasoning_effort"] == "max"
                 repair = dict(request, request_id="visual", feedback_run_id=handle["run_id"],
@@ -939,7 +942,7 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
         frames.append((html,prior))
         return {"complete":True,"evidence":{}}, {"seed":{"finding":html.decode()}}, "fix","FIX-LAYOUT"
 
-    async def ask(system, data, *, stage, schema):
+    async def ask(system, data, *, stage, schema, allocation=None):
         stages.append(stage)
         if stage == "flash_research":
             return research_reply(), {}
@@ -1339,8 +1342,104 @@ async def test_work_requires_git_and_preserves_local_files(tmp_path, project):
         assert not item["scope_requested"]
         assert store.session_workspace_id(TENANT, item["session_id"]) == "new"
         rejected = await rpc(dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="new",
-                             goal="skip planning", allowed_paths=["src"], verification_command="python -V")
+                             goal="skip planning", allowed_paths=[], verification_command="python -V")
         assert not rejected["ok"] and not store.list_work_item_runs(TENANT, item["task_id"])
+        confirmed = await rpc(dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="new",
+                              goal="skip planning", allowed_paths=["src"], verification_command="python -V")
+        assert confirmed["result"]["allowed_paths"] == ["src"]
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+async def test_direct_without_command_keeps_candidate_evidence_and_history(tmp_path, project, monkeypatch):
+    from agent.service import codex_work_item as executor
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("direct work without a command must bypass planning, failure recall and host checks")
+
+    monkeypatch.setattr(executor, "verify_baseline_check", unexpected)
+    monkeypatch.setattr(executor, "_verify", unexpected)
+    monkeypatch.setattr("agent.memory.long_term.recall_failure_lessons", unexpected)
+    monkeypatch.setattr("agent.project_planning.decide_assignment", unexpected)
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", workspace_id="project", original_text="produce v2"))["result"]
+        task = item["task_id"]
+        scope = dict(task_id=task, workspace_id="project", goal=item["original_text"], allowed_paths=["."])
+        approved = (await rpc(dispatcher, "confirm_work_item", **scope))["result"]
+        assert approved["allowed_paths"] == ["."] and approved["verification_command"] == ""
+        assert not store.list_pending_work_item_actions(TENANT, USER, 10)
+        assert not (await rpc(dispatcher, "work_item_next_action", task_id=task))["result"]["waiting_decision"]
+
+        def previous(source, tenant, task_id):
+            assert (source.path, tenant, task_id) == (store.path, TENANT, task)
+            return {
+                "recommendations": [{"decision": "保留历史", "rationale": "password=ABCDEF", "verify_check": "查版本" * 500}],
+                "accepted_facts": [{"fact": "文件有换行 sk-12345678901234567890 " + "例" * 3000}],
+            }
+
+        stub = tmp_path / "bin/codex"
+        stub.write_text(stub.read_text().replace("prompt = sys.stdin.read()", f"""prompt = sys.stdin.read()
+Path({str(tmp_path / 'prompt')!r}).write_text(prompt)"""))
+        with monkeypatch.context() as patch:
+            patch.setattr("agent.project_planning.prior_research_for_item", previous)
+            first = await start(dispatcher, item, "no-command")
+            result = await stopped_run(dispatcher, first)
+        assert result["status"] == "COMPLETED", result
+        prompt = (tmp_path / "prompt").read_text()
+        assert "未设置宿主离线核验命令" in prompt and "自行验证" in prompt
+        summary = prompt[prompt.index("已有调研"):]
+        assert len(summary) <= 2500 and "保留历史" in summary and "文件有换行" in summary
+        assert "ABCDEF" not in summary and "sk-12345678901234567890" not in summary
+        assert "未配置宿主独立核验命令" in result["output"]["text"] and "独立核验通过" not in result["output"]["text"]
+        run = first["run_id"]
+        receipt = store.get_work_item_verification(TENANT, task, run)
+        assert receipt.command == "" and receipt.exit_code == 0
+        assert git(project, "rev-parse", f"item/{task}/{run}") == receipt.candidate_commit
+        evidence = (await _terminal_payload(dispatcher, first))["continuation"]["workspace_changes"]
+        assert "+v2" in evidence["diff"]["app.txt"]
+        assert "待人工验收" in (await rpc(dispatcher, "work_item_next_action", task_id=task))["result"]["next_action"]
+        preview = await rpc(dispatcher, "preview_work_item_version", task_id=task, run_id=run)
+        assert (Path(preview["result"]["path"]) / "app.txt").read_text().strip() == "v2"
+        assert (project / "app.txt").read_text().strip() == "v1"
+
+        second = await rpc(dispatcher, "continue_work_item", task_id=task, instruction="FIX-LAYOUT")
+        assert (await stopped_run(dispatcher, second["result"]))["status"] == "COMPLETED"
+        next_run = second["result"]["run_id"]
+        assert store.get_work_item_verification(TENANT, task, next_run).base_commit == receipt.candidate_commit
+        assert store.get_work_item(TENANT, USER, task).working_commit == receipt.candidate_commit
+        adopted = await rpc(dispatcher, "adopt_work_item_version", task_id=task, verification_run_id=next_run,
+                            apply_to_workspace=True)
+        assert adopted["ok"] and (project / "app.txt").read_text().strip() == "v4"
+        revised = await rpc(dispatcher, "revise_work_item_goal", task_id=task, workspace_id="project",
+                            new_goal="edit second", rewind_run_id=next_run)
+        assert revised["result"]["working_commit"] == receipt.candidate_commit
+        assert not revised["result"]["allowed_paths"]
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+async def test_goal_update_revokes_only_changed_scope(tmp_path, project):
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="scope", workspace_id="project"))["result"]
+        task = item["task_id"]
+        approved = await rpc(dispatcher, "confirm_work_item", task_id=task, workspace_id="project", goal="scope",
+                             allowed_paths=["app.txt"], aelia_managed=True, verification_command="")
+        assert approved["ok"]
+        unchanged = store.update_work_item(TENANT, USER, task, goal="scope", next_step="note")
+        assert unchanged.allowed_paths == ("app.txt",) and unchanged.aelia_managed
+        assert not store.list_pending_work_item_actions(TENANT, USER, 10)
+        changed = store.update_work_item(TENANT, USER, task, goal="revised", next_step="")
+        assert not changed.allowed_paths and not changed.aelia_managed and not changed.verification_command
+        assert store.list_pending_work_item_actions(TENANT, USER, 10)[0]["kind"] == "work_item_scope"
+        assert not (await rpc(dispatcher, "start_work_item", task_id=task, approved_model="codex"))["ok"]
     finally:
         await dispatcher.close()
         store.close()
@@ -1640,16 +1739,17 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
         store.upsert_workspace(TENANT, "project", path=str(project))
         item = (await rpc(dispatcher, "create_work_item", original_text="produce v2", workspace_id="project"))["result"]
         tid = item["task_id"]
-        spec = dict(task_id=tid, research=False, skills=False, examples=False)
+        spec = dict(task_id=tid, research=False, skills=False, examples=False, planner="local")
         plan = await rpc(dispatcher, "start_run", request_text="produce v2", session_id=item["session_id"],
                          origin_planet="sun", metadata={"project_plan": spec})
         final = await stopped_run(dispatcher, plan["result"])
         assert final["status"] == "COMPLETED", final
         detail = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
         assert detail["plan_questions"] == [question]
+        assert detail["plan_options"]["planner"] == "local"
         assert question["question"] not in detail["plan_text"]
         scope = dict(task_id=tid, workspace_id="project", allowed_paths=detail["plan_paths"],
-                     verification_command=detail["plan_command"], plan_run_id=detail["plan_run_id"],
+                     verification_command="", plan_run_id=detail["plan_run_id"],
                      aelia_managed=True, clarifications="  " + answers + "  ")
         rejected = await rpc(dispatcher, "confirm_work_item", goal=detail["plan_text"] + " changed", **scope)
         assert not rejected["ok"] and "确认当前方案" in rejected["error"]["message"]
@@ -1658,6 +1758,7 @@ async def test_confirmed_questions_dispatch_without_second_plan(tmp_path, projec
         started = await rpc(dispatcher, "start_work_item", task_id=tid, approved_model="aelia")
         result = await stopped_run(dispatcher, started["result"])
         assert result["status"] == "COMPLETED", result
+        assert "未配置宿主独立核验命令" in result["output"]["text"]
         assert stages == ["plan"]
     finally:
         await dispatcher.close()

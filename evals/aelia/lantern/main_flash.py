@@ -26,7 +26,7 @@ async def main(root):
             context = dict(material)
             if (root/"feedback.json").exists():
                 context["返工要求"] = json.loads((root/"feedback.json").read_text())
-            result, receipt = await design(context, allow_flash=True)
+            result, receipt = await design(context, planner=DEEPSEEK_MODEL)
         else:
             plan = json.loads((root/"design.json").read_text())["result"]
             result, receipt = await review_design(material, plan)

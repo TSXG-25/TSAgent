@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { SCENES } from "../../app/scenes";
 import { WorkspaceFrame } from "../../design-system/WorkspaceFrame";
@@ -10,29 +10,38 @@ import RunThread from "./RunThread";
 import PendingPanel from "./PendingPanel";
 import { WorkBrief, WorkItemList, WorkItemPage } from "./WorkItems";
 import { useSunSessions } from "./useSunSessions";
+import { useInboxQuery } from "./useInboxQuery";
+import { isWorkItemSession } from "../../app/sessionWorkspace";
 import "./Chat.css";
 
-function OmniTabs({ chat }: { chat: boolean }) {
+function OmniTabs({ chat, count = 0 }: { chat: boolean; count?: number }) {
   return <nav className="wi-tabs" aria-label={t("wi.omni-views")}>
-    <Link to="/w/sun" aria-current={!chat ? "page" : undefined}>Work</Link>
+    <Link to="/w/sun" aria-current={!chat ? "page" : undefined}>Work{count > 0 && <small aria-label={t("wi.awaitDecision")}> · {count}</small>}</Link>
     <Link to="/w/sun?tab=chat" aria-current={chat ? "page" : undefined}>Chat</Link>
   </nav>;
 }
 
 function Chat({ ctx }: { ctx: RunCtx }) {
+  const { service, sessionId } = ctx;
+  const query = useCallback(() => service.listPendingItems({ sessionId }), [service, sessionId]);
+  const { data } = useInboxQuery(query, 10_000, 0);
+  const pending = new Set(data?.map(item => item.taskId).filter(Boolean));
+  for (const run of ctx.runs) {
+    if (run.status === "blocked" && run.taskId && isWorkItemSession(run.sessionId)) pending.add(run.taskId);
+  }
   const { sessions, refresh, newSession, titleOf, viewRun } = useSunSessions(ctx);
   return <>
     <SessionRail ctx={ctx} sessions={sessions} titleOf={titleOf}
       onNewSession={newSession} onSessionsChanged={refresh} />
     <main className="omni-col omni-chat">
-      <OmniTabs chat />
+      <OmniTabs chat count={pending.size} />
       <RunThread key={ctx.sessionId} ctx={ctx} viewRun={viewRun} />
     </main>
   </>;
 }
 
 function Work({ ctx, taskId, attempt }: { ctx: RunCtx; taskId: string | null; attempt: string | null }) {
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState("");
   const [revision, setRevision] = useState(0);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const { service, sessionId } = ctx;

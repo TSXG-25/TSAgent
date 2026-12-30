@@ -1,21 +1,64 @@
+import { LastUpdate } from "./LastUpdate";
 import { isWorkItemSession } from "../../app/sessionWorkspace";
 import { useEffect, useRef, useState } from "react";
 import { Icon, MarkdownText, rel } from "../../app/ui";
 import { t } from "../../app/i18n";
-import { draftKey, useDraft, clearDraftIfUnchanged } from "../../app/draftStore";
+import { draftKey, useDraft, loadDraft, saveDraft } from "../../app/draftStore";
 import { runAttachments } from "../../app/runAttachments";
 import { useScrollFollow } from "../../app/useScrollFollow";
 import type { RunCtx } from "../../app/runCtx";
 import type { RunView } from "../../types";
 import OmniLanding from "./OmniLanding";
 
+function ChatActivity({ run, stopping, refresh }: { run: RunView; stopping: boolean; refresh: () => void }) {
+  const toolLabels: Record<string, string> = {
+    "browser.navigate": t("chat.openWeb"), "browser.snapshot": t("chat.readWeb"),
+    browser_navigate: t("chat.openWeb"), browser_snapshot: t("chat.readWeb"),
+    web_fetch: t("chat.readWeb"), web_search: t("chat.searchWeb"),
+  };
+  const steps = new Map<string, { label: string; result?: string }>();
+  for (const { eventType, payload } of run.events) {
+    if (!payload) continue;
+    const id = String(payload.task_id);
+    if (eventType === "task_started") {
+      const target = String(payload.target || "").split(/[?#]/)[0];
+      const tool = String(payload.tool || payload.verb || "");
+      steps.set(id, { label: [toolLabels[tool] || tool, target].filter(Boolean).join(" · ") });
+    } else if (eventType === "task_completed") {
+      const step = steps.get(id);
+      if (step) step.result = payload.status === "succeeded" ? t("chat.done") : t("chat.failed");
+    }
+  }
+  const history = [...steps.values()];
+  const current = history.filter(step => !step.result).at(-1);
+  const last = history.at(-1);
+  const status = run.status === "cancelled" ? t("chat.stopped")
+    : stopping || run.status === "cancelling" ? t("chat.stopping")
+    : run.progressUnavailable ? t("chat.read")
+    : run.status === "blocked" ? run.failure?.message || t("wi.block")
+    : run.status === "pending" ? t("wi.waiting")
+    : run.status === "active" ? current ? t("chat.working") + " · " + current.label
+      : last?.result ? last.label + " · " + last.result : t("chat.wait")
+    : !run.output && !run.failure && ["timed_out", "failed"].includes(run.status) ? t("chat.failed") : "";
+  return <>{status && <div className="omni-feedback" role="status">{status}
+    {run.progressUnavailable && <button className="btn compact" onClick={refresh}>{t("chat.refresh")}</button>}
+  </div>}
+  {["pending", "active", "cancelling"].includes(run.status) && <LastUpdate run={run} />}
+  {history.length > 0 && <details className="omni-feedback"><summary>{t("chat.progress")} · {history.length}</summary>
+    {history.map((step, i) => <div key={i}>{step.label} · {step.result || "—"}</div>)}
+  </details>}</>;
+}
+
 export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: RunView }) {
   const { service, sessionId, runs } = ctx;
   const key = draftKey(service.identity.tenantId, sessionId, "chat");
   const [draft, setDraft] = useDraft(key);
   const [edit, setEdit] = useState<{ id: string; text: string }>();
-  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<{ id: string; text: string }>();
+  const sending = !!pending;
+  const [stopping, setStopping] = useState("");
   const [error, setError] = useState("");
+  const [unsent, setUnsent] = useState("");
   const active = runs.find(r => r.sessionId === sessionId && ["active", "pending", "cancelling"].includes(r.status));
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -23,17 +66,25 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
   async function send(revision = false) {
     const text = (revision ? edit!.text : draft.text).trim();
     if (!text || sending || active) return;
-    setSending(true); setError("");
+    const requestId = crypto.randomUUID();
+    setPending({ id: requestId, text }); setError(""); setUnsent("");
+    if (!revision) setDraft({ text: "", files: [] });
     try {
       const target = revision ? (await service.createSession({
         sessionId: "session-sun-" + crypto.randomUUID(), planet: "sun", forkBeforeRunId: edit!.id,
       })).sessionId : sessionId;
-      await ctx.controller.startRun({ sessionId: target, requestText: text, originPlanet: "sun", metadata: { chat_only: true } });
+      await ctx.controller.startRun({ requestId, sessionId: target, requestText: text, originPlanet: "sun", metadata: { chat_only: true } });
       if (revision) {
         if (mounted.current) ctx.selectSession(target);
-      } else clearDraftIfUnchanged(key, draft);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setSending(false); }
+      }
+    } catch (e) {
+      if (!revision) {
+        const current = loadDraft(key);
+        if (current.text) setUnsent(draft.text);
+        else saveDraft(key, draft);
+      }
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setPending(undefined); }
   }
   const previewSeq = useRef(0);
   const [artPreview, setArtPreview] = useState<{ id: string; text: string; stale: boolean; result: string } | null>(null);
@@ -44,7 +95,7 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
 
   return <>
     <div className="omni-thread3" onScroll={thread.onScroll} ref={thread.ref}>
-      {!viewRun && <OmniLanding />}
+      {!viewRun && !pending && !draft.text && <OmniLanding onExample={text => setDraft({ ...draft, text })} />}
       {runs.filter((r) => r.sessionId === sessionId && !isWorkItemSession(r.sessionId))
         .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
         .map((r) => {
@@ -78,6 +129,9 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
               )}
             </article>
           )}
+          {(!showLive || stopping === r.runId || r.progressUnavailable) && <ChatActivity run={r} stopping={stopping === r.runId}
+            refresh={() => void ctx.controller.refreshRun(r.runId, sessionId).catch(ctx.reportError)} />}
+          {r.artifactsUnavailable && <small>{t("wi.artifactError")}</small>}
           {showLive && (
             <article className="msg3 assistant">
               <div className="msg3-head"><span>霄</span><time></time></div>
@@ -94,6 +148,10 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
         </div>
         );
       })}
+      {pending && !runs.some(r => r.requestId === pending.id) && <article className="msg3 user">
+        <div className="msg3-body">{pending.text}</div>
+        <small role="status">{t("chat.sending")}</small>
+      </article>}
       {/* TASK OUTPUTS — shown for completed/failed/cancelled alike;
           preview rides the existing readArtifact contract; references
           stay opaque (artifactId copied, paths never concatenated) */}
@@ -146,13 +204,17 @@ export default function RunThread({ ctx, viewRun }: { ctx: RunCtx; viewRun?: Run
     </div>
     <form className="chat-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
       {error && <p role="alert">{error}</p>}
+      {unsent && <details><summary>{t("chat.unsent")}</summary>{unsent}</details>}
       <textarea aria-label={t("sun.chat-hint")} placeholder={t("sun.chat-hint")} rows={2} value={draft.text}
         onChange={e => setDraft({ ...draft, text: e.target.value })}
         onKeyDown={e => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
         }} />
-      {active ? <button type="button" className="btn secondary" disabled={active.status === "cancelling"}
-        onClick={() => void ctx.controller.cancelRun(active.runId).catch(ctx.reportError)}>{t("composer.stop")}</button>
+      {active ? <button type="button" className="btn secondary" disabled={!!stopping || active.status === "cancelling"}
+        onClick={() => {
+          setStopping(active.runId);
+          void ctx.controller.cancelRun(active.runId).catch(ctx.reportError).finally(() => setStopping(""));
+        }}>{t("composer.stop")}</button>
         : <button className="btn primary" aria-label={t("composer.send-enter")} disabled={sending || !draft.text.trim() || !sessionId}>
           <Icon name="send" size={16} /></button>}
     </form>

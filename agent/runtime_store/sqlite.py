@@ -2173,7 +2173,7 @@ class SqliteRuntimeStore:
     def begin_work_item_plan(self, tenant_id: str, user_id: str, task_id: str, run_id: str) -> WorkItemRecord:
         with self._write_transaction() as connection:
             item = self._read_work_item(connection, tenant_id, user_id, task_id)
-            if item.repository_root and not item.verification_command:
+            if item.repository_root and not item.allowed_paths:
                 connection.execute(
                     """UPDATE work_items SET scope_requested=1, goal=CASE WHEN goal='' THEN original_text ELSE goal END
                        WHERE tenant_id=? AND task_id=?""", (tenant_id, task_id),
@@ -2244,18 +2244,19 @@ class SqliteRuntimeStore:
             if draft_if_empty:
                 # Research must never replace an edit, clear a note or revoke confirmed scope.
                 item = self._read_work_item(connection, tenant_id, user_id, task_id)
-                if item.goal.strip() or item.verification_command:
+                if item.goal.strip() or item.allowed_paths:
                     return item
                 next_step = item.next_step
             connection.execute(
                 """
                 UPDATE work_items SET
                     aelia_managed = CASE WHEN goal = ? THEN aelia_managed ELSE 0 END,
+                    allowed_paths_json = CASE WHEN goal = ? THEN allowed_paths_json ELSE '[]' END,
                     verification_command = CASE WHEN goal = ? THEN verification_command ELSE '' END,
                     goal = ?, next_step = ?, updated_at = ?
                 WHERE tenant_id = ? AND user_id = ? AND task_id = ?
                 """,
-                (goal, goal, goal, next_step, _now(), tenant_id, user_id, task_id),
+                (goal, goal, goal, goal, next_step, _now(), tenant_id, user_id, task_id),
             )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
@@ -2521,7 +2522,7 @@ class SqliteRuntimeStore:
                        item.original_text AS title, item.updated_at AS created_at
                 FROM owned AS item JOIN task_heads AS task
                   ON task.tenant_id = :tenant AND task.task_id = item.task_id
-                WHERE item.scope_requested = 1 AND item.verification_command = ''
+                WHERE item.scope_requested = 1 AND item.allowed_paths_json = '[]'
                 UNION ALL
                 SELECT 'work_item_result', item.task_id, run.session_id, run.run_id,
                        item.original_text, run.updated_at

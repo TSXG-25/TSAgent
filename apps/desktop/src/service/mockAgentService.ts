@@ -551,7 +551,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
 
   async updateWorkItem({ taskId, goal, nextStep }: WorkItemLookup & { goal: string; nextStep: string }) {
     const { item } = this.workItem(taskId);
-    if (goal !== item.goal) { item.verificationCommand = ""; item.aeliaManaged = false; }
+    if (goal !== item.goal) { item.allowedPaths = []; item.verificationCommand = ""; item.aeliaManaged = false; }
     Object.assign(item, { goal, nextStep, updatedAt: new Date().toISOString() });
     return clone(item);
   }
@@ -570,14 +570,14 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     Object.assign(item, {
       scopeRequested: true, aeliaManaged: request.aeliaManaged ?? false, repositoryRoot: path, workspaceId: request.workspaceId, baselineCommit: item.baselineCommit || "mock-baseline",
       goal: request.goal + (request.clarifications?.trim() ? "\n\n### 用户开工前确认\n" + request.clarifications.trim() : ""),
-      allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand, updatedAt: new Date().toISOString(),
+      allowedPaths: [...request.allowedPaths], verificationCommand: request.verificationCommand ?? "", updatedAt: new Date().toISOString(),
     });
     return clone(item);
   }
 
   async startWorkItem({ taskId, requestId, resumeRunId, trialRunId, verificationCommand }: WorkItemDispatch) {
     const { item, runs, verifications } = this.workItem(taskId);
-    if (!item.verificationCommand) throw clientError("INVALID_REQUEST", "Confirm scope first");
+    if (!item.allowedPaths.length) throw clientError("INVALID_REQUEST", "Confirm scope first");
     const source = runs.find(r => r.runId === resumeRunId);
     if (trialRunId || source?.progress?.trial) throw clientError("INVALID_REQUEST", "Desktop trials require a real Mini sidecar");
     const receipt = verifications.find(v => v.runId === resumeRunId);
@@ -594,7 +594,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     if (verificationCommand) item.verificationCommand = verificationCommand;
     const baseCommit = receipt?.baseCommit || workingCommit || verifications.find(v => v.runId === adoptedVerificationRunId)?.candidateCommit || item.baselineCommit;
     const candidateCommit = candidate || `mock-${handle.runId}`;
-    const output = "Mock verification";
+    const output = item.verificationCommand ? "Mock verification" : "Mock candidate";
     snapshot.status = "completed";
     snapshot.updatedAt = now;
     snapshot.output = { runId: handle.runId, revision: 1, text: output, evidenceIds: [], artifactIds: [], createdAt: now };
@@ -663,7 +663,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
       const repo = this.workspaces.find(w => w.workspaceId === workspaceId);
       if (!repo) throw clientError("INVALID_REQUEST", "Select a project");
       Object.assign(item, { workspaceId, repositoryRoot: repo.path, baselineCommit: "mock-baseline",
-        aeliaManaged: false, verificationCommand: "", scopeRequested: true });
+        allowedPaths: [], aeliaManaged: false, verificationCommand: "", scopeRequested: true });
       delete detail.plan;
     }
     if (rewindRunId) {
@@ -682,10 +682,10 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     const active = runs[0] && ["created", "running"].includes(runs[0].status);
     if (active) return { taskId, status: "running", nextAction: "霄正在执行当前步骤", waitingDecision: false, options: [] };
     if (!item.scopeRequested) return { taskId, status: "waiting_user", nextAction: "等你决定是否开工：点「开始」进入范围确认，未启动不花钱", waitingDecision: true, options: ["start"] };
-    if (!item.verificationCommand) return { taskId, status: "waiting_user", nextAction: "等你确认执行范围：请确认项目仓库、允许修改路径与独立核验命令", waitingDecision: true, options: ["confirm_scope"] };
+    if (!item.allowedPaths.length) return { taskId, status: "waiting_user", nextAction: "等你确认执行范围：请确认项目仓库和允许修改路径", waitingDecision: true, options: ["confirm_scope"] };
     const latest = verifications[0];
     if (latest && latest.exitCode === 0 && item.adoptedVerificationRunId !== latest.runId) {
-      return { taskId, status: "waiting_user", nextAction: `等你决定是否采用新版本：候选提交 ${latest.candidateCommit.slice(0, 12)} 已通过核验`, waitingDecision: true, options: ["adopt", "continue_adjust"] };
+      return { taskId, status: "waiting_user", nextAction: `等你决定是否采用新版本：候选提交 ${latest.candidateCommit.slice(0, 12)} ${latest.command ? "已通过核验" : "待人工验收"}`, waitingDecision: true, options: ["adopt", "continue_adjust"] };
     }
     return { taskId, status: "working", nextAction: item.nextStep || "等待派发下一步", waitingDecision: false, options: [] };
   }
@@ -1250,7 +1250,7 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     for (const { item, runs } of this.workItems.values()) {
       const base = { taskId: item.taskId, sessionId: item.sessionId, runId: "", title: item.originalText,
         detail: "", approvalId: "", scheduleId: "", fireId: "", planet: "sun", createdAt: item.updatedAt };
-      if (item.scopeRequested && !item.verificationCommand) decisions.push({ ...base, kind: "work_item_scope" });
+      if (item.scopeRequested && !item.allowedPaths.length) decisions.push({ ...base, kind: "work_item_scope" });
       for (const run of runs) {
         if (["completed", "failed", "timed_out", "cancelled"].includes(run.status) && !this.reviewedResults.has(run.runId)) {
           decisions.push({ ...base, kind: "work_item_result", runId: run.runId, sessionId: run.sessionId, createdAt: run.updatedAt });
@@ -1428,9 +1428,23 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     if (spec && typeof spec === "object" && !Array.isArray(spec)) {
       const detail = this.workItem(String(spec.task_id));
       snapshot.status = "completed";
+      detail.item.scopeRequested = true;
       detail.plan = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
         text: request.requestText + "\n\n演示方案 · 修改项目并独立核验", prompt: request.requestText,
-        paths: ["."], command: "npm test", questions: [], options: { research: !!spec.research, skills: !!spec.skills, examples: !!spec.examples } };
+        paths: ["."], command: "npm test", questions: [], options: Object.fromEntries(
+          Object.entries(spec).filter((entry): entry is [string, string | boolean] =>
+            entry[0] !== "task_id" && (typeof entry[1] === "string" || typeof entry[1] === "boolean")),
+        ) };
+    }
+    const research = request.metadata?.project_research as Record<string, unknown> | undefined;
+    if (research) {
+      const detail = this.workItem(String(research.task_id));
+      snapshot.status = "completed";
+      detail.delivery = { runId: snapshot.runId, sessionId: request.sessionId, status: "completed",
+        prompt: request.requestText, summary: "演示调研摘要 · " + request.requestText,
+        factsCount: 1, skillsCount: 0, gaps: [], costMicroCny: 0, nextStep: "",
+        reportText: "演示调研报告 · " + request.requestText };
+
     }
     snapshot.taskId = request.taskId || `task-${snapshot.runId}`;
     snapshot.originPlanet = request.originPlanet ?? "";

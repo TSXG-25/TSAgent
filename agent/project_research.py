@@ -902,23 +902,38 @@ class ModelOutputError(ValueError):
     """The answer violates the current request's output contract."""
 
 
-async def correct_local_output(request, data):
-    """Give the local model a single correction turn, without repeating tool effects."""
+async def correct_model_output(request, data, *, parse=None, calls=None):
+    """Give the model a single correction turn, without repeating tool effects."""
     for attempt in (1, 2):
         try:
             answer, receipt = await request(data)
+            if attempt == 2:
+                receipt = dict(receipt, corrected_after=data["上次失败"])
+            if calls is not None:
+                calls.append(receipt)
+            if parse is not None:
+                answer = parse(answer)
         except (ValidationError, local_qwen.IncompleteResponse, ModelOutputError, json.JSONDecodeError) as error:
             if isinstance(error, ValidationError):
-                detail = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
-                                   for e in error.errors(include_input=False)[:3])
+                # Mapping keys can be arbitrary model output. Report schema fields only.
+                issues = []
+                for issue in error.errors(include_input=False)[:3]:
+                    loc = list(issue["loc"])
+                    for i, part in enumerate(loc):
+                        if part in ("applications", "references"):
+                            loc = loc[:i + 1]
+                            break
+                    issues.append(f"{'.'.join(map(str, loc)) or 'JSON'}: {issue['msg']}")
+                detail = "; ".join(issues)
+            elif isinstance(error, json.JSONDecodeError):
+                detail = f"JSON 格式错误（第 {error.lineno} 行，第 {error.colno} 列）"
             else:
                 detail = str(error)
+            detail = redact_sensitive_text(detail)
             if attempt == 2:
                 raise ModelOutputError(f"已自动修正一次，仍未取得可用结果。请精简本次要求后重试。原因：{detail}") from error
             data = {**data, "上次失败": detail, "修正要求": "针对该错误重新作答，保留所有必要字段，精简内容并完整结束。"}
         else:
-            if attempt == 2:
-                receipt = dict(receipt, corrected_after=data["上次失败"])
             return answer, receipt
 
 
@@ -930,7 +945,7 @@ async def _ask_local_research(
     stage: str,
     max_tokens: int = 2048,
 ) -> tuple[Any, dict[str, Any]]:
-    return await correct_local_output(
+    return await correct_model_output(
         lambda payload: _research_response(system, payload, schema, stage=stage, max_tokens=max_tokens), data,
     )
 

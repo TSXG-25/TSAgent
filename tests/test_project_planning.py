@@ -249,7 +249,7 @@ def test_shared_local_endpoint_and_constrained_generation(monkeypatch, tmp_path,
     assert "verdict" in review["required"]
     assert "color" in vision["required"]
     assert "card-roguelike" in selection["properties"]["skills"]["items"]["enum"]
-    assert "trial" in proposal["required"]
+    assert "trial" not in proposal["required"]
     assert proposal["properties"]["steps"]["items"]["$ref"] == "#/$defs/Step"
     assert set(proposal["$defs"]["Step"]["required"]) == {"task", "check"}
     assert proposal["properties"]["applications"]["required"] == ["card-roguelike"]
@@ -264,7 +264,7 @@ def test_incomplete_mini_proposal_cannot_pass_validation():
         Proposal.model_validate({"goal": "游戏", "applications": {},
                                  "steps": [{"task": "开局"}, "验收"]})
     assert {e["loc"] for e in failure.value.errors()} == {
-        ("steps", 0, "check"), ("steps", 1), ("trial",)
+        ("steps", 0, "check"), ("steps", 1)
     }
 
 
@@ -1096,3 +1096,73 @@ async def test_optional_tool_recommendations_only_render_missing_tools(monkeypat
     assert ("建议安装的工具（可选，不装也可直接开工）" in text) == extra
     if extra:
         assert all(s in text for s in ("Blender", "asset_tool", "制作模型", "brew install --cask blender", "原生网格"))
+
+
+@pytest.mark.parametrize("trial", [{}, {"trial": "  "}, {"trial": "打开应用"}])
+async def test_optional_trial_and_cloud_design_receipts(monkeypatch, trial):
+    from agent import project_planning as pp
+
+    requests = []
+
+    async def ask(system, data, **kwargs):
+        assert "trial" in system and "最短试用步骤" in system
+        requests.append(data)
+        proposal = dict(applications={}, steps=[dict(task="启动", check="看到首页")], **trial)
+        if len(requests) == 1:
+            del proposal["steps"]
+            proposal["applications"] = {"/Users/private/secret": []}
+        return json.dumps(dict(action="plan", proposal=proposal)), dict(charge_id=len(requests), upper_micro_cny=10)
+
+    monkeypatch.setattr(pp.project_cloud, "ask", ask)
+    text, calls = await make_plan(
+        SimpleNamespace(goal="显示首页", repository_root="", next_step=""), public_topic="", allow_flash=False,
+        planner=pp.DEEPSEEK_MODEL, use_skills=False, use_examples=False, can_reject_research=True,
+        profile={"summary": {}},
+    )
+    assert len(requests) == 2 and "proposal.steps" in requests[1]["上次失败"]
+    assert "修正要求" in requests[1] and "/Users/private" not in str(requests[1])
+    assert [c["charge_id"] for c in calls] == [1, 2] and sum(c["upper_micro_cny"] for c in calls) == 20
+    assert calls[1]["corrected_after"] == requests[1]["上次失败"]
+    assert ("实际试用" in text) == bool(trial.get("trial", "").strip())
+
+
+@pytest.mark.parametrize("first,reason", [
+    ("{", "JSON"), ('{"action":"plan_directly","reason":"明确"}', "project_diagnosis"),
+    ('{"action":"ask_user","project_diagnosis":"需澄清","reason":"方向"}', "direction question"),
+])
+async def test_cloud_triage_corrects_once(monkeypatch, first, reason):
+    from agent import project_planning as pp
+    requests, calls = [], []
+
+    async def ask(system, data, **kwargs):
+        requests.append(data)
+        reply = first if len(requests) == 1 else '{"action":"plan_directly","project_diagnosis":"明确","reason":"可执行"}'
+        return reply, {"charge_id": len(requests)}
+
+    monkeypatch.setattr(pp.project_cloud, "ask", ask)
+    decision, receipt = await pp.triage_and_brief("修改标题", {}, planner=pp.DEEPSEEK_MODEL,
+                                                requested_research=False, calls=calls)
+    assert decision.action == "plan_directly" and len(requests) == 2
+    assert reason in requests[1]["上次失败"] and "修正要求" in requests[1]
+    assert [c["charge_id"] for c in calls] == [1, 2] and receipt == calls[1]
+
+
+@pytest.mark.parametrize("stage", ["design", "triage"])
+@pytest.mark.parametrize("error", [None, httpx.ConnectError("offline"), ValueError("budget exhausted")])
+async def test_cloud_correction_is_bounded_and_only_for_output(monkeypatch, stage, error):
+    from agent import project_planning as pp
+    requests = []
+
+    async def ask(system, data, **kwargs):
+        requests.append(data)
+        if error:
+            raise error
+        return "{", {}
+
+    monkeypatch.setattr(pp.project_cloud, "ask", ask)
+    with pytest.raises(type(error) if error else pp.ModelOutputError, match=str(error) if error else "已自动修正一次.*JSON"):
+        if stage == "design":
+            await pp.design({"技能": {}, "在线资料": []}, planner="kimi-k3")
+        else:
+            await pp.triage_and_brief("修改标题", {}, planner="kimi-k3", requested_research=False)
+    assert len(requests) == (1 if error else 2)

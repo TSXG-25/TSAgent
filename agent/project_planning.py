@@ -19,7 +19,7 @@ from agent.model_policy import DEEPSEEK_MODEL, PROJECT_MODELS
 from agent.runtime_store import SqliteRuntimeStore
 from agent.runtime_store.contracts import WorkItemRecord
 from agent.project_research import (
-    PUBLIC_SKILLS, ModelOutputError, ResearchBrief, ResearchPlan, board_text, correct_local_output,
+    PUBLIC_SKILLS, ModelOutputError, ResearchBrief, ResearchPlan, board_text, correct_model_output,
     inspect_project_profile, load_research_dossier, local_images,
     read_repo_file, research, review_images, search_repo_text,
 )
@@ -95,7 +95,7 @@ class Proposal(BaseModel):
     visual_criteria: list[str] = Field(default_factory=list, max_length=6)
     visual_check_actions: list[VisualCheckAction] = Field(default_factory=list, max_length=4)
     recommended_tools: list[RecommendedTool] = Field(default_factory=list, max_length=3)
-    trial: str = Field(min_length=1)
+    trial: str = ""
     references: dict[int, str] = Field(default_factory=dict)
     allowed_paths: list[str] = Field(default_factory=list)
     verification_command: str = ""
@@ -288,7 +288,7 @@ async def explore_project_profile(
             async def step_call(data):
                 raw, receipt = await invoke(prompt, data, stage=stage, schema=schema)
                 return ExplorationStep.model_validate_json(raw), receipt
-            step, receipt = await correct_local_output(step_call, payload)
+            step, receipt = await correct_model_output(step_call, payload)
         else:
             raw, receipt = await invoke(prompt, payload, stage=stage, schema=schema)
             step = ExplorationStep.model_validate_json(raw)
@@ -336,6 +336,7 @@ async def triage_and_brief(
     prior_research: dict[str, Any] | None = None,
     instruction: str = "",
     allocation: Allocation | None = None,
+    calls: list[dict] | None = None,
 ) -> tuple[PlanningBriefDecision, dict]:
     """Diagnose the repo, optionally ask broad direction questions, or author a targeted ResearchPlan."""
     if planner not in ("local", *PROJECT_MODELS):
@@ -410,8 +411,7 @@ async def triage_and_brief(
     if planner != "local":
         payload = _redact_material(payload)
 
-    async def decide_brief(data):
-        raw, receipt = await invoke(prompt, data, stage=stage, schema=schema)
+    def decide_brief(raw: str) -> PlanningBriefDecision:
         decision = PlanningBriefDecision.model_validate_json(raw)
         if decision.action not in allowed_actions:
             raise ModelOutputError(f"Action {decision.action} not allowed in current phase")
@@ -419,16 +419,16 @@ async def triage_and_brief(
             raise ModelOutputError("ask_user requires at least one direction question")
         if decision.action == "research_and_plan" and decision.research_plan is None:
             raise ModelOutputError("research_and_plan requires a concrete research_plan")
-        return decision, receipt
+        return decision
 
-    if planner != "local":
-        return await decide_brief(payload)
-    return await correct_local_output(decide_brief, payload)
+    return await correct_model_output(
+        partial(invoke, prompt, stage=stage, schema=schema), payload, parse=decide_brief, calls=calls,
+    )
 
 
 async def design(material: dict, *, planner: str, public_material: bool = False,
                  allocation: Allocation | None = None,
-                 can_reject_research: bool = False) -> tuple[DesignOutcome, dict]:
+                 can_reject_research: bool = False, calls: list[dict] | None = None) -> tuple[DesignOutcome, dict]:
     selected = material["技能"]
     refs = material["在线资料"]
     if planner == "local":
@@ -459,6 +459,7 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
         '- 文档自述不等于实测；资料不足、未验证的模块须安排最小原型验证，不能声称已验证。\n'
         '- 对照 installed_tools，已有工具直接用。仅推荐缺少且能显著提高质量的工具，写入 recommended_tools（最多 3 项）。name 用无版本的命令名，install_hint 只写一条 macOS 安装命令，fallback 说明不装时能做什么、哪些格式或效果无法交付，禁止臆测格式兼容性。安装仅供用户选择，不列为开工步骤或前提。\n'
         '- Web/游戏的 visual_criteria 描述可观察的排版、清晰度、交互与风格（尊重清晰像素风）。有交互目标就把进入验收画面的动作写入 visual_check_actions，click 的 target 是按钮文本或节点名，key 用按键名，等待只填毫秒数，如 {"kind":"wait","wait_ms":800}。后端/CLI 两项留空。\n'
+        '- trial 用 1–2 句简述交付后的最短试用步骤，无试用步骤可留空。\n'
         '- Work 在用户选定的 Git 仓库独立副本中执行，提交和验证由宿主负责。\n'
         '- verification_command 提议在仓库根目录可离线执行的一条非交互功能核验命令，以退出码判断逻辑是否通过。禁止安装、联网、修改仓库、操作 Git 或调用云端。\n'
         '- JS 网页如需功能核验，用离线 Node 自动化测试实际导入并执行核心模块，断言业务状态流转和关键交互；纯样式/页面美化任务若无需 Node 逻辑测试可留空 verification_command 并改靠 visual_criteria 验收。\n'
@@ -481,24 +482,23 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
             raise ModelOutputError("Online research needs a decision tied to a retrieved source")
         return plan
 
-    async def propose(payload):
-        raw, final = await generate(prompt, payload, stage=stage, schema=schema)
+    def propose(raw: str) -> DesignOutcome:
         if can_reject_research:
             outcome = DesignOutcome.model_validate_json(raw)
             if outcome.action == "re_research":
                 if not outcome.rejection_reason.strip() or outcome.revised_research_plan is None:
                     raise ModelOutputError("re_research requires rejection_reason and revised_research_plan")
-                return outcome, final
+                return outcome
             if outcome.proposal is None:
                 raise ModelOutputError("action=plan requires proposal")
             _validate_proposal(outcome.proposal)
-            return outcome, final
+            return outcome
         plan = _validate_proposal(Proposal.model_validate_json(raw))
-        return DesignOutcome(action="plan", proposal=plan), final
+        return DesignOutcome(action="plan", proposal=plan)
 
-    if planner != "local":
-        return await propose(material)
-    return await correct_local_output(propose, material)
+    return await correct_model_output(
+        partial(generate, prompt, stage=stage, schema=schema), material, parse=propose, calls=calls,
+    )
 
 
 def prior_research_for_item(store: SqliteRuntimeStore, tenant: str, task_id: str) -> dict[str, Any]:
@@ -603,7 +603,7 @@ async def make_plan(
                 raise ModelOutputError("Skill selection must come from the existing catalog")
             return choice, receipt
 
-        route, first = await correct_local_output(select, {
+        route, first = await correct_model_output(select, {
             **brief, "可查阅在线技能": online_skills, "技能目录": {k: v.description for k, v in catalog.items()},
         })
         calls.append(first)
@@ -669,10 +669,9 @@ async def make_plan(
             for r in references
         ]
         material = _redact_material(material)
-    outcome, final = await design(
-        material, planner=planner, allocation=allocation, can_reject_research=can_reject_research,
+    outcome, _ = await design(
+        material, planner=planner, allocation=allocation, can_reject_research=can_reject_research, calls=calls,
     )
-    calls.append(final)
     if outcome.action == "re_research":
         assert outcome.revised_research_plan is not None
         raise ResearchReworkRequested(outcome.rejection_reason, outcome.revised_research_plan, calls)
@@ -711,7 +710,8 @@ async def make_plan(
     if plan.visual_criteria:
         lines.extend(["", "视觉与界面验收"])
         lines.extend(f"- {vc}" for vc in plan.visual_criteria)
-    lines.extend(["", "实际试用", plan.trial])
+    if plan.trial.strip():
+        lines.extend(["", "实际试用", plan.trial.strip()])
     if not compact:
         if use_examples:
             lines.extend(["", board_text(references)])
@@ -788,7 +788,7 @@ async def decide_assignment(
             raw, receipt = await _ask(instruction, payload, stage="assignment", schema=choice.model_json_schema())
             return choice.model_validate_json(raw), receipt
 
-        decision, receipt = await correct_local_output(assess,
+        decision, receipt = await correct_model_output(assess,
             {"目标": goal, "项目画像": await asyncio.to_thread(inspect_project_profile, item.repository_root, goal[:1000]),
              "允许路径": item.allowed_paths, "基线文件节选": files, "核验命令": item.verification_command,
              "计划": plan, "核验失败反馈": feedback, "已有调研": prior_research},

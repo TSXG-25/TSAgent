@@ -265,7 +265,7 @@ class WorkItemChat:
                         if spec.get("reuse_research") else {}
                     )
                     persist("triaging", {"requested_research": bool(kinds), "has_web_entry": bool(profile["summary"].get("has_web_entry"))})
-                    decision, triage_call = await await_interruptibly(
+                    decision, _ = await await_interruptibly(
                         triage_and_brief(
                             goal_text, profile, planner=planner_name,
                             requested_research=bool(kinds), research_kinds=kinds,
@@ -274,11 +274,10 @@ class WorkItemChat:
                             previous_plan=previous_plan_text,
                             prior_research=existing_research or None,
                             instruction=self.text if self.text != goal_text else "",
-                            allocation=allocation,
+                            allocation=allocation, calls=all_calls,
                         ),
                         view=ctx.cancellation_view,
                     )
-                    all_calls.append(triage_call)
                     diagnosis = decision.project_diagnosis
 
                     if decision.action == "ask_user":

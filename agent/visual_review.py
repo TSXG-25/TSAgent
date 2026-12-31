@@ -302,7 +302,7 @@ def _run_interaction_actions(page: Any, actions: list[dict[str, Any]]) -> tuple[
         for step in actions[:4]:
             kind = str(step.get("kind") or "").strip()
             target = str(step.get("target") or "").strip()
-            wait_ms = max(0, min(5000, int(step.get("wait_ms") or 600)))
+            wait_ms = max(0, min(5000, int(step.get("wait_ms", 600))))
             if kind == "click":
                 if not target:
                     requested.append("click:")

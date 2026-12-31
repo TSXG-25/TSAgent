@@ -871,12 +871,14 @@ async def _trial_attempt(
     records = view.store.work_item_progress(view.tenant_id, attempt.task_id)
     candidate_state = records.get(attempt.trial_run_id, {})
     prior_id = str(candidate_state.get("review_run_id") or "")
+    # Adoption advances the working base. Compare the original pair from this verification.
+    receipt = view.store.get_work_item_verification(view.tenant_id, attempt.task_id, attempt.trial_run_id)
     progress: dict[str, Any] = {
         "calls": 0,
         "trial_run_id": attempt.trial_run_id,
         "resume_run_id": attempt.resume_run_id,
-        "commit": attempt.source_commit,
-        "base_commit": attempt.base_commit,
+        "commit": receipt.candidate_commit,
+        "base_commit": receipt.base_commit,
         "prior_review_id": prior_id,
     }
     _record(view, attempt, progress, "trial", prior_review_id=prior_id)
@@ -901,16 +903,16 @@ async def _trial_attempt(
         tmp_dir = Path(stack.enter_context(TemporaryDirectory(prefix="tsagent-visual-"))).resolve()
         base_root = tmp_dir / "base"
         cand_root = tmp_dir / "candidate"
-        await _add_worktree(stack, repository, base_root, attempt.base_commit)
-        await _add_worktree(stack, repository, cand_root, attempt.source_commit)
+        await _add_worktree(stack, repository, base_root, receipt.base_commit)
+        await _add_worktree(stack, repository, cand_root, receipt.candidate_commit)
         result = await await_interruptibly(
             review_web_candidate(
                 base_root,
                 cand_root,
                 output_dir,
                 goal=attempt.goal,
-                base_commit=attempt.base_commit,
-                candidate_commit=attempt.source_commit,
+                base_commit=receipt.base_commit,
+                candidate_commit=receipt.candidate_commit,
                 visual_criteria=visual_criteria,
                 visual_check_actions=visual_actions,
                 vision_model=attempt.vision_model,
@@ -974,8 +976,8 @@ async def _trial_attempt(
         event_type="run_completed" if ok else "run_failed",
         timestamp=_timestamp(),
         payload={
-            "candidate_commit": attempt.source_commit,
-            "base_commit": attempt.base_commit,
+            "candidate_commit": receipt.candidate_commit,
+            "base_commit": receipt.base_commit,
             "decision": result.status,
             "screenshots": result.screenshots,
             "telemetry": result.telemetry,

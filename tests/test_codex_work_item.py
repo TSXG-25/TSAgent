@@ -1076,7 +1076,8 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
     asyncio.run(scenario())
 
 
-def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypatch):
+@pytest.mark.parametrize("adopt_first", [False, True])
+def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypatch, adopt_first):
     from PIL import Image
     from agent import visual_review
 
@@ -1103,7 +1104,8 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
     async def fake_review(
         base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit, **kwargs,
     ):
-        calls.append((candidate_root / "index.html").read_text().strip())
+        calls.append(((base_root / "index.html").read_text().strip(),
+                      (candidate_root / "index.html").read_text().strip(), base_commit, candidate_commit))
         output_dir.mkdir(parents=True, exist_ok=True)
         for name in ("before-initial.png", "before-active.png", "after-initial.png", "after-active.png"):
             Image.new("RGB", (40, 30), "gray").save(output_dir / name)
@@ -1149,13 +1151,18 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
             ))["result"]
             assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
             assert calls == []  # Direct mode does not auto-trigger visual review
+            receipt = store.get_work_item_verification(TENANT, item["task_id"], first["run_id"])
+            if adopt_first:
+                adopted = await rpc(dispatcher, "adopt_work_item_version", task_id=item["task_id"],
+                                    verification_run_id=first["run_id"])
+                assert adopted["ok"], adopted
 
             trial = (await rpc(
                 dispatcher, "start_work_item", task_id=item["task_id"], request_id="manual-trial",
                 approved_model="codex", trial_run_id=first["run_id"],
             ))["result"]
             assert (await stopped_run(dispatcher, trial))["status"] == "FAILED_TERMINAL"
-            assert calls == ["v2"]
+            assert calls == [("original", "v2", receipt.base_commit, receipt.candidate_commit)]
 
             rework = (await rpc(
                 dispatcher, "start_work_item", task_id=item["task_id"], request_id="manual-fix",

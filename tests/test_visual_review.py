@@ -409,6 +409,15 @@ def test_exact_click_target_rejects_fuzzy_substring_and_ambiguous_matches(tmp_pa
     assert len(empty_tel.failed_actions) == 1 and "缺少" in empty_tel.failed_actions[0]
 
 
+def test_wait_respects_explicit_zero_and_defaults_only_when_omitted():
+    from unittest.mock import Mock
+
+    page = Mock()
+    performed, _, failed = vr._run_interaction_actions(page, [{"kind": "wait", "wait_ms": 0}, {"kind": "wait"}])
+    assert not failed and performed == "wait:0ms, wait:600ms"
+    page.wait_for_timeout.assert_called_once_with(600)
+
+
 def test_long_plan_preserves_tail_clarifications_in_visual_review_prompt(tmp_path, monkeypatch):
     init_png = tmp_path / "init.png"
     act_png = tmp_path / "act.png"

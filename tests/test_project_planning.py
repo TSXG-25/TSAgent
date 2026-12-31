@@ -1166,3 +1166,36 @@ async def test_cloud_correction_is_bounded_and_only_for_output(monkeypatch, stag
         else:
             await pp.triage_and_brief("修改标题", {}, planner="kimi-k3", requested_research=False)
     assert len(requests) == (1 if error else 2)
+
+
+@pytest.mark.parametrize("field", ["criterion", "evidence"])
+@pytest.mark.parametrize("corrected", [True, False])
+async def test_design_review_corrects_unknown_references_before_coordination(monkeypatch, field, corrected):
+    from agent import project_planning as pp
+    requests, calls = [], []
+
+    async def ask(system, data, *, schema, stage, allocation):
+        assert stage == "flash_review"
+        props = schema["$defs"]["Finding"]["properties"]
+        assert props["criterion"]["enum"] == [*data["验收条件"], ""]
+        assert props["evidence"]["enum"] == ["material", "proposal"]
+        requests.append(data)
+        finding = dict(detail="需要试用", criterion="trial", evidence="material", risk="none")
+        if len(requests) == 1 or not corrected:
+            finding[field] = "/Users/private/invalid"
+        return json.dumps(dict(findings=[finding], reason="复审")), {"charge_id": len(requests)}
+
+    monkeypatch.setattr(pp, "_ask", ask)
+    material = {"目标": "做一个带剧情的游戏"}
+    plan = pp.Proposal(applications={}, steps=[dict(task="启动", check="有标题")])
+    turn = pp.review_design(material, plan.model_dump(), calls=calls)
+    if corrected:
+        review, _ = await turn
+        context = pp.planning_context(material, plan, review)
+        assert context.findings[0].criterion == "trial"
+    else:
+        with pytest.raises(pp.ModelOutputError, match="已自动修正一次"):
+            await turn
+    assert len(requests) == 2 and [c["charge_id"] for c in calls] == [1, 2]
+    assert f"findings[0].{field}" in requests[1]["上次失败"]
+    assert "/Users/private" not in str(requests[1])

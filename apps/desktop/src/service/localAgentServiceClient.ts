@@ -968,6 +968,12 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
     }));
   }
 
+  async revertWorkItemVersion(request: WorkItemLookup & { runId: string }) {
+    return mapWorkItem(await this.call("revert_work_item_version", {
+      ...this.userIds(request, "revert_work_item_version"), task_id: request.taskId, run_id: request.runId,
+    }));
+  }
+
   async reviewWorkItemResult(request: WorkItemLookup & { runId: string }) {
     return mapWorkItem(await this.call("review_work_item_result", {
       ...this.userIds(request, "review_work_item_result"), task_id: request.taskId, run_id: request.runId,

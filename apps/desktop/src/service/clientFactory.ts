@@ -187,6 +187,7 @@ export class UnavailableDesktopAgentServiceClient implements DesktopAgentService
   async createDirectory(): Promise<never> { throw this.error; }
   async previewWorkItemVersion(): Promise<never> { throw this.error; }
   async adoptWorkItemVersion(): Promise<never> { throw this.error; }
+  async revertWorkItemVersion(): Promise<never> { throw this.error; }
   async reviewWorkItemResult(): Promise<never> { throw this.error; }
   async searchWorkItems(): Promise<never> { throw this.error; }
   async mergeWorkItems(): Promise<never> { throw this.error; }

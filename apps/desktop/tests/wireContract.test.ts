@@ -66,6 +66,8 @@ test("Omni scopes work item requests to their owner and selects a verification b
   assert.equal(detail.verifications[0].candidateCommit, "passed-sha");
   await service.reviewWorkItemResult({ ...scope, runId: "v3" });
   await service.adoptWorkItemVersion({ ...scope, verificationRunId: "v2", applyToWorkspace: true });
+  transport.responses.revert_work_item_version = item;
+  await service.revertWorkItemVersion({ ...scope, runId: "v2" });
   transport.responses.preview_work_item_version = { path: "/preview", commit: "passed-sha" };
   transport.responses.create_directory = { path: "/home/project" };
   assert.equal((await service.previewWorkItemVersion({ ...scope, runId: "v2" })).commit, "passed-sha");
@@ -77,6 +79,7 @@ test("Omni scopes work item requests to their owner and selects a verification b
       allowed_paths: ["src"], verification_command: "make test", aelia_managed: false, clarifications: "- Layout? Two" } },
     { method: "review_work_item_result", params: { ...common, run_id: "v3" } },
     { method: "adopt_work_item_version", params: { ...common, verification_run_id: "v2", apply_to_workspace: true } },
+    { method: "revert_work_item_version", params: { ...common, run_id: "v2" } },
     { method: "preview_work_item_version", params: { ...common, run_id: "v2" } },
     { method: "create_directory", params: { parent: "/home", name: "project" } },
   ]);

@@ -2520,6 +2520,63 @@ class SqliteRuntimeStore:
                 """,
                 (run_id, _now(), tenant_id, user_id, task_id),
             )
+            prog_row = connection.execute(
+                "SELECT progress_json FROM work_item_progress WHERE tenant_id = ? AND task_id = ? AND run_id = ?",
+                (tenant_id, task_id, run_id),
+            ).fetchone()
+            if prog_row is not None:
+                prog = json.loads(prog_row["progress_json"])
+                if prog.pop("reverted", None) is not None or prog.pop("apply_error", None) is not None:
+                    connection.execute(
+                        "UPDATE work_item_progress SET progress_json = ? WHERE tenant_id = ? AND task_id = ? AND run_id = ?",
+                        (json.dumps(prog, ensure_ascii=False), tenant_id, task_id, run_id),
+                    )
+            return self._read_work_item(connection, tenant_id, user_id, task_id)
+
+    def revert_work_item_version(
+        self, tenant_id: str, user_id: str, task_id: str, run_id: str,
+    ) -> WorkItemRecord:
+        with self._write_transaction() as connection:
+            current = self._read_work_item(connection, tenant_id, user_id, task_id)
+            receipt = connection.execute(
+                """
+                SELECT base_commit, candidate_commit, exit_code FROM work_item_verifications
+                WHERE tenant_id = ? AND task_id = ? AND run_id = ?
+                """,
+                (tenant_id, task_id, run_id),
+            ).fetchone()
+            if receipt is None:
+                raise DurableStoreError(StoreErrorCode.NOT_FOUND, f"unknown work item verification: {run_id}")
+            previous = connection.execute(
+                """
+                SELECT run_id FROM work_item_verifications
+                WHERE tenant_id = ? AND task_id = ? AND run_id != ?
+                  AND candidate_commit = ? AND exit_code = 0
+                ORDER BY checked_at DESC, run_id
+                LIMIT 1
+                """,
+                (tenant_id, task_id, run_id, receipt["base_commit"]),
+            ).fetchone()
+            restored_run_id = previous["run_id"] if previous is not None else None
+            if current.adopted_verification_run_id == run_id or current.working_commit == receipt["candidate_commit"]:
+                connection.execute(
+                    """
+                    UPDATE work_items SET adopted_verification_run_id = ?, working_commit = '', updated_at = ?
+                    WHERE tenant_id = ? AND user_id = ? AND task_id = ?
+                    """,
+                    (restored_run_id, _now(), tenant_id, user_id, task_id),
+                )
+            prog_row = connection.execute(
+                "SELECT progress_json FROM work_item_progress WHERE tenant_id = ? AND task_id = ? AND run_id = ?",
+                (tenant_id, task_id, run_id),
+            ).fetchone()
+            if prog_row is not None:
+                prog = json.loads(prog_row["progress_json"])
+                prog["reverted"] = True
+                connection.execute(
+                    "UPDATE work_item_progress SET progress_json = ? WHERE tenant_id = ? AND task_id = ? AND run_id = ?",
+                    (json.dumps(prog, ensure_ascii=False), tenant_id, task_id, run_id),
+                )
             return self._read_work_item(connection, tenant_id, user_id, task_id)
 
     def review_work_item_result(self, tenant_id: str, user_id: str, task_id: str, run_id: str) -> WorkItemRecord:
@@ -8889,6 +8946,7 @@ class SqliteRuntimeStore:
         run_output: Mapping[str, Any] | None = None,
         artifacts: Sequence[ArtifactCommitFact] | None = None,
         work_item_verification: tuple[str, WorkItemVerificationRecord] | None = None,
+        adopt_work_item: bool = False,
     ) -> RunHead:
         """Commit a Run status change and its state event atomically."""
 
@@ -8962,6 +9020,17 @@ class SqliteRuntimeStore:
                         StoreErrorCode.INVALID_ARGUMENT, "work item verification and Run outcome differ",
                     )
                 self._insert_work_item_verification_tx(connection, tenant_id, task_id, row, receipt)
+                if adopt_work_item and receipt.exit_code == 0:
+                    connection.execute(
+                        """INSERT OR IGNORE INTO work_item_result_reviews (tenant_id, run_id)
+                           VALUES (?, ?)""",
+                        (tenant_id, receipt.run_id),
+                    )
+                    connection.execute(
+                        """UPDATE work_items SET adopted_verification_run_id = ?, working_commit = '', updated_at = ?
+                           WHERE tenant_id = ? AND task_id = ?""",
+                        (receipt.run_id, _now(), tenant_id, task_id),
+                    )
             if run_output is not None:
                 self._insert_run_output_tx(
                     connection,

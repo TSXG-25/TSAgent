@@ -32,6 +32,7 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   const first = await service.createWorkItem({ originalText: "Another idea" });
   const confirm = vi.spyOn(service, "confirmWorkItem");
   const dispatch = vi.spyOn(service, "startWorkItem");
+  const revert = vi.spyOn(service, "revertWorkItemVersion");
   const adopt = vi.spyOn(service, "adoptWorkItemVersion");
   const mounted = mount();
   await screen.findByRole("link", { name: /Another idea/ });
@@ -62,7 +63,12 @@ test("Omni captures the original idea, confirms a registered repo, dispatches an
   const runId = runs[0]!.runId;
   fireEvent.click(await screen.findByRole("button", { name: t("wi.open-mars") }));
   expect(ctx.openRun).toHaveBeenCalledWith(runId, item!.sessionId, { planet: "mars" });
-  fireEvent.click(button(t("wi.adopt")));
+  // Auto-applied on completion: already applied to folder with Revert button instead of manual Adopt
+  await screen.findByText(t("wi.adopted-base"));
+  expect(screen.queryByRole("button", { name: t("wi.adopt") })).toBeNull();
+  fireEvent.click(button(t("wi.revert")));
+  await waitFor(() => expect(revert).toHaveBeenCalledWith({ taskId: item!.taskId, runId }));
+  fireEvent.click(await screen.findByRole("button", { name: t("wi.adopt") }));
   await screen.findByText(t("wi.adopted-base"));
   expect(adopt).toHaveBeenCalledWith({ taskId: item!.taskId, verificationRunId: runId, applyToWorkspace: true });
   fireEvent.click(button(t("wi.edit")));
@@ -106,6 +112,7 @@ test("a failed latest check cannot be adopted and viewing a previous commit load
   const old = await service.startWorkItem({taskId: item.taskId, approvedModel: "codex"});
   await service.adoptWorkItemVersion({ taskId: item.taskId, verificationRunId: old.runId });
   const latest = await service.startWorkItem({taskId: item.taskId, approvedModel: "codex"});
+  await service.revertWorkItemVersion({ taskId: item.taskId, runId: latest.runId });
   const history = await service.getWorkItem(item);
   history.runs[0]!.status = "failed";
   history.verifications[0]!.exitCode = 1;
@@ -217,7 +224,8 @@ test("Work defaults to Codex with a confirmed scope, an optional check and a reu
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ approvedModel: "codex" }));
   expect(start.mock.calls.some(([request]) => request.originPlanet === "sun")).toBe(false);
   expect(button(t("wi.preview"))).toBeTruthy();
-  expect(button(t("wi.adopt"))).toBeTruthy();
+  expect(button(t("wi.revert"))).toBeTruthy();
+  expect(screen.queryByRole("button", { name: t("wi.adopt") })).toBeNull();
   const next = screen.getByLabelText(t("wi.followUp"));
   for (const label of [t("wi.continueResearch"), t("wi.continuePlan")]) {
     expect(screen.getByLabelText<HTMLInputElement>(label).checked).toBe(false);
@@ -322,7 +330,7 @@ test("improving a candidate uses its commit without adopting it", async () => {
   await waitFor(async () => expect((await service.getWorkItem(item!)).runs).toHaveLength(2));
   const result = await service.getWorkItem(item!);
   expect(adopt).not.toHaveBeenCalled();
-  expect(result.item.adoptedVerificationRunId).toBeNull();
+  expect(result.item.adoptedVerificationRunId).toBe(result.runs[0]!.runId);
   expect(result.runs[0]!.baseCommit).toBe(result.verifications[1]!.candidateCommit);
 });
 
@@ -331,7 +339,6 @@ test("editing an older request rewinds to its own base with a fresh plan", async
   const revise = vi.spyOn(service, "reviseWorkItemGoal");
   await brief(mount);
   fireEvent.click(button(t("wi.direct")));
-  fireEvent.click(await screen.findByRole("button", { name: t("wi.adopt") }));
   await screen.findByText(t("wi.adopted-base"));
   const [item] = await service.listWorkItems();
   const original = item!.adoptedVerificationRunId;
@@ -367,6 +374,9 @@ test.each([
   const read = service.getWorkItem.bind(service);
   vi.spyOn(service, "getWorkItem").mockImplementation(async request => {
     const detail = await read(request);
+    if (detail.item.adoptedVerificationRunId === original.runId || detail.item.adoptedVerificationRunId === repair?.runId) {
+      detail.item.adoptedVerificationRunId = null;
+    }
     detail.runs.find(r => r.runId === original.runId)!.status = "failed";
     detail.verifications.find(v => v.runId === original.runId)!.exitCode = 1;
     if (repair) {
@@ -757,7 +767,7 @@ test.each([false, true])("continuing with a plan uses the latest candidate and d
   });
   const detail = await service.getWorkItem(item!);
   expect(detail.item.allowedPaths).toEqual([]);
-  expect(detail.item.workingCommit).toBe(verifications[0]!.candidateCommit);
+  expect(detail.item.adoptedVerificationRunId).toBe(verifications[0]!.runId);
   expect(detail.runs).toHaveLength(1);
   await waitFor(() => expect(button(t("wi.confirmWork")).matches(":disabled")).toBe(false));
   fireEvent.click(button(t("wi.confirmWork")));

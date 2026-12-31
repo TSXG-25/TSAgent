@@ -52,6 +52,7 @@ def _safe_service_message(request: LocalRpcRequest, error: AgentServiceError) ->
         LocalTransportMethod.CREATE_WORK_ITEM,
         LocalTransportMethod.CREATE_DIRECTORY,
         LocalTransportMethod.ADOPT_WORK_ITEM_VERSION,
+        LocalTransportMethod.REVERT_WORK_ITEM_VERSION,
         LocalTransportMethod.PREVIEW_WORK_ITEM_VERSION,
         LocalTransportMethod.CONFIRM_WORK_ITEM,
         LocalTransportMethod.START_WORK_ITEM,

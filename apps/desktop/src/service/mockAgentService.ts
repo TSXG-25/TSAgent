@@ -606,6 +606,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
         calls: candidate ? 0 : 1, parent: source.runId, error: "", detail: "", retryAt: "" } });
     verifications.unshift({ runId: handle.runId, baseCommit,
       candidateCommit, command: item.verificationCommand, exitCode: 0, checkedAt: now });
+    item.adoptedVerificationRunId = handle.runId;
+    item.workingCommit = "";
+    item.updatedAt = now;
     return toHandle(clone(snapshot));
   }
 
@@ -623,6 +626,17 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
     item.workingCommit = "";
     item.updatedAt = new Date().toISOString();
     this.reviewedResults.add(verificationRunId);
+    return clone(item);
+  }
+
+  async revertWorkItemVersion({ taskId, runId }: WorkItemLookup & { runId: string }) {
+    const { item, verifications } = this.workItem(taskId);
+    const receipt = verifications.find((v) => v.runId === runId);
+    if (!receipt || item.adoptedVerificationRunId !== runId) throw clientError("INVALID_REQUEST", "只能回退当前已写入目录的版本。");
+    const prev = verifications.find((v) => v.runId !== runId && v.exitCode === 0 && v.candidateCommit === receipt.baseCommit);
+    item.adoptedVerificationRunId = prev?.runId ?? null;
+    item.workingCommit = "";
+    item.updatedAt = new Date().toISOString();
     return clone(item);
   }
 
@@ -1252,7 +1266,9 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
         detail: "", approvalId: "", scheduleId: "", fireId: "", planet: "sun", createdAt: item.updatedAt };
       if (item.scopeRequested && !item.allowedPaths.length) decisions.push({ ...base, kind: "work_item_scope" });
       for (const run of runs) {
-        if (["completed", "failed", "timed_out", "cancelled"].includes(run.status) && !this.reviewedResults.has(run.runId)) {
+        if (["completed", "failed", "timed_out", "cancelled"].includes(run.status)
+            && !this.reviewedResults.has(run.runId)
+            && run.runId !== item.adoptedVerificationRunId) {
           decisions.push({ ...base, kind: "work_item_result", runId: run.runId, sessionId: run.sessionId, createdAt: run.updatedAt });
         }
       }

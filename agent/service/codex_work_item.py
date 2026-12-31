@@ -170,6 +170,21 @@ async def apply_candidate(root: Path, commit: str) -> None:
     await _git(root, "merge", "--ff-only", "--no-overwrite-ignore", commit)
 
 
+async def revert_candidate(root: Path, candidate_commit: str, target_commit: str) -> None:
+    _, head = await inspect_repository(str(root))
+    if await _git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise WorkItemExecutionError(
+            "DIRTY_WORKSPACE", "项目目录有未提交的本地修改，为防覆盖已取消回退。请先提交或暂存本地修改。",
+        )
+    if head == target_commit:
+        return
+    if head != candidate_commit:
+        raise WorkItemExecutionError(
+            "DIVERGED", "项目目录当前版本已不是本次交付提交，为防丢失后续改动已取消回退。",
+        )
+    await _git(root, "reset", "--hard", target_commit)
+
+
 async def preview_candidate(root: Path, commit: str) -> Path:
     preview = root.with_name(f"{root.name}-preview-{commit[:8]}")
     await _git(root, "worktree", "prune")
@@ -1060,6 +1075,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             summary = f"独立核验{'通过' if passed else '失败'}（退出码 {receipt.exit_code}）。候选提交 `{receipt.candidate_commit[:12]}`。"
         else:
             summary = f"已完成修改并生成候选提交 `{receipt.candidate_commit[:12]}`（未配置宿主独立核验命令，请按下方说明查看并验收）。"
+        auto_adopted = False
         if not passed:
             # Managed attempts return the actual log to the assignment model. A test
             # can mention a network exception without the network being at fault.
@@ -1121,11 +1137,24 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                         fix_summary=f"候选 {receipt.candidate_commit} 已通过原核验。可对比 git diff {prior.candidate_commit} {receipt.candidate_commit}",
                         evidence_ref=f"{view.run_id}:{receipt.candidate_commit}",
                     )
+            try:
+                await apply_candidate(Path(attempt.repository_root), receipt.candidate_commit)
+                auto_adopted = True
+                open_command = "修改已自动写入项目目录，可直接打开试玩或检查；如不满意可点击下方「回退此轮修改」。"
+            except (WorkItemExecutionError, OSError) as apply_err:
+                apply_msg = redact_sensitive_text(str(apply_err))[:400]
+                baseline_state["apply_error"] = apply_msg
+                baseline_state["detail"] = apply_msg
+                view.store.save_work_item_progress(
+                    view.tenant_id, attempt.task_id, view.run_id, baseline_state,
+                    writer_id=view.writer_id, fence_token=view.fence_epoch,
+                )
+                open_command = f"未能自动写入项目目录（{apply_msg}）。可清理后点击「写入项目目录」或使用「生成 / 打开预览目录」。"
             # E6: passing deliveries ship with open/rollback instructions the user can act on directly
             note = build_openable_release_note(
                 candidate_commit=receipt.candidate_commit,
                 base_commit=receipt.base_commit,
-                open_command="修改已保存在隔离候选提交中，原项目目录尚未改变。请点击下方「生成预览目录」试玩，或点击「采用版本」写入项目目录。",
+                open_command=open_command,
                 sample_data=answer if not attempt.verify_only else "",
             )
             summary += "\n\n" + note.render_markdown()
@@ -1135,6 +1164,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             run_status="COMPLETED" if passed else "FAILED_TERMINAL", expected_status="RUNNING",
             event_id=f"work-item-verified:{view.run_id}", event_type="run_completed" if passed else "run_failed",
             timestamp=_timestamp(), payload=payload, work_item_verification=(attempt.task_id, receipt),
+            adopt_work_item=auto_adopted,
             run_output={"text": summary, "evidence_ids": [], "artifact_ids": []},
         )
     except (RunInterruptionRequested, DurableStoreError) as error:
@@ -1146,9 +1176,9 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             raise
         # Stopping during baseline checks or the first assignment predates
         # the coding draft. Record that we can resume from the approved base.
-        state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id)
-        if not state or state["stage"] == "prepared":
-            _record(view, attempt, state or {"calls": 0}, "interrupted")
+        current_state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id)
+        if not current_state or current_state["stage"] == "prepared":
+            _record(view, attempt, current_state or {"calls": 0}, "interrupted")
         CancellationCoordinator(view.store).mark_safe_to_interrupt(
             tenant_id=view.tenant_id, session_id=view.session_id, run_id=view.run_id,
             request_id=interruption.intent.request_id, writer_id=view.writer_id, fence_token=view.fence_epoch,

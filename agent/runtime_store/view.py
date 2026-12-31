@@ -239,6 +239,7 @@ class DurableRuntimeStoreView:
         run_output: dict[str, Any] | None = None,
         artifacts: tuple[ArtifactCommitFact, ...] | None = None,
         work_item_verification: tuple[str, WorkItemVerificationRecord] | None = None,
+        adopt_work_item: bool = False,
     ):
         """Atomically publish a Service-visible Run state and event."""
 
@@ -260,6 +261,7 @@ class DurableRuntimeStoreView:
             run_output=run_output,
             artifacts=artifacts,
             work_item_verification=work_item_verification,
+            adopt_work_item=adopt_work_item,
         )
 
     def session_summary(self) -> dict[str, str] | None:

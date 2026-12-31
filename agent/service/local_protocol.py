@@ -41,6 +41,7 @@ class LocalTransportMethod(str, Enum):
     UPDATE_WORK_ITEM = "update_work_item"
     PREVIEW_WORK_ITEM_VERSION = "preview_work_item_version"
     ADOPT_WORK_ITEM_VERSION = "adopt_work_item_version"
+    REVERT_WORK_ITEM_VERSION = "revert_work_item_version"
     REQUEST_WORK_ITEM_SCOPE = "request_work_item_scope"
     CONFIRM_WORK_ITEM = "confirm_work_item"
     START_WORK_ITEM = "start_work_item"

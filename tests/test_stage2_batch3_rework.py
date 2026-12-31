@@ -291,7 +291,7 @@ def test_g3_g4_g5_review_without_adopt_restart_continuity_and_scoped_followup(tm
             assert seen_attempts[-1]["task_id"] == task_a
             assert detail_b.runs == () and detail_b.item.goal == "项目 B 基础版"
             assert _git(repo_b, "rev-parse", "HEAD") == base_b
-            assert _git(repo_a, "rev-parse", "HEAD") == base_a  # original repo untouched
+            assert _git(repo_a, "rev-parse", "HEAD") == v4_receipt.candidate_commit  # auto-applied passing v4 to A
         finally:
             await service.close()
 
@@ -350,8 +350,8 @@ def test_continue_incrementally_without_adoption(tmp_path, monkeypatch, managed)
                 assert (receipt.exit_code == 0) == (managed or i > 0)
                 commits.append(receipt.candidate_commit)
             current = store.get_work_item("t", "u", item.task_id)
-            assert current.working_commit == commits[1] and not current.adopted_verification_run_id
-            assert _git(repo, "rev-parse", "HEAD") == baseline
+            assert current.working_commit == "" and current.adopted_verification_run_id == handle.run_id
+            assert _git(repo, "rev-parse", "HEAD") == commits[-1]
         finally:
             await service.close()
     asyncio.run(scenario())

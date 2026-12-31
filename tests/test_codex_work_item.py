@@ -222,7 +222,7 @@ async def test_codex_access_setting_controls_next_worker(tmp_path, project, monk
         assert final["status"] == "COMPLETED", final
         argv, = launches
         assert Path(argv[0]) == tmp_path / "bin" / "codex"
-        assert (project / "app.txt").read_text() == "v1\n"
+        assert (project / "app.txt").read_text() == "v2\n"
     finally:
         await dispatcher.close()
         store.close()
@@ -262,17 +262,19 @@ async def test_project_scope_filters_candidate_and_saved_draft(tmp_path, project
                               goal="Add tests", allowed_paths=["."], aelia_managed=managed,
                               verification_command="python tests/verify.py")
         assert confirmed["ok"]
+        baseline = git(project, "rev-parse", "HEAD")
         started = await rpc(dispatcher, "start_work_item", task_id=task, approved_model="aelia" if managed else "codex")
         final = await stopped_run(dispatcher, started["result"])
         if blocked:
             assert final["failure_summary"]["code"] == "WORK_ITEM_SCOPE_VIOLATION"
             assert not git(project, "branch", "--list", "item/*")
             commit = "refs/tsagent/drafts/" + final["run_id"]
+            assert (project / "app.txt").read_text().strip() == "v1"
         else:
             assert final["status"] == "COMPLETED"
             commit = store.get_work_item_verification(TENANT, task, final["run_id"]).candidate_commit
-        assert git(project, "diff", "--name-only", "HEAD", commit).splitlines() == ["app.txt", "web/test/example.test.js"]
-        assert (project / "app.txt").read_text().strip() == "v1"
+            assert (project / "app.txt").read_text().strip() == "v2"
+        assert git(project, "diff", "--name-only", baseline, commit).splitlines() == ["app.txt", "web/test/example.test.js"]
     finally:
         await dispatcher.close()
         store.close()
@@ -772,7 +774,8 @@ def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, cas
                 assert "FIX-LAYOUT" in str(calls[-1])
                 updated = store.get_work_item_verification(TENANT, key, run["run_id"])
                 assert git(project, "show", f"{updated.candidate_commit}:app.txt") == "v4"
-                assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id is None
+                assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id == run["run_id"]
+                assert (project / "app.txt").read_text().strip() == "v4"
                 assert (await rpc(dispatcher, "start_work_item", **repair))["result"]["run_id"] == run["run_id"]
                 assert len(calls) == 8
             else:
@@ -1050,9 +1053,10 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
                 assert stages == ["skills", "flash_research", "flash_design", "flash_review", "coordination", "assignment"], (stages, frames, errs)
             else:
                 assert stages == ["skills", "plan", "assignment", "assignment"], (stages, frames, errs)
-            assert frames == [("v2", "original"), ("v4", "original")], service._task_errors
-            assert len(store.list_work_item_verifications(TENANT, key)) == 2
-            assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id is None
+            assert frames == [("v2", "original"), ("v4", "v2")], errs
+            verifications = store.list_work_item_verifications(TENANT, key)
+            assert len(verifications) == 2
+            assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id == verifications[0].run_id
             arts = await rpc(dispatcher, "list_artifacts", session_id=trial_handle["session_id"], run_id=trial_handle["run_id"])
             assert arts["ok"]
             ids = {a["artifact_id"] for a in arts["result"]}
@@ -1342,8 +1346,12 @@ async def test_managed_verification_returns_evidence_for_one_repair(tmp_path, pr
         detail = (await rpc(dispatcher, "get_work_item", task_id=key))["result"]
         latest = detail["runs"][0]
         action = (await rpc(dispatcher, "work_item_next_action", task_id=key))["result"]
-        assert git(project, "show", "HEAD:app.txt") == "v2"
-        assert detail["item"]["adopted_verification_run_id"] is None
+        if case in ("fixed", "quoted_error"):
+            assert git(project, "show", "HEAD:app.txt") == "v4"
+            assert detail["item"]["adopted_verification_run_id"] == latest["run_id"]
+        else:
+            assert git(project, "show", "HEAD:app.txt") == "v2"
+            assert detail["item"]["adopted_verification_run_id"] is None
         if case == "quota":
             assert len(decisions) == len(detail["runs"]) == 1
             assert "额度" in latest["progress"]["detail"]
@@ -1368,7 +1376,7 @@ async def test_managed_verification_returns_evidence_for_one_repair(tmp_path, pr
             return
         assert len(detail["verifications"]) == 2
         if case in ("fixed", "quoted_error"):
-            assert latest["status"] == "COMPLETED" and "adopt" in action["options"]
+            assert latest["status"] == "COMPLETED" and "revert" in action["options"]
             assert git(project, "show", latest["progress"]["commit"] + ":app.txt") == "v4"
         else:
             assert latest["progress"]["followup"]["action"] == "stop_limit_reached"
@@ -1434,17 +1442,22 @@ def test_passed_verification_ships_openable_release_note_with_rollback(tmp_path,
             store.upsert_workspace(TENANT, "project", path=str(project))
             item = (await rpc(dispatcher, "create_work_item", original_text="Fix the fixture"))["result"]
             await confirm(dispatcher, item, "produce v2")
+            baseline = git(project, "rev-parse", "HEAD")
             handle = await start(dispatcher, item, "release-note")
             final = await stopped_run(dispatcher, handle)
             assert final["status"] == "COMPLETED"
             text = final["output"]["text"]
             assert "可直接打开的交付说明" in text
             assert "git checkout" in text
-            baseline = git(project, "rev-parse", "HEAD")
             assert f"git checkout {baseline}" in text
             assert "在候选副本运行 cat app.txt，样例输出 v2" in text
-            assert "原项目目录尚未改变" in text and "生成预览目录" in text and "采用版本" in text
+            assert "自动写入项目目录" in text and "回退此轮修改" in text
             assert "git worktree add" not in text
+            assert (project / "app.txt").read_text().strip() == "v2"
+            reverted = await rpc(dispatcher, "revert_work_item_version", task_id=item["task_id"], run_id=handle["run_id"])
+            assert reverted["ok"] and reverted["result"]["adopted_verification_run_id"] is None
+            assert (project / "app.txt").read_text().strip() == "v1"
+            assert git(project, "rev-parse", "HEAD") == baseline
             preview_res = await rpc(dispatcher, "preview_work_item_version", task_id=item["task_id"], run_id=handle["run_id"])
             assert preview_res["ok"], preview_res
             preview = Path(preview_res["result"]["path"])
@@ -1569,19 +1582,20 @@ Path({str(tmp_path / 'prompt')!r}).write_text(prompt)"""))
         assert "待人工验收" in (await rpc(dispatcher, "work_item_next_action", task_id=task))["result"]["next_action"]
         preview = await rpc(dispatcher, "preview_work_item_version", task_id=task, run_id=run)
         assert (Path(preview["result"]["path"]) / "app.txt").read_text().strip() == "v2"
-        assert (project / "app.txt").read_text().strip() == "v1"
+        assert (project / "app.txt").read_text().strip() == "v2"
 
         second = await rpc(dispatcher, "continue_work_item", task_id=task, instruction="FIX-LAYOUT")
         assert (await stopped_run(dispatcher, second["result"]))["status"] == "COMPLETED"
         next_run = second["result"]["run_id"]
         assert store.get_work_item_verification(TENANT, task, next_run).base_commit == receipt.candidate_commit
-        assert store.get_work_item(TENANT, USER, task).working_commit == receipt.candidate_commit
-        adopted = await rpc(dispatcher, "adopt_work_item_version", task_id=task, verification_run_id=next_run,
-                            apply_to_workspace=True)
-        assert adopted["ok"] and (project / "app.txt").read_text().strip() == "v4"
+        assert store.get_work_item(TENANT, USER, task).adopted_verification_run_id == next_run
+        assert (project / "app.txt").read_text().strip() == "v4"
+        reverted = await rpc(dispatcher, "revert_work_item_version", task_id=task, run_id=next_run)
+        assert reverted["ok"] and reverted["result"]["adopted_verification_run_id"] == run
+        assert (project / "app.txt").read_text().strip() == "v2"
         revised = await rpc(dispatcher, "revise_work_item_goal", task_id=task, workspace_id="project",
                             new_goal="edit second", rewind_run_id=next_run)
-        assert revised["result"]["working_commit"] == receipt.candidate_commit
+        assert store.work_item_base_commit(TENANT, store.get_work_item(TENANT, USER, task)) == receipt.candidate_commit
         assert not revised["result"]["allowed_paths"]
     finally:
         await dispatcher.close()
@@ -1713,13 +1727,16 @@ def test_apply_and_preview_verified_version(tmp_path, project, diverge):
             item = (await rpc(dispatcher, "create_work_item", original_text="Deliver"))["result"]
             await confirm(dispatcher, item, "produce v2")
             baseline = git(project, "rev-parse", "HEAD")
+            local = project / "app.txt"
+            local.write_text("local edit")
             handle = await start(dispatcher, item, "deliver")
             assert (await stopped_run(dispatcher, handle))["status"] == "COMPLETED"
             task = item["task_id"]
             run = handle["run_id"]
             args = dict(task_id=task, verification_run_id=run, apply_to_workspace=True)
-            local = project / "app.txt"
-            local.write_text("local edit")
+            # Auto-apply safely skips dirty workspace without overwriting local edits
+            assert local.read_text() == "local edit"
+            assert not store.get_work_item(TENANT, USER, task).adopted_verification_run_id
             dirty = await rpc(dispatcher, "adopt_work_item_version", **args)
             assert "未提交" in dirty["error"]["message"]
             assert local.read_text() == "local edit"
@@ -2210,6 +2227,51 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
             else:
                 assert seen[0]["visual_criteria"] == ["必须展示顶部状态栏"]
                 assert seen[0]["visual_check_actions"] == [{"kind": "click", "target": "#status-bar", "wait_ms": 300}]
+        finally:
+            await dispatcher.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_revert_work_item_version_guards_dirty_and_continues_from_reverted_base(tmp_path, project):
+    async def scenario():
+        service, store = service_at(tmp_path)
+        dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+        try:
+            store.upsert_workspace(TENANT, "project", path=str(project))
+            item = (await rpc(dispatcher, "create_work_item", original_text="Auto apply & revert"))["result"]
+            await confirm(dispatcher, item, "produce v2")
+            baseline = git(project, "rev-parse", "HEAD")
+
+            first = await start(dispatcher, item, "r1")
+            assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+            task = item["task_id"]
+            r1 = first["run_id"]
+            assert (project / "app.txt").read_text().strip() == "v2"
+            assert store.get_work_item(TENANT, USER, task).adopted_verification_run_id == r1
+
+            # Refuses revert when workspace has uncommitted user edits
+            (project / "app.txt").write_text("user edit")
+            dirty = await rpc(dispatcher, "revert_work_item_version", task_id=task, run_id=r1)
+            assert not dirty["ok"] and "未提交" in dirty["error"]["message"]
+            assert (project / "app.txt").read_text() == "user edit"
+            git(project, "restore", "app.txt")
+
+            # Clean revert restores baseline on disk and clears adopted_verification_run_id
+            reverted = await rpc(dispatcher, "revert_work_item_version", task_id=task, run_id=r1)
+            assert reverted["ok"], reverted
+            assert reverted["result"]["adopted_verification_run_id"] is None
+            assert git(project, "rev-parse", "HEAD") == baseline
+            assert (project / "app.txt").read_text().strip() == "v1"
+
+            # Continuing after revert starts from reverted baseline (v1), NOT the reverted candidate (v2)
+            cont = await rpc(dispatcher, "continue_work_item", task_id=task, instruction="produce v2 again")
+            assert cont["ok"], cont
+            assert (await stopped_run(dispatcher, cont["result"]))["status"] == "COMPLETED"
+            r2_receipt = store.get_work_item_verification(TENANT, task, cont["result"]["run_id"])
+            assert r2_receipt.base_commit == baseline
+            assert (project / "app.txt").read_text().strip() == "v2"
         finally:
             await dispatcher.close()
             store.close()

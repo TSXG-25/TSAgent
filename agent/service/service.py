@@ -1146,6 +1146,25 @@ class AgentService:
                 raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
         return WorkItemSummary(**asdict(item))
 
+    async def revert_work_item_version(self, request: ReviewWorkItemResultRequest) -> WorkItemSummary:
+        from .codex_work_item import WorkItemExecutionError, revert_candidate
+
+        self._ensure_open()
+        ids = request.tenant_id, request.user_id, request.task_id
+        async with self._operation_lock:
+            try:
+                item = self._store.get_work_item(*ids)
+                receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.run_id)
+                if item.adopted_verification_run_id != request.run_id:
+                    raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "只能回退当前已写入目录的版本。")
+                await revert_candidate(Path(item.repository_root), receipt.candidate_commit, receipt.base_commit)
+                item = self._store.revert_work_item_version(*ids, request.run_id)
+            except DurableStoreError as error:
+                raise self._store_error(error, request_id=request.request_id) from error
+            except (WorkItemExecutionError, OSError) as error:
+                raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, str(error)) from error
+        return WorkItemSummary(**asdict(item))
+
     async def preview_work_item_version(self, request: ReviewWorkItemResultRequest) -> dict[str, str]:
         from .codex_work_item import WorkItemExecutionError, preview_candidate
 
@@ -1286,12 +1305,19 @@ class AgentService:
             return WorkItemNextActionResult(
                 task_id=item.task_id, status="waiting_user", next_action=action, waiting_decision=True,
             )
-        if verifications and verifications[0].exit_code == 0 and item.adopted_verification_run_id != verifications[0].run_id:
+        if verifications and verifications[0].exit_code == 0:
+            if item.adopted_verification_run_id != verifications[0].run_id:
+                result = "已通过核验" if verifications[0].command else "未配置宿主独立核验命令，待人工验收"
+                return WorkItemNextActionResult(
+                    task_id=item.task_id, status="waiting_user",
+                    next_action=f"新版本尚未写入项目目录：候选提交 {verifications[0].candidate_commit[:12]} {result}",
+                    waiting_decision=True, options=("adopt", "continue_adjust"),
+                )
             result = "已通过核验" if verifications[0].command else "未配置宿主独立核验命令，待人工验收"
             return WorkItemNextActionResult(
-                task_id=item.task_id, status="waiting_user",
-                next_action=f"等你决定是否采用新版本：候选提交 {verifications[0].candidate_commit[:12]} {result}",
-                waiting_decision=True, options=("adopt", "continue_adjust"),
+                task_id=item.task_id, status="working",
+                next_action=f"已自动写入项目目录（{result}）：提交 {verifications[0].candidate_commit[:12]}，可直接试玩或回退。",
+                waiting_decision=False, options=("revert", "continue_adjust"),
             )
         return WorkItemNextActionResult(
             task_id=item.task_id, status="working",
@@ -1733,13 +1759,16 @@ class AgentService:
                         raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先暂停当前工作，再继续下一轮。")
                     if continuation_instruction:
                         receipts = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
-                        passed = next((r for r in receipts if r.exit_code == 0), None)
+                        progress_map = self._store.work_item_progress(request.tenant_id, item.task_id)
+                        passed = next(
+                            (r for r in receipts if r.exit_code == 0 and not progress_map.get(r.run_id, {}).get("reverted")),
+                            None,
+                        )
                         if passed:
                             working = "" if passed.run_id == item.adopted_verification_run_id else passed.candidate_commit
                             item = replace(item, working_commit=working)
-                        elif runs:
-                            progress = self._store.work_item_progress(request.tenant_id, item.task_id)
-                            continuation_source_commit = progress.get(runs[0].run_id, {}).get("commit", "")
+                        elif runs and not progress_map.get(runs[0].run_id, {}).get("reverted"):
+                            continuation_source_commit = progress_map.get(runs[0].run_id, {}).get("commit", "")
                             if not continuation_source_commit and receipts:
                                 continuation_source_commit = receipts[0].candidate_commit
                 digest = _canonical_digest({

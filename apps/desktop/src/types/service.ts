@@ -1436,6 +1436,7 @@ export interface WorkItemClient {
   startWorkItem(request: WorkItemDispatch): Promise<RunHandle>;
   previewWorkItemVersion(request: WorkItemLookup & { runId: string }): Promise<{ path: string; commit: string }>;
   adoptWorkItemVersion(request: WorkItemLookup & { verificationRunId: string; applyToWorkspace?: boolean }): Promise<WorkItemSummary>;
+  revertWorkItemVersion(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
   reviewWorkItemResult(request: WorkItemLookup & { runId: string }): Promise<WorkItemSummary>;
   searchWorkItems(request: { query: string; limit?: number; requestId?: string }): Promise<WorkItemSummary[]>;
   mergeWorkItems(request: { primaryTaskId: string; duplicateTaskId: string; requestId?: string }): Promise<MergeWorkItemsResult>;

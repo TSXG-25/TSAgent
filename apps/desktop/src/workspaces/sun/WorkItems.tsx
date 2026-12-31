@@ -586,12 +586,15 @@ function VersionActions({ ctx, item, runId, disabled, perform }: {
     if (!(await ctx.service.revealPath(path)).revealed) throw new Error(t("wi.openFailed"));
   }
   return <>
-    {!adopted ? <button type="button" className="btn primary" disabled={disabled}
-      onClick={() => void perform(() => ctx.service.adoptWorkItemVersion({ taskId: item.taskId,
-        verificationRunId: runId, applyToWorkspace: true }))}>{t("wi.adopt")}</button>
-      : mini ? <button type="button" title={clone} className="btn secondary" onClick={() => copy(clone)}>
+    {adopted ? <>
+      {mini ? <button type="button" title={clone} className="btn secondary" onClick={() => copy(clone)}>
         {t(copied === clone ? "wi.copied" : "wi.clone")}</button>
-      : <button type="button" className="btn secondary" onClick={() => void perform(() => reveal(item.repositoryRoot))}>{t("wi.finder")}</button>}
+        : <button type="button" className="btn secondary" onClick={() => void perform(() => reveal(item.repositoryRoot))}>{t("wi.finder")}</button>}
+      <button type="button" className="btn secondary" disabled={disabled}
+        onClick={() => void perform(() => ctx.service.revertWorkItemVersion({ taskId: item.taskId, runId }))}>{t("wi.revert")}</button>
+    </> : <button type="button" className="btn primary" disabled={disabled}
+      onClick={() => void perform(() => ctx.service.adoptWorkItemVersion({ taskId: item.taskId,
+        verificationRunId: runId, applyToWorkspace: true }))}>{t("wi.adopt")}</button>}
     <button type="button" className="btn secondary" disabled={disabled} onClick={() => void perform(async () => {
       const { path } = await ctx.service.previewWorkItemVersion({ taskId: item.taskId, runId });
       setPreview(path);

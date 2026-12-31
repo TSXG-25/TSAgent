@@ -595,12 +595,12 @@ function VersionActions({ ctx, item, runId, disabled, perform }: {
     </> : <button type="button" className="btn primary" disabled={disabled}
       onClick={() => void perform(() => ctx.service.adoptWorkItemVersion({ taskId: item.taskId,
         verificationRunId: runId, applyToWorkspace: true }))}>{t("wi.adopt")}</button>}
-    <button type="button" className="btn secondary" disabled={disabled} onClick={() => void perform(async () => {
+    {!adopted && <button type="button" className="btn secondary" disabled={disabled} onClick={() => void perform(async () => {
       const { path } = await ctx.service.previewWorkItemVersion({ taskId: item.taskId, runId });
       setPreview(path);
       if (!mini) await reveal(path);
-    })}>{t("wi.preview")}</button>
-    {mini && preview && <button type="button" className="btn compact" onClick={() => copy(preview)}>
+    })}>{t("wi.preview")}</button>}
+    {!adopted && mini && preview && <button type="button" className="btn compact" onClick={() => copy(preview)}>
       <ShortPath path={preview} /> {t(copied === preview ? "wi.copied" : "wi.copyPath")}</button>}
   </>;
 }
@@ -709,6 +709,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   // An automatic repair can fail before producing a new candidate.
   const target = receipt ?? (attempt === latestCoding ? data?.verifications[0] : undefined);
   const item = data?.item;
+  const canReview = item?.allowedPaths.some(path => [".", "index.html", "project.godot"].includes(path));
   const progress = attempt?.progress;
   const trial = attempt && !attempt.progress?.trial ? data?.runs.find(r => r.progress?.trial === attempt.runId) : undefined;
   const recovered = attempt && data?.runs.find(r => r.progress?.parent === attempt.runId);
@@ -849,7 +850,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
             <button className="btn secondary" disabled={busy || isRunning} type="button" onClick={() => launch({ feedbackRunId: receipt.runId })}>{t("wi.rework")}</button>}
           {receipt.exitCode === 0 && <div className="wi-actions">
             <VersionActions ctx={ctx} item={item} runId={receipt.runId} disabled={busy || isRunning} perform={perform} />
-            {!trial && (item.allowedPaths.includes(".") || item.allowedPaths.includes("index.html")) &&
+            {!trial && canReview &&
               <button type="button" className="btn secondary" disabled={busy || isRunning}
                 onClick={() => launch({ trialRunId: attempt.runId })}>{t("wi.visualReview")}</button>}
             {trial?.status === "failed" && trial.progress?.detail && !isRunning &&
@@ -913,7 +914,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
               <dt>{t("wi.exit-code")}</dt><dd>{receipt.exitCode}</dd>
             </>}
           </dl>}
-            {receipt?.exitCode === 0 && attempt && (item.allowedPaths.includes(".") || item.allowedPaths.includes("index.html")) && (trial ?
+            {receipt?.exitCode === 0 && attempt && canReview && (trial ?
               <Link to={workItemLink(taskId, trial.runId)}>{t("wi.visualReview")}</Link> :
               <><label>{t("wi.mentor")}<select disabled={busy || isRunning} value={vision} onChange={e => setVision(e.target.value)}>
                 <option value="">{t("wi.localOnly")}</option>{choices}

@@ -1830,6 +1830,7 @@ class AgentService:
                         verify_only = original["stage"] == "candidate"
                         feedback = prior_attempt["feedback"] + "\n从上次进度继续，先检查已完成的修改，再完成剩余工作。"
                     if trial_run_id:
+                        from agent.visual_review import VISUAL_ENTRIES
                         from .run_projector import _request_record
                         receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, trial_run_id)
                         record = _request_record(self._store.read_run_snapshot(request.tenant_id, trial_run_id))
@@ -1837,7 +1838,7 @@ class AgentService:
                         if (receipt.exit_code or scope["goal"] != item.goal or scope["repository_root"] != item.repository_root
                                 or tuple(scope["allowed_paths"]) != item.allowed_paths
                                 or receipt.command != item.verification_command or base_commit not in (receipt.base_commit, receipt.candidate_commit)
-                                or not {".", "index.html"}.intersection(item.allowed_paths)):
+                                or not {".", *VISUAL_ENTRIES}.intersection(item.allowed_paths)):
                             raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "Trial scope or candidate changed")
                         source_commit = receipt.candidate_commit
                     visual_attachments: tuple[str, ...] = ()
@@ -2072,11 +2073,14 @@ class AgentService:
                     and os.environ.get("TSAGENT_DISABLE_AUTO_VISUAL_REVIEW") != "1"
                 ):
                     state = self._store.work_item_progress(request.tenant_id, attempt.task_id).get(run_id, {})
-                    has_web = (
-                        "index.html" in (state.get("files") or {})
-                        or (Path(attempt.repository_root) / "index.html").is_file()
-                    )
-                    if state.get("stage") == "candidate" and has_web:
+                    from agent.visual_review import VISUAL_ENTRIES
+                    from .codex_work_item import _git
+
+                    entries = [name for name in VISUAL_ENTRIES if "." in attempt.allowed_paths or name in attempt.allowed_paths]
+                    # The user's checkout may still be dirty or on a different version.
+                    if state.get("stage") == "candidate" and entries and await _git(
+                        Path(attempt.repository_root), "ls-tree", "--name-only", state["commit"], "--", *entries,
+                    ):
                         await self.start_work_item(StartWorkItemRequest(
                             request.tenant_id, request.user_id, f"visual-auto-{run_id}", attempt.task_id,
                             "aelia", trial_run_id=run_id,

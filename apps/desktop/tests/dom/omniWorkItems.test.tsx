@@ -223,7 +223,7 @@ test("Work defaults to Codex with a confirmed scope, an optional check and a reu
   }));
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ approvedModel: "codex" }));
   expect(start.mock.calls.some(([request]) => request.originPlanet === "sun")).toBe(false);
-  expect(button(t("wi.preview"))).toBeTruthy();
+  expect(screen.queryByRole("button", { name: t("wi.preview") })).toBeNull();
   expect(button(t("wi.revert"))).toBeTruthy();
   expect(screen.queryByRole("button", { name: t("wi.adopt") })).toBeNull();
   const next = screen.getByLabelText(t("wi.followUp"));
@@ -735,6 +735,9 @@ test("Work continues directly, preserves drafts, lazily opens history and reveal
   const detail = await service.getWorkItem(item);
   expect(detail.runs[1]!.runId).toBe(first.runId);
   expect(detail.runs[0]!.baseCommit).toBe(detail.verifications[1]!.candidateCommit);
+  const revert = await screen.findByRole("button", { name: t("wi.revert") });
+  expect(screen.queryByRole("button", { name: t("wi.preview") })).toBeNull();
+  fireEvent.click(revert);
   fireEvent.click(await screen.findByRole("button", { name: t("wi.preview") }));
   await waitFor(() => expect(reveal).toHaveBeenCalledWith("/projects/a-preview-" + detail.verifications[0]!.candidateCommit.slice(0, 8)));
   expect(preview).toHaveBeenCalledWith({ taskId: item.taskId, runId: detail.runs[0]!.runId });
@@ -1164,11 +1167,11 @@ test("delivery card clearly distinguishes unadopted vs applied-to-folder status"
   expect(screen.queryByText(t("wi.unadopted"))).toBeNull();
 });
 
-test("delivery card exposes manual visual review and renders Before/After comparison with visual rework", async () => {
+test.each([".", "project.godot"])("delivery card exposes manual visual review and Before/After comparison for %s", async entry => {
   const { service, mount } = await setup();
   const item = await service.createWorkItem({ originalText: "优化游戏界面" });
   await service.confirmWorkItem({
-    taskId: item.taskId, goal: "优化游戏界面", workspaceId: "repo-a", allowedPaths: ["."],
+    taskId: item.taskId, goal: "优化游戏界面", workspaceId: "repo-a", allowedPaths: [entry],
     verificationCommand: "pytest", aeliaManaged: false,
   });
   await service.startWorkItem({ taskId: item.taskId, approvedModel: "codex" });
@@ -1176,7 +1179,7 @@ test("delivery card exposes manual visual review and renders Before/After compar
   const codingRun = detail.runs[0]!;
   const startWork = vi.spyOn(service, "startWorkItem");
 
-  // 1) Before visual review exists, manual "视觉审图" button is visible for "." scope
+  // 1) Before visual review exists, manual "视觉审图" button is visible for the confirmed scope
   mount(workItemLink(item.taskId));
   fireEvent.click(await screen.findByRole("button", { name: t("wi.visualReview") }));
   await waitFor(() => expect(startWork).toHaveBeenCalledWith(expect.objectContaining({

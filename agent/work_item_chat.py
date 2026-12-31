@@ -1,6 +1,7 @@
 """Omni's work-item turn. The classifier selects a reference, never execution parameters."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -72,7 +73,7 @@ class WorkItemChat:
             )
         if not project_summary and item.repository_root:
             project_summary = format_public_tech_summary(
-                inspect_project_profile(item.repository_root, public_topic, byte_budget=4096)
+                await asyncio.to_thread(inspect_project_profile, item.repository_root, public_topic, byte_budget=4096)
             )
         effective_goals = list(goal_items)
         if research_plan is not None and not effective_goals:
@@ -174,7 +175,7 @@ class WorkItemChat:
         )
         from agent.project_research import (
             ModelOutputError,
-            capture_web_baseline_diagnosis,
+            capture_visual_baseline_diagnosis,
             format_public_tech_summary,
             inspect_project_profile,
             network_error,
@@ -241,10 +242,10 @@ class WorkItemChat:
                     item = replace(item, repository_root=str(root))
 
                 goal_text = item.goal.strip() or item.original_text
-                profile = inspect_project_profile(item.repository_root, goal_text)
+                profile = await asyncio.to_thread(inspect_project_profile, item.repository_root, goal_text)
                 if selected:
-                    if profile["summary"].get("has_web_entry"):
-                        visual_diag, _ = await capture_web_baseline_diagnosis(
+                    if item.repository_root and base:
+                        visual_diag, _ = await capture_visual_baseline_diagnosis(
                             item.repository_root, base, cache_dir=Path(self.store.path).resolve().parent,
                         )
                         if visual_diag:

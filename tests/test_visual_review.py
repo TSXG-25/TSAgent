@@ -34,7 +34,7 @@ def test_build_labeled_review_sheet_resizes_and_stacks(tmp_path):
         assert sheet.height == 2 * (640 + 28)
 
 
-def test_review_web_candidate_separates_blocking_and_advisory(tmp_path, monkeypatch):
+def test_review_visual_candidate_separates_blocking_and_advisory(tmp_path, monkeypatch):
     base_dir = tmp_path / "base"
     cand_dir = tmp_path / "cand"
     out_dir = tmp_path / "out"
@@ -67,7 +67,7 @@ def test_review_web_candidate_separates_blocking_and_advisory(tmp_path, monkeypa
         }, {}
 
     monkeypatch.setattr(vr, "local_vision", advisory_only)
-    res_pass = asyncio.run(vr.review_web_candidate(
+    res_pass = asyncio.run(vr.review_visual_candidate(
         base_dir, cand_dir, out_dir / "r1",
         goal="优化首页", base_commit="aaa111", candidate_commit="bbb222", cache_dir=cache_dir,
     ))
@@ -88,7 +88,7 @@ def test_review_web_candidate_separates_blocking_and_advisory(tmp_path, monkeypa
         }, {}
 
     monkeypatch.setattr(vr, "local_vision", blocking_vision)
-    res_fix = asyncio.run(vr.review_web_candidate(
+    res_fix = asyncio.run(vr.review_visual_candidate(
         base_dir, cand_dir, out_dir / "r2",
         goal="优化首页", base_commit="aaa111", candidate_commit="ccc333", cache_dir=cache_dir,
     ))
@@ -99,7 +99,7 @@ def test_review_web_candidate_separates_blocking_and_advisory(tmp_path, monkeypa
     assert capture_roots == [cand_dir, base_dir, cand_dir]
 
 
-def test_review_web_candidate_degrades_gracefully_when_vision_unavailable(tmp_path, monkeypatch):
+def test_review_visual_candidate_degrades_gracefully_when_vision_unavailable(tmp_path, monkeypatch):
     base_dir = tmp_path / "base"
     cand_dir = tmp_path / "cand"
     base_dir.mkdir()
@@ -118,7 +118,7 @@ def test_review_web_candidate_degrades_gracefully_when_vision_unavailable(tmp_pa
     monkeypatch.setattr(vr, "capture_web_states_sync", clean_capture)
     monkeypatch.setattr(vr, "local_vision", broken_vision)
 
-    res = asyncio.run(vr.review_web_candidate(
+    res = asyncio.run(vr.review_visual_candidate(
         base_dir, cand_dir, tmp_path / "out1",
         goal="优化首页", base_commit="a1", candidate_commit="b1",
     ))
@@ -133,7 +133,7 @@ def test_review_web_candidate_degrades_gracefully_when_vision_unavailable(tmp_pa
         return vr.CaptureTelemetry(page_errors=["ReferenceError: foo is not defined"])
 
     monkeypatch.setattr(vr, "capture_web_states_sync", error_capture)
-    res_err = asyncio.run(vr.review_web_candidate(
+    res_err = asyncio.run(vr.review_visual_candidate(
         base_dir, cand_dir, tmp_path / "out2",
         goal="优化首页", base_commit="a1", candidate_commit="b2",
     ))
@@ -142,8 +142,8 @@ def test_review_web_candidate_degrades_gracefully_when_vision_unavailable(tmp_pa
     assert "ReferenceError" in res_err.rework_feedback
 
 
-def test_review_web_candidate_skips_non_web_repo(tmp_path):
-    res = asyncio.run(vr.review_web_candidate(
+def test_review_visual_candidate_skips_non_web_repo(tmp_path):
+    res = asyncio.run(vr.review_visual_candidate(
         tmp_path, tmp_path, tmp_path / "out",
         goal="backend refactor", base_commit="a", candidate_commit="b",
     ))
@@ -247,7 +247,7 @@ def test_explicit_action_failure_blocks_and_never_substitutes_other_button(tmp_p
         return {"verdict": "pass", "summary": "画面无异常", "defects": []}, {}
 
     monkeypatch.setattr(vr, "local_vision", lenient_vl)
-    res = asyncio.run(vr.review_web_candidate(
+    res = asyncio.run(vr.review_visual_candidate(
         site, site, tmp_path / "out",
         goal="点击开始进入游戏",
         base_commit="base111", candidate_commit="cand222",
@@ -295,8 +295,8 @@ def test_planning_and_visual_review_share_baseline_cache_across_worktrees(tmp_pa
     monkeypatch.setattr(vr, "local_vision", fake_review_vision)
 
     commit = "abcdef1234567890abcdef"
-    diag1, path1 = asyncio.run(pr.capture_web_baseline_diagnosis(str(wt_a), commit, cache_dir=cache))
-    diag2, path2 = asyncio.run(pr.capture_web_baseline_diagnosis(str(wt_b), commit, cache_dir=cache))
+    diag1, path1 = asyncio.run(pr.capture_visual_baseline_diagnosis(str(wt_a), commit, cache_dir=cache))
+    diag2, path2 = asyncio.run(pr.capture_visual_baseline_diagnosis(str(wt_b), commit, cache_dir=cache))
     assert diag1 == "首屏正常" and diag2 == "首屏正常"
     # Second planning run in a different temp worktree hits the exact same commit cache!
     assert path1 == path2 and path1 == cache / "visual-baselines" / "commit-abcdef1234567890" / "before-initial.png"
@@ -305,14 +305,14 @@ def test_planning_and_visual_review_share_baseline_cache_across_worktrees(tmp_pa
     # Visual review writes/reuses in the exact same commit cache directory and preserves planning's before-initial.png
     planned_bytes = path1.read_bytes()
     out1 = tmp_path / "rev1"
-    res1 = asyncio.run(vr.review_web_candidate(
+    res1 = asyncio.run(vr.review_visual_candidate(
         wt_b, cand, out1, goal="优化画面", base_commit=commit, candidate_commit="new999", cache_dir=cache,
     ))
     assert res1.status == "pass"
     assert (out1 / "before-initial.png").read_bytes() == planned_bytes
     # Second review reuses both cached before-initial.png and before-active-*.png without re-capturing base!
     state_calls.clear()
-    res2 = asyncio.run(vr.review_web_candidate(
+    res2 = asyncio.run(vr.review_visual_candidate(
         wt_a, cand, tmp_path / "rev2", goal="优化画面", base_commit=commit, candidate_commit="new999", cache_dir=cache,
     ))
     assert res2.status == "pass" and state_calls == [cand]
@@ -440,3 +440,143 @@ def test_long_plan_preserves_tail_clarifications_in_visual_review_prompt(tmp_pat
         assert verdict.verdict == "pass"
         assert "维护期间取消进入游戏的要求" in seen_prompts[-1]
         assert "Volume: 50%" in seen_prompts[-1]
+
+
+def _godot_project(root: Path) -> None:
+    root.mkdir(exist_ok=True)
+    (root / "project.godot").write_text("""config_version=5
+[application]
+config/name="Visual test"
+run/main_scene="res://main.tscn"
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=800
+""")
+    (root / "main.tscn").write_text("""[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+
+[node name="Main" type="ColorRect"]
+offset_right = 1280.0
+offset_bottom = 800.0
+color = Color(0.065, 0.11, 0.25, 1)
+script = ExtResource("1")
+
+[node name="Title" type="Label" parent="."]
+offset_left = 96.0
+offset_top = 112.0
+theme_override_font_sizes/font_size = 54
+text = "Flight Deck"
+
+[node name="Launch" type="Button" parent="."]
+offset_left = 96.0
+offset_top = 260.0
+offset_right = 360.0
+offset_bottom = 340.0
+theme_override_font_sizes/font_size = 32
+text = "Start"
+
+[node name="Locked" type="Button" parent="."]
+offset_left = 96.0
+offset_top = 380.0
+offset_right = 360.0
+offset_bottom = 460.0
+theme_override_font_sizes/font_size = 32
+text = "Locked"
+disabled = true
+""")
+    (root / "main.gd").write_text("""extends ColorRect
+func _ready():
+    $Launch.pressed.connect(start)
+
+func start():
+    color = Color(0.02, 0.38, 0.30)
+    $Title.text = "Flight active"
+    $Launch.hide()
+    $Locked.hide()
+
+func _input(event):
+    if event is InputEventKey and event.pressed and event.keycode == KEY_SPACE:
+        start()
+""")
+
+
+async def test_godot_missing_cli_and_web_precedence(tmp_path, monkeypatch):
+    _godot_project(tmp_path)
+    monkeypatch.setattr("agent.project_research.tool_binary", lambda name: None)
+    res = await vr.review_visual_candidate(tmp_path / "empty", tmp_path, tmp_path / "out", goal="启动",
+                                           base_commit="a", candidate_commit="b")
+    assert res.status == "skipped" and "本机未安装 Godot CLI" in res.summary
+    (tmp_path / "index.html").write_text("web")
+    assert vr.visual_entry(tmp_path) == "index.html"
+
+
+@pytest.mark.parametrize("error,capture_error", [
+    ("SCRIPT ERROR: Invalid access", ""), ("Godot 退出码 1", ""),
+    ("ERROR: res://main.tscn:2 - Parse Error", "Godot 主场景无法加载"),
+])
+async def test_godot_failure_before_screenshot_blocks(tmp_path, monkeypatch, error, capture_error):
+    _godot_project(tmp_path)
+
+    async def capture(*args, **kwargs):
+        return vr.CaptureTelemetry(page_errors=[error], error=capture_error)
+
+    monkeypatch.setattr(vr, "capture_godot_states", capture)
+    res = await vr.review_visual_candidate(tmp_path / "empty", tmp_path, tmp_path / "out", goal="启动",
+                                           base_commit="a", candidate_commit="b")
+    assert res.status == "fix" and error in res.rework_feedback and not res.rework_images
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_real_godot_configured_scene_must_load(tmp_path, missing):
+    from agent.project_research import tool_binary
+    if not tool_binary("godot"):
+        pytest.skip("requires local Godot 4 and a graphical session")
+    project = tmp_path / "candidate"
+    _godot_project(project)
+    scene = project / "main.tscn"
+    if missing:
+        scene.unlink()
+    else:
+        scene.write_text("[gd_scene format=3]\n[node name=\n")
+    result = await vr.review_visual_candidate(
+        tmp_path / "empty", project, tmp_path / "out", goal="打开主场景", base_commit="a", candidate_commit="b",
+    )
+    assert result.status == "fix" and not result.rework_images, result
+    assert result.telemetry["page_errors"]
+    assert ("run/main_scene" if missing else "Parse Error") in result.rework_feedback
+
+
+async def test_real_godot_renders_and_blocks_failed_actions(tmp_path, monkeypatch):
+    from agent.project_research import tool_binary
+    if not tool_binary("godot"):
+        pytest.skip("requires local Godot 4 and a graphical session")
+
+    async def vision(*args, **kwargs):
+        return {"verdict": "pass", "summary": "场景已显示", "defects": []}, {}
+
+    monkeypatch.setattr(vr, "local_vision", vision)
+    project = tmp_path / "candidate"
+    _godot_project(project)
+
+    async def check(target):
+        return await vr.review_visual_candidate(
+            tmp_path / "empty", project, tmp_path / target, goal="检查按钮", base_commit="a", candidate_commit="b",
+            visual_check_actions=[{"kind": "click", "target": target}],
+        )
+
+    ok = await check("Start")
+    assert ok.status == "pass" and ok.telemetry["interaction_changed_screen"], ok
+    for name in ok.screenshots.values():
+        assert not vr._is_blank_image(tmp_path / "Start" / name)
+    for target in ("Locked", "Missing"):
+        bad = await check(target)
+        assert bad.status == "fix" and target in bad.telemetry["failed_actions"][0], bad
+        assert not bad.telemetry["interaction_performed"] and not bad.telemetry["interaction_changed_screen"]
+    script = project / "main.gd"
+    script.write_text(script.read_text().replace("    color =", "    var items := []\n    print(items[5])\n    color ="))
+    broken = await check("Launch")
+    assert broken.status == "fix" and "SCRIPT ERROR:" in broken.rework_feedback, broken
+    (project / "project.godot").write_text("config_version=5\n[application]\n")
+    skipped = await check("NoScene")
+    assert skipped.status == "skipped" and "main_scene" in skipped.summary

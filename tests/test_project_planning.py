@@ -888,12 +888,12 @@ async def test_research_rework_bounded_to_one_attempt_and_persists_events(monkey
         await service.close()
 
 
-async def test_web_baseline_diagnosis_degrades_gracefully(monkeypatch, tmp_path):
+async def test_visual_baseline_diagnosis_degrades_gracefully(monkeypatch, tmp_path):
     from agent import project_research as research, visual_review
 
     (tmp_path / "index.html").write_text("<html><body>hello</body></html>")
     monkeypatch.setattr(visual_review, "capture_initial_web_screenshot_sync", lambda root, out: False)
-    diag, path = await research.capture_web_baseline_diagnosis(str(tmp_path), "abc123", cache_dir=tmp_path / "cache")
+    diag, path = await research.capture_visual_baseline_diagnosis(str(tmp_path), "abc123", cache_dir=tmp_path / "cache")
     assert diag == "" and path is None
 
 
@@ -1063,3 +1063,36 @@ def test_visual_check_action_requires_non_empty_target_for_click_and_key():
             VisualCheckAction(kind=kind, target="")
         with pytest.raises(ValidationError):
             VisualCheckAction(kind=kind, target="   ")
+
+
+@pytest.mark.parametrize("extra", [False, True])
+async def test_optional_tool_recommendations_only_render_missing_tools(monkeypatch, extra):
+    from agent.project_planning import Proposal
+    from pydantic import ValidationError
+
+    data = {"applications": {}, "steps": [{"task": "完善光照", "check": "出现阴影"}], "trial": "查看场景"}
+    assert not Proposal.model_validate(data).recommended_tools
+    installed = [{"name": "godot", "version": "4.8"}]
+    engine = dict(name="Godot", kind="engine", reason="更新光照", install_hint="brew install godot", fallback="手绘")
+    blender = dict(name="Blender", kind="asset_tool", reason="制作模型", install_hint="brew install --cask blender",
+                   fallback="原生网格")
+    assert len(Proposal.model_validate(dict(data, recommended_tools=[engine, blender, blender])).recommended_tools) == 3
+    with pytest.raises(ValidationError):
+        Proposal.model_validate(dict(data, recommended_tools=[blender] * 4))
+    with pytest.raises(ValidationError):
+        Proposal.model_validate(dict(data, recommended_tools=[dict(blender, kind="unknown")]))
+
+    async def generate(system, payload, *, schema, **kwargs):
+        assert "installed_tools" in system and payload["项目画像"]["summary"]["installed_tools"] == installed
+        assert "recommended_tools" not in schema["required"]
+        return json.dumps(dict(data, recommended_tools=[engine, blender] if extra else [engine])), {}
+
+    monkeypatch.setattr("agent.project_planning._ask", generate)
+    text, _ = await make_plan(
+        SimpleNamespace(goal="改进场景", next_step="", repository_root=""), public_topic="", allow_flash=False,
+        use_skills=False, use_examples=False, profile={"summary": {"installed_tools": installed}}, compact=True,
+    )
+    assert "brew install godot" not in text
+    assert ("建议安装的工具（可选，不装也可直接开工）" in text) == extra
+    if extra:
+        assert all(s in text for s in ("Blender", "asset_tool", "制作模型", "brew install --cask blender", "原生网格"))

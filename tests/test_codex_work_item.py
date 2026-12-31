@@ -922,7 +922,8 @@ def test_failed_save_keeps_worktree(tmp_path, project, monkeypatch):
 
 
 @pytest.mark.parametrize("cloud_plan", [False, True])
-def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, cloud_plan):
+@pytest.mark.parametrize("entry", ["index.html", "project.godot"])
+def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, entry, cloud_plan):
     from PIL import Image
     from tests.test_project_planning import research_reply
     from agent import visual_review
@@ -930,8 +931,8 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
     setup_provider(monkeypatch, [])
     stages = []
 
-    (project / "index.html").write_text("original")
-    git(project, "add", "index.html")
+    (project / entry).write_text("original")
+    git(project, "add", entry)
     git(project, "commit", "-qm", "game")
     stub = tmp_path / "bin" / "codex"
     stub.write_text(
@@ -945,7 +946,7 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
         )
         .replace(
             "    Path('app.txt').write_text(value",
-            "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value",
+            f"    Path('{entry}').write_text(value)\n    Path('app.txt').write_text(value",
         )
     )
     frames = []
@@ -955,8 +956,8 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
         visual_criteria=(), visual_check_actions=None, vision_model="", cache_dir=None, allocation=None,
     ):
         assert "视觉参考板" in goal
-        cand_text = (candidate_root / "index.html").read_text().strip()
-        base_text = (base_root / "index.html").read_text().strip()
+        cand_text = (candidate_root / entry).read_text().strip()
+        base_text = (base_root / entry).read_text().strip()
         frames.append((cand_text, base_text))
         output_dir.mkdir(parents=True, exist_ok=True)
         for name, color in (
@@ -1012,7 +1013,7 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
     monkeypatch.setattr("agent.project_planning.research", research)
     monkeypatch.setattr("agent.project_cloud.ask", coordinate)
     monkeypatch.setattr("agent.project_planning._ask", ask)
-    monkeypatch.setattr(visual_review, "review_web_candidate", fake_review)
+    monkeypatch.setattr(visual_review, "review_visual_candidate", fake_review)
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -1030,7 +1031,7 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
             plan = (await rpc(dispatcher, "get_work_item", task_id=key))["result"]["plan_text"]
             assert "视觉参考板" in plan
             confirmed = await rpc(dispatcher,"confirm_work_item",task_id=key,workspace_id="project",
-                                  goal="manage\n\n"+plan,allowed_paths=["app.txt","index.html","tests"],
+                                  goal="manage\n\n"+plan,allowed_paths=["app.txt",entry,"tests"],
                                   verification_command="python tests/verify.py",aelia_managed=True)
             assert confirmed["ok"]
             async def launch(name, **kwargs):
@@ -1041,6 +1042,9 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
 
             first = await launch("first")
             assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+            async with asyncio.timeout(10):
+                while not frames:
+                    await asyncio.sleep(.05)
             # Auto visual review deduplicates with explicit trial_run_id request
             trial_handle = await launch("trial", trial_run_id=first["run_id"])
             assert (await launch("again", trial_run_id=first["run_id"]))["run_id"] == trial_handle["run_id"]
@@ -1081,16 +1085,21 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
 
 
 @pytest.mark.parametrize("adopt_first", [False, True])
-def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypatch, adopt_first):
+@pytest.mark.parametrize("entry", ["index.html", "project.godot"])
+def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypatch, entry, adopt_first):
     from PIL import Image
     from agent import visual_review
 
-    (project / "index.html").write_text("original")
-    git(project, "add", "index.html")
+    (project / entry).write_text("original")
+    git(project, "add", entry)
     git(project, "commit", "-qm", "web-init")
     stub = tmp_path / "bin" / "codex"
+    monkeypatch.setattr("agent.service.codex_work_item.detect_local_tools",
+                        lambda: [{"name": "godot", "version": "4.8"}])
     stub.write_text(
         stub.read_text()
+        .replace("prompt = turn['input'][0]['text']",
+                 "prompt = turn['input'][0]['text']\nassert 'godot 4.8' in prompt and 'godot --headless' in prompt")
         .replace(
             "    if 'FIX-LAYOUT' in prompt:\n        assert old == 'v2', old",
             "    if 'FIX-LAYOUT' in prompt:\n"
@@ -1100,7 +1109,7 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
         )
         .replace(
             "    Path('app.txt').write_text(value",
-            "    Path('index.html').write_text(value)\n    Path('app.txt').write_text(value",
+            f"    Path('{entry}').write_text(value)\n    Path('app.txt').write_text(value",
         )
     )
     calls = []
@@ -1108,8 +1117,8 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
     async def fake_review(
         base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit, **kwargs,
     ):
-        calls.append(((base_root / "index.html").read_text().strip(),
-                      (candidate_root / "index.html").read_text().strip(), base_commit, candidate_commit))
+        calls.append(((base_root / entry).read_text().strip(),
+                      (candidate_root / entry).read_text().strip(), base_commit, candidate_commit))
         output_dir.mkdir(parents=True, exist_ok=True)
         for name in ("before-initial.png", "before-active.png", "after-initial.png", "after-active.png"):
             Image.new("RGB", (40, 30), "gray").save(output_dir / name)
@@ -1136,7 +1145,7 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
             ],
         )
 
-    monkeypatch.setattr(visual_review, "review_web_candidate", fake_review)
+    monkeypatch.setattr(visual_review, "review_visual_candidate", fake_review)
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -1146,7 +1155,7 @@ def test_direct_mode_manual_visual_review_and_rework(tmp_path, project, monkeypa
             item = (await rpc(dispatcher, "create_work_item", original_text="web"))["result"]
             confirm_res = await rpc(
                 dispatcher, "confirm_work_item", task_id=item["task_id"], workspace_id="project",
-                goal="produce v2", allowed_paths=["."], verification_command="python tests/verify.py",
+                goal="produce v2", allowed_paths=["app.txt", entry, "tests"], verification_command="python tests/verify.py",
                 aelia_managed=False,
             )
             assert confirm_res["ok"], confirm_res
@@ -2185,7 +2194,7 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
         )
 
     monkeypatch.setattr("agent.project_planning._ask", ask)
-    monkeypatch.setattr(visual_review, "review_web_candidate", spy_review)
+    monkeypatch.setattr(visual_review, "review_visual_candidate", spy_review)
 
     async def scenario():
         service, store = service_at(tmp_path)

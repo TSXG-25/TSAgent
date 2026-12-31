@@ -10,7 +10,9 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -78,7 +80,7 @@ class ResearchPlan(BaseModel):
 _IGNORED_DIRS = frozenset({
     ".git", "node_modules", "dist", "build", "target", "out", ".next", ".nuxt",
     "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".repo_index",
-    ".reme", ".tsagent", "coverage", ".turbo", ".cache",
+    ".reme", ".tsagent", "coverage", ".turbo", ".cache", ".godot",
 })
 _IGNORED_FILES = frozenset({
     "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.lock",
@@ -185,12 +187,77 @@ def _extract_file_excerpt(text: str, terms: set[str], *, limit_bytes: int) -> st
     return redact_sensitive_text("\n".join(out))
 
 
+def local_tool_path() -> str:
+    dirs = os.get_exec_path()
+    for directory in ("/opt/homebrew/bin", "/Applications/Godot.app/Contents/MacOS",
+                      "/Applications/Blender.app/Contents/MacOS"):
+        if directory not in dirs and Path(directory).is_dir():
+            dirs.append(directory)
+    return os.pathsep.join(dirs)
+
+
+def tool_binary(name: str) -> str | None:
+    path = local_tool_path()
+    binary = shutil.which(name, path=path)
+    if not binary and name in {"godot", "blender"}:
+        return shutil.which(name.capitalize(), path=path)
+    return binary
+
+
+_local_tools_cache: tuple[float, list[dict[str, str]]] | None = None
+
+
+def clear_local_tools_cache() -> None:
+    global _local_tools_cache
+    _local_tools_cache = None
+
+
+def detect_local_tools() -> list[dict[str, str]]:
+    global _local_tools_cache
+    cached = _local_tools_cache
+    if cached is None or monotonic() >= cached[0]:
+        tools = _probe_local_tools()
+        cached = _local_tools_cache = (monotonic() + 15, tools)
+    return [tool.copy() for tool in cached[1]]
+
+
+def _probe_local_tools() -> list[dict[str, str]]:
+    """Publish only stable command names and numeric releases, never raw CLI output."""
+    tools = []
+    for name in ("godot", "node", "python3", "ffmpeg", "blender", "magick", "cargo", "uv", "git"):
+        binary = tool_binary(name)
+        if not binary:
+            continue
+        try:
+            # A cold Blender.app launch can exceed the probe budget even for --version.
+            if name == "blender" and Path(binary).parent.name == "MacOS":
+                with (Path(binary).parents[1] / "Info.plist").open("rb") as metadata:
+                    first = plistlib.load(metadata).get("CFBundleShortVersionString", "")
+            else:
+                result = subprocess.run(
+                    [binary, "-version" if name == "ffmpeg" else "--version"],
+                    capture_output=True, timeout=1.5, text=True, errors="replace", check=True,
+                )
+                first = (result.stdout or result.stderr).strip().partition("\n")[0]
+        except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
+            continue
+        version = re.search(r"\b[vn]?(\d{1,4}\.\d{1,4})(?:\.\d+)?", first)
+        if version:
+            tools.append({"name": name, "version": version[1]})
+    return tools
+
+
+def format_installed_tools(tools: list[dict[str, str]]) -> str:
+    return "本机已安装工具：" + "、".join(f"{t['name']} {t['version']}" for t in tools) if tools else ""
+
+
 def inspect_project_profile(root: str, goal: str = "", *, byte_budget: int = 32_000) -> dict[str, Any]:
     """Read-only project profile: filtered directory tree, stack/asset summary, and prioritized source files."""
     if not root:
         return {
             "summary": {"total_files": 0, "total_code_lines": 0, "extensions": {}, "manifests": [],
-                        "has_web_entry": False, "image_assets": [], "full_source_included": True},
+                        "has_web_entry": False, "image_assets": [], "full_source_included": True,
+                        "installed_tools": detect_local_tools()},
             "tree": [],
             "files": {},
             "omitted_files": [],
@@ -302,6 +369,7 @@ def inspect_project_profile(root: str, goal: str = "", *, byte_budget: int = 32_
             "extensions": top_exts,
             "manifests": manifests[:12],
             "has_web_entry": has_web_entry,
+            "installed_tools": detect_local_tools(),
             "image_assets": image_assets,
             "full_source_included": full_source_included,
         },
@@ -315,8 +383,9 @@ def format_public_tech_summary(profile: dict[str, Any]) -> str:
     """Generic, redacted tech-stack summary safe for public search background (no repo name/paths/code)."""
     summary = profile.get("summary") or {}
     total = int(summary.get("total_files") or 0)
+    tools = format_installed_tools(summary.get("installed_tools", []))
     if not total:
-        return ""
+        return tools
     exts = summary.get("extensions") or {}
     lines = int(summary.get("total_code_lines") or 0)
     parts: list[str] = []
@@ -335,6 +404,8 @@ def format_public_tech_summary(profile: dict[str, Any]) -> str:
     if ext_desc:
         parts.append(f"文件分布：{ext_desc}")
     parts.append(f"总计约 {total} 个文件、{lines} 行代码")
+    if tools:
+        parts.append(tools)
     return "；".join(parts)
 
 
@@ -383,34 +454,38 @@ def search_repo_text(root: str, query: str, *, glob_pattern: str = "", limit: in
     return hits
 
 
-async def capture_web_baseline_diagnosis(
+async def capture_visual_baseline_diagnosis(
     root: str,
     base_commit: str = "",
     *,
     cache_dir: Path | None = None,
 ) -> tuple[str, Path | None]:
-    """Capture a cached 1280x800 initial screenshot for web projects and ask local vision for a brief diagnosis."""
-    from agent.visual_review import baseline_cache_dir
+    """Capture a cached 1280x800 initial screenshot for Web/Godot projects and ask local vision for a brief diagnosis."""
+    from agent.visual_review import baseline_cache_dir, visual_entry
 
     if not root or os.environ.get("TSAGENT_DISABLE_WEB_DIAGNOSIS") == "1":
         return "", None
     base = Path(root).resolve()
-    if not (base / "index.html").is_file():
+    if not visual_entry(base):
         return "", None
     if cache_dir is not None:
         shot_path = baseline_cache_dir(cache_dir, base_commit, base) / "before-initial.png"
-        return await _run_web_baseline_diagnosis(base, shot_path, persist=True)
-    with TemporaryDirectory(prefix="tsagent-web-diag-") as tmp_dir:
+        return await _run_visual_baseline_diagnosis(base, shot_path, persist=True)
+    with TemporaryDirectory(prefix="tsagent-visual-diag-") as tmp_dir:
         shot_path = Path(tmp_dir) / "before-initial.png"
-        diagnosis, _ = await _run_web_baseline_diagnosis(base, shot_path, persist=False)
+        diagnosis, _ = await _run_visual_baseline_diagnosis(base, shot_path, persist=False)
         return diagnosis, None
 
 
-async def _run_web_baseline_diagnosis(base: Path, shot_path: Path, *, persist: bool) -> tuple[str, Path | None]:
-    from agent.visual_review import capture_initial_web_screenshot_sync
+async def _run_visual_baseline_diagnosis(base: Path, shot_path: Path, *, persist: bool) -> tuple[str, Path | None]:
+    from agent.visual_review import capture_godot_states, capture_initial_web_screenshot_sync, visual_entry
 
     captured = shot_path.is_file() and shot_path.stat().st_size > 0
-    if not captured:
+    if not captured and visual_entry(base) == "project.godot":
+        with TemporaryDirectory(prefix="tsagent-diag-") as tmp:
+            tel = await capture_godot_states(base, shot_path, Path(tmp) / "active.png", actions=[])
+            captured = not tel.error and shot_path.is_file()
+    elif not captured:
         try:
             captured = await asyncio.wait_for(
                 asyncio.to_thread(capture_initial_web_screenshot_sync, base, shot_path),
@@ -1327,6 +1402,10 @@ async def collect_topic_evidence(
             }
             if project_summary.strip():
                 plan_payload["project_stack"] = redact_sensitive_text(project_summary.strip())[:400]
+                plan_instruction += (
+                    " 对照 project_stack 中本机已安装工具，仅当缺少关键引擎、CLI、MCP 或素材工具且能显著改善成果时，"
+                    "顺带检索主流工具及官方安装方法。已装工具直接利用，不重复建议安装。"
+                )
             if research_plan is not None:
                 plan_payload["research_plan"] = research_plan.model_dump(mode="json")
                 plan_instruction += (

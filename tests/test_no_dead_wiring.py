@@ -37,7 +37,7 @@ WIRED_SYMBOLS = {
     "enforce_blackhole_isolation": "memory/long_term.py",
     "record_failure_lesson": "memory/long_term.py",
     "recall_failure_lessons": "memory/long_term.py",
-    "review_web_candidate": "visual_review.py",
+    "review_visual_candidate": "visual_review.py",
 }
 
 SAME_FILE_WIRED = {

@@ -1648,3 +1648,66 @@ def test_small_repo_under_budget_includes_full_source_without_truncation(tmp_pat
     assert profile["omitted_files"] == []
     assert "END_OF_FILE_GAME_LOOP_MARKER" in profile["files"]["index.html"]
     assert len(profile["files"]["index.html"].encode("utf-8")) == len(html.encode("utf-8"))
+
+
+def test_local_tool_probe_versions_only_cached_missing_and_timeout(monkeypatch, tmp_path):
+    import plistlib
+    from subprocess import TimeoutExpired
+
+    calls = []
+    tools = {"godot": "4.8.stable.official.6b1d9928d", "node": "v22.20.0", "ffmpeg": "ffmpeg version 8.1",
+             "cargo": "timeout", "uv": "not installed"}
+
+    def run(argv, *, timeout, **kwargs):
+        name = Path(argv[0]).name
+        calls.append(name)
+        assert timeout <= 1.5 and argv[1] == ("-version" if name == "ffmpeg" else "--version")
+        if name == "cargo":
+            raise TimeoutExpired(argv, timeout)
+        return SimpleNamespace(stdout=tools[name] + " /Users/private-name/secret\nnot public", stderr="")
+
+    contents = tmp_path / "Blender.app" / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "3.6.9"}))
+
+    def binary(name):
+        if name == "blender":
+            return str(contents / "MacOS" / "Blender")
+        return str(tmp_path / name) if name in tools else None
+
+    monkeypatch.setattr(research, "tool_binary", binary)
+    monkeypatch.setattr(research.subprocess, "run", run)
+    research.clear_local_tools_cache()
+    try:
+        profile = research.inspect_project_profile("")
+        assert research.detect_local_tools() == profile["summary"]["installed_tools"] == [
+            {"name": "godot", "version": "4.8"}, {"name": "node", "version": "22.20"},
+            {"name": "ffmpeg", "version": "8.1"}, {"name": "blender", "version": "3.6"},
+        ]
+        assert len(calls) == len(tools)
+        public = research.format_public_tech_summary(profile)
+        assert "godot 4.8" in public and "/" not in public and "private-name" not in public
+    finally:
+        research.clear_local_tools_cache()
+
+
+def test_local_tools_refresh_after_install_and_isolate_callers(monkeypatch):
+    clock = 100.0
+    installed = {"godot": "4.8"}
+    monkeypatch.setattr(research, "monotonic", lambda: clock)
+    monkeypatch.setattr(research, "tool_binary", lambda name: name if name in installed else None)
+    monkeypatch.setattr(research.subprocess, "run", lambda argv, **kw: SimpleNamespace(stdout=installed[argv[0]]))
+    research.clear_local_tools_cache()
+    try:
+        tools = research.detect_local_tools()
+        tools[0]["version"] = "changed"
+        tools.clear()
+        installed["magick"] = "7.1"
+        clock += 14
+        assert research.detect_local_tools() == [{"name": "godot", "version": "4.8"}]
+        clock += 1
+        assert research.detect_local_tools() == [
+            {"name": "godot", "version": "4.8"}, {"name": "magick", "version": "7.1"},
+        ]
+    finally:
+        research.clear_local_tools_cache()

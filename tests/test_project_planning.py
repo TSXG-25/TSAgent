@@ -1199,3 +1199,85 @@ async def test_design_review_corrects_unknown_references_before_coordination(mon
     assert len(requests) == 2 and [c["charge_id"] for c in calls] == [1, 2]
     assert f"findings[0].{field}" in requests[1]["上次失败"]
     assert "/Users/private" not in str(requests[1])
+
+
+async def test_cloud_exploration_repairs_missing_target_before_read(monkeypatch, tmp_path):
+    from agent import project_planning as pp
+    (tmp_path / "app.py").write_text("title = 'demo'")
+    requests = []
+
+    async def ask(system, data, **kwargs):
+        requests.append(data)
+        return ('{"action":"read_file"}' if len(requests) == 1 else '{"action":"read_file","path":"app.py"}'), {}
+
+    monkeypatch.setattr(pp.project_cloud, "ask", ask)
+    result, calls = await pp.explore_project_profile(
+        str(tmp_path), "查看入口", {"summary": {"full_source_included": False}}, planner="kimi-k3", max_rounds=1,
+    )
+    assert len(calls) == 2 and "path" in requests[1]["上次失败"]
+    assert "demo" in result["files"]["app.py"]
+
+
+async def test_work_corrects_only_invalid_stages_and_keeps_receipts(monkeypatch):
+    from agent import project_planning as pp
+    from unittest.mock import AsyncMock
+    search = AsyncMock(return_value=([], [], [], []))
+    monkeypatch.setattr(pp, "research", search)
+    monkeypatch.setattr(pp, "merged_skills", lambda root: {"ui": SimpleNamespace(body="private", description="UI")})
+    replies = {
+        "skills": ['{"skills":["ui"],"public_skill":"","facts":[]}'],
+        "flash_research": ["{}", research_reply()],
+        "skill_notes": ['{"ui":null}', '{"ui":"清晰层级"}'],
+        "flash_design": ['{"applications":{"ui":"突出标题"},"steps":[{"task":"标题","check":"清晰"}]}'],
+        "flash_review": ['{"reason":"复审","findings":[{"detail":"层级","criterion":"goal","risk":"none","evidence":"proposal"}]}'],
+    }
+    stages = []
+
+    async def ask(system, data, *, stage, **kwargs):
+        if stage in stages:
+            assert "上次失败" in data
+        stages.append(stage)
+        if stage == "coordination":
+            props = kwargs["schema"]["properties"]
+            assert "goal" in props["acceptance_ids"]["items"]["enum"]
+            assert "proposal" in props["evidence_refs"]["items"]["enum"]
+            wrong = stages.count(stage) == 1
+            raw = json.dumps(dict(action="prototype", reason="验证", next_check="标题",
+                                  evidence_refs=["proposal"], acceptance_ids=["invented" if wrong else "goal"]))
+        else:
+            raw = replies[stage].pop(0)
+        return raw, {"stage": stage, "charge_id": len(stages)}
+
+    monkeypatch.setattr(pp, "_ask", ask)
+    monkeypatch.setattr(pp.project_cloud, "ask", ask)
+    text, calls = await pp.make_plan(SimpleNamespace(goal="美化标题", repository_root="", next_step=""),
+                                     public_topic="标题", allow_flash=True, profile={"summary": {}})
+    assert "prototype" in text and search.await_count == 1
+    assert stages == ["skills", "flash_research", "flash_research", "skill_notes", "skill_notes",
+                      "flash_design", "flash_review", "coordination", "coordination"]
+    assert [c["charge_id"] for c in calls] == list(range(1, 10))
+
+
+async def test_work_exhausted_correction_reports_contract_failure_without_dispatch(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    ask = AsyncMock(return_value=("{}", {}))
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        item = store.create_work_item("t", "u", "new", "设计一个计数器")
+        run = await service.start_run(StartRunRequest(
+            "t", "u", item.session_id, "plan", item.original_text, origin_planet="sun",
+            metadata={"project_plan": {"task_id": item.task_id, "research": False, "skills": False, "examples": False}},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="events", run_id=run.run_id)):
+            pass
+        failure = json.loads(store.read_run_snapshot("t", run.run_id).terminal_event.payload_json)
+        assert ask.await_count == 2 and failure["failure_code"] == "MODEL_OUTPUT_INVALID", failure
+        assert "修正一次" in failure["failure_detail"] and "project_diagnosis" in failure["failure_detail"]
+        detail = await service.get_work_item(WorkItemLookupRequest("t", "u", "lookup", item.task_id))
+        assert not detail.runs
+    finally:
+        await service.close()

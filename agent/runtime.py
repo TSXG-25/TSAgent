@@ -47,7 +47,7 @@ from agent.failure import (
     FailurePolicy,
     failure_fact,
 )
-from agent.execution_errors import ProviderError, stable_error_message
+from agent.execution_errors import ModelOutputError, ProviderError, stable_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -636,6 +636,8 @@ class UniversalAgent:
     @staticmethod
     def _classify(e: Exception) -> tuple:
         """异常 → (layer, error_code, friendly_hint)。"""
+        if isinstance(e, ModelOutputError):
+            return "provider", e.code, "模型输出自动修正后仍不符合要求"
         if isinstance(e, ProviderError):
             return "provider", e.code, "LLM 服务调用失败"
         name = type(e).__name__
@@ -1007,7 +1009,7 @@ class UniversalAgent:
             print(f"  ⚠️ Runtime 捕获异常并恢复: {type(e).__name__}")
             best_answer = self._recover(e, user_input, self._memory_namespace)
             runtime_terminal_status = "FAILED_TERMINAL"
-            runtime_failure_code = e.code if isinstance(e, ProviderError) else "RUNTIME_EXCEPTION"
+            runtime_failure_code = e.code if isinstance(e, (ProviderError, ModelOutputError)) else "RUNTIME_EXCEPTION"
             state["runtime_terminal_status"] = runtime_terminal_status
             state["runtime_failure_code"] = runtime_failure_code
             # Persist a sanitized diagnostic into the durable failure payload;

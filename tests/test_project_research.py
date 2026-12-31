@@ -198,11 +198,14 @@ def test_browser_click_maps_screenshot_and_rechecks(tmp_path, monkeypatch):
         else:
             clicks.append((action,args))
     desktop.execute = execute
+    prompts = []
     async def pick(*a,**kw):
-        return dict(action="preview", x=500, y=600, reason="shop"), {}
+        prompts.append(a[2])
+        return dict(action="preview", x=500, y=0 if len(prompts) == 1 else 600, reason="shop"), {}
     monkeypatch.setattr(vb,"local_vision",pick)
     record = dict(frames={},picks=[])
     assert asyncio.run(vb.browse(desktop,None,"goal",record,tmp_path)) == image()
+    assert len(prompts) == 2 and "上次失败" in prompts[1]
     assert clicks == [("desktop.click",dict(x=40,y=30,observation="grid.png"))]
     assert record["frames"]["preview"] == "preview.png"
     with pytest.raises(ValueError):
@@ -1711,3 +1714,35 @@ def test_local_tools_refresh_after_install_and_isolate_callers(monkeypatch):
         ]
     finally:
         research.clear_local_tools_cache()
+
+
+@pytest.mark.parametrize("invalid", [None, '{"private/path":true}'])
+async def test_review_correction_separate_key_and_cost(monkeypatch, invalid):
+    keys = []
+
+    async def ask(system, data, **kwargs):
+        keys.append(kwargs["idempotency_key"])
+        if len(keys) == 1:
+            return invalid, {"upper_micro_cny": 6}
+        assert "上次失败" in data and "private/path" not in str(data)
+        return "{}", {"upper_micro_cny": 4}
+
+    monkeypatch.setattr("agent.project_cloud.ask", ask)
+    _, receipt, _ = await research._review_research_round(
+        "调研", round_index=1, is_final_round=True, facts={}, skills=[], goal_items=[], local_gaps=[], allow_flash=True,
+    )
+    assert len(keys) == len(set(keys)) == 2
+    assert receipt["upper_micro_cny"] == 10 and len(receipt["attempts"]) == 2
+
+
+async def test_invalid_reference_does_not_abort_next_image(monkeypatch):
+    prompts = []
+
+    async def vision(raw, mime, prompt, **kw):
+        prompts.append(prompt)
+        return ({} if len(prompts) <= 2 else choice()), {}
+
+    monkeypatch.setattr(research, "local_vision", vision)
+    notes, board, _ = await research.review_images([("first", image()), ("second", image() + b"2")], "布局")
+    assert len(prompts) == 3 and "上次失败" in prompts[1] and "上次失败" not in prompts[2]
+    assert "未完成读图" in notes[0] and board[0]["source"] == "second"

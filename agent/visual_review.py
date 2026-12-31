@@ -675,24 +675,25 @@ async def evaluate_visual_screenshots(
         f"画面是否变化={telemetry.interaction_changed_screen}，"
         f"控制台报错数={len(telemetry.console_errors)}，运行异常数={len(telemetry.page_errors)}，失败资源数={len(telemetry.failed_assets)}。"
     )
+    from agent.project_research import correct_model_output
+
     schema = VisualReviewVerdict.model_json_schema()
     if vision_model:
         from agent import project_cloud
 
-        raw, _ = await project_cloud.ask(
-            prompt,
+        verdict, _ = await correct_model_output(
+            functools.partial(project_cloud.ask, prompt, stage="visual_review", model=vision_model,
+                              schema=schema, limit=1536, image=sheet, allocation=allocation),
             {"task": "visual_review", "telemetry": telemetry.model_dump(mode="json")},
-            stage="visual_review",
-            model=vision_model,
-            schema=schema,
-            limit=1536,
-            image=sheet,
-            allocation=allocation,
+            parse=VisualReviewVerdict.model_validate_json,
         )
-        return VisualReviewVerdict.model_validate_json(raw), vision_model
+        return verdict, vision_model
 
-    data, _ = await local_vision(sheet, "image/png", prompt, schema=schema, stage="review")
-    return VisualReviewVerdict.model_validate(data), "local_vision"
+    verdict, _ = await correct_model_output(
+        functools.partial(local_vision, sheet, "image/png", schema=schema, stage="review"),
+        prompt, parse=VisualReviewVerdict.model_validate,
+    )
+    return verdict, "local_vision"
 
 
 async def review_visual_candidate(

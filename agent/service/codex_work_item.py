@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from agent.interruption import CancellationCoordinator, CancellationSafetyClass, SafeCancellationBoundary
 from agent.interruption.view import CancellationView, RunInterruptionRequested, await_interruptibly
+from agent.execution_errors import ModelOutputError
 from agent.project_research import detect_local_tools, format_installed_tools, local_tool_path
 from agent.runtime_store.contracts import ArtifactCommitFact, WorkItemVerificationRecord
 from agent.runtime_store.errors import DurableStoreError, StoreErrorCode
@@ -1033,8 +1034,8 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
                 await _trial_attempt(view, attempt, cancellation)
                 return
             receipt, answer, changes, output = await _execute_attempt(view, cancellation, attempt, await_interaction)
-        except (WorkItemExecutionError, OSError) as error:
-            code = error.code if isinstance(error, WorkItemExecutionError) else "EXECUTION_ENVIRONMENT_UNAVAILABLE"
+        except (WorkItemExecutionError, ModelOutputError, OSError) as error:
+            code = error.code if isinstance(error, (WorkItemExecutionError, ModelOutputError)) else "EXECUTION_ENVIRONMENT_UNAVAILABLE"
             detail = redact_sensitive_text(str(error))[:4000]
             state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id, {"stage":"blocked","calls":0})
             if code in ("DRAFT_SAVE_FAILED", "WORK_ITEM_SCOPE_VIOLATION", "AELIA_NEEDS_DECISION"):

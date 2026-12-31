@@ -208,6 +208,7 @@ _FAILURE_MESSAGES = {
     "UNVERIFIED_EFFECT": "The requested effect has no verified execution evidence",
     "UNSUPPORTED_BINARY": "The requested file operation does not support this binary format",
     "PROTECTED_INTERNAL_PATH": "The requested path is protected runtime state",
+    "MODEL_OUTPUT_INVALID": "模型输出自动修正一次后仍不符合要求，请查看具体原因。",
     "RUNTIME_EXCEPTION": "The Runtime stopped because of an internal execution error",
     "RUNTIME_EXECUTION_INCOMPLETE": "The Run did not produce all required outputs",
     "TASK_EXECUTION_FAILED": "At least one required task failed",

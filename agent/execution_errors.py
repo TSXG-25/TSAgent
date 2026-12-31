@@ -14,6 +14,12 @@ class StaleFrame(PermissionError):
     """The desktop changed after observation. Re-observe before another input."""
 
 
+class ModelOutputError(ValueError):
+    """The model answer violates the current output contract."""
+
+    code = "MODEL_OUTPUT_INVALID"
+
+
 class ProviderError(RuntimeError):
     """A failure originating at the LLM boundary, preserving its category."""
 

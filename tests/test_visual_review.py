@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from io import BytesIO
 from pathlib import Path
 
@@ -580,3 +581,25 @@ async def test_real_godot_renders_and_blocks_failed_actions(tmp_path, monkeypatc
     (project / "project.godot").write_text("config_version=5\n[application]\n")
     skipped = await check("NoScene")
     assert skipped.status == "skipped" and "main_scene" in skipped.summary
+
+
+@pytest.mark.parametrize("model", ["", "kimi-k3"])
+async def test_vision_format_retry_reuses_same_sheet(tmp_path, monkeypatch, model):
+    from agent import project_cloud
+    sheets = []
+    path = tmp_path / "screen.png"
+    _write_png(path, (30, 50, 90))
+
+    async def ask(*args, **kwargs):
+        sheets.append(kwargs["image"] if model else args[0])
+        if len(sheets) == 1:
+            return ("{}" if model else {}), {}
+        assert "上次失败" in args[-1]
+        result = dict(verdict="pass", summary="界面清晰")
+        return (json.dumps(result) if model else result), {}
+
+    monkeypatch.setattr(project_cloud if model else vr, "ask" if model else "local_vision", ask)
+    verdict, _ = await vr.evaluate_visual_screenshots(
+        path, path, goal="检查布局", telemetry=vr.CaptureTelemetry(), vision_model=model,
+    )
+    assert verdict.verdict == "pass" and len(sheets) == 2 and sheets[0] == sheets[1]

@@ -1209,6 +1209,8 @@ class AgentService:
                 proposal = self._store.work_item_plan_proposal(request.tenant_id, plan_id)
                 if proposal.get("phase") == "clarify":
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先回答方向问题并生成正式方案，再开始执行。")
+                if proposal.get("phase") == "pause":
+                    raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "派工已暂停，请先解除阻碍并更新方案。")
                 snapshot = self._store.read_run_snapshot(request.tenant_id, plan_id)
                 if snapshot.head.run_status != "COMPLETED" or not snapshot.output or not request.goal.strip():
                     raise AgentServiceError(ServiceErrorCode.INVALID_REQUEST, "请先生成并确认当前方案。")
@@ -1266,6 +1268,13 @@ class AgentService:
         item = self._store.get_work_item(request.tenant_id, request.user_id, resolved)
         runs = self._store.list_work_item_runs(request.tenant_id, item.task_id)
         verifications = self._store.list_work_item_verifications(request.tenant_id, item.task_id)
+        if not item.allowed_paths and (plan_id := self._store.work_item_plan(request.tenant_id, request.user_id, item.task_id)):
+            proposal = self._store.work_item_plan_proposal(request.tenant_id, plan_id)
+            if proposal.get("phase") in {"clarify", "pause"}:
+                return WorkItemNextActionResult(
+                    task_id=item.task_id, status="waiting_user", waiting_decision=True,
+                    next_action=proposal["reason"], options=("update_plan",),
+                )
         if runs and runs[0].run_status in {"WAITING_USER", "COMPLETED"}:
             latest = self._store.work_item_progress(request.tenant_id, item.task_id).get(runs[0].run_id, {})
             if runs[0].run_status == "WAITING_USER" or latest.get("stage") == "awaiting_reply":
@@ -1517,6 +1526,11 @@ class AgentService:
             if runs:
                 latest = runs[0]
                 if latest.run_status == "COMPLETED":
+                    progress = self._store.work_item_progress(tenant_id, item.task_id).get(latest.run_id, {})
+                    if progress.get("stage") == "awaiting_reply":
+                        waiting_items.append({"task_id": item.task_id, "run_id": latest.run_id,
+                                              "title": title, "status": "WAITING_USER", "link": link})
+                        continue
                     try:
                         ts = datetime.fromisoformat(latest.updated_at.replace("Z", "+00:00"))
                         if ts.tzinfo is None:
@@ -1640,6 +1654,13 @@ class AgentService:
                     "failure_signature": sig,
                     "retry_count": retry_count,
                     "detail": f"同类失败已重试 {retry_count} 次，合并提醒一次",
+                })
+            elif latest.run_status == "COMPLETED" and self._store.work_item_progress(
+                tenant_id, item.task_id
+            ).get(latest.run_id, {}).get("stage") == "awaiting_reply":
+                notifications.append({
+                    "kind": "needs_approval", "task_id": item.task_id, "run_id": latest.run_id,
+                    "title": title, "link": link, "retry_count": 1, "detail": "等待你的回复后继续",
                 })
             elif latest.run_status == "COMPLETED" and item.task_id in pending_by_task:
                 notifications.append({
@@ -2055,12 +2076,14 @@ class AgentService:
                 and not self._is_work_item_stopped(request.tenant_id, attempt.task_id)
                 and view.head().run_status not in {"CANCELLED", "CANCELLING"}
             ):
+                state = self._store.work_item_progress(request.tenant_id, attempt.task_id).get(run_id, {})
+                if state.get("stage") == "awaiting_reply":
+                    return
                 if attempt.trial_run_id and not attempt.resume_run_id:
-                    review = self._store.work_item_progress(request.tenant_id, attempt.task_id)[run_id]
-                    if review.get("decision") == "fix" and not review.get("prior_review_id"):
+                    if state.get("decision") == "fix" and not state.get("prior_review_id"):
                         await self.start_work_item(StartWorkItemRequest(
                             request.tenant_id, request.user_id, f"visual-fix-{run_id}", attempt.task_id,
-                            "aelia", feedback_run_id=attempt.trial_run_id, visual_feedback=review["detail"][:4000],
+                            "aelia", feedback_run_id=attempt.trial_run_id, visual_feedback=state["detail"][:4000],
                         ), review_run_id=run_id, auto_followup=True)
                 elif attempt.review_run_id and view.head().run_status == "COMPLETED":
                     await self.start_work_item(StartWorkItemRequest(
@@ -2072,7 +2095,6 @@ class AgentService:
                     and view.head().run_status == "COMPLETED"
                     and os.environ.get("TSAGENT_DISABLE_AUTO_VISUAL_REVIEW") != "1"
                 ):
-                    state = self._store.work_item_progress(request.tenant_id, attempt.task_id).get(run_id, {})
                     from agent.visual_review import VISUAL_ENTRIES
                     from .codex_work_item import _git
 
@@ -2086,7 +2108,6 @@ class AgentService:
                             "aelia", trial_run_id=run_id,
                         ), auto_followup=True)
                 elif view.head().run_status == "FAILED_TERMINAL":
-                    state = self._store.work_item_progress(request.tenant_id, attempt.task_id)[run_id]
                     if state.get("followup", {}).get("action") == "rework":
                         await self.start_work_item(StartWorkItemRequest(
                             request.tenant_id, request.user_id, f"verification-fix-{run_id}", attempt.task_id,

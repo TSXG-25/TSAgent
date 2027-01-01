@@ -16,6 +16,10 @@ USD_CNY = Decimal("8")
 USD_CAPS = {"kimi-k3": ("2", "10"), "qwen3.8-max": ("2.5", "6")}
 
 
+class BudgetPause(ValueError):
+    """A valid request cannot start until its budget is available."""
+
+
 @dataclass(frozen=True)
 class Ticket:
     path: Path
@@ -162,7 +166,7 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
     path = _ledger_path(allocation)
     month = month_now()
     if allocation and month != allocation.month:
-        raise ValueError("Mini allocation expired")
+        raise BudgetPause("Mini allocation expired")
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -172,7 +176,7 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
                UNION ALL SELECT 1 FROM receipts WHERE request_digest=? LIMIT 1""",
             (request_digest, request_digest),
         ).fetchone():
-            raise ValueError("同请求已有回执或有未结算的预留，请先查账确认用量")
+            raise BudgetPause("同请求已有回执或有未结算的预留，请先查账确认用量")
         if model == "mini-allocation":
             existing = db.execute("SELECT id,amount FROM charges WHERE month=? AND stage=? AND model=?",
                                   (month, stage, model)).fetchone()
@@ -182,7 +186,7 @@ def _hold(stage: str, model: str, ceiling: int, allocation: Allocation | None, *
                 return Ticket(path, existing[0], ceiling, model)
         spent, = db.execute("SELECT COALESCE(SUM(amount),0) FROM charges WHERE month=?", (month,)).fetchone()
         if spent + ceiling > (allocation.limit if allocation else LIMIT):
-            raise ValueError("本月剩余额度不足以预留项目调用费用")
+            raise BudgetPause("本月剩余额度不足以预留项目调用费用")
         row = db.execute(
             "INSERT INTO charges(month,stage,amount,settled,model,reserved,request_digest) VALUES(?,?,?,0,?,?,?)",
             (month, stage, ceiling, model, ceiling, request_digest),

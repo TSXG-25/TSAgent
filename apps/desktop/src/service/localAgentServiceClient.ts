@@ -889,7 +889,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       plan: raw.plan_run_id ? {
         runId: raw.plan_run_id, sessionId: raw.plan_session_id,
         status: mapStatus(raw.plan_status), text: raw.plan_text,
-        phase: raw.plan_phase === "clarify" ? "clarify" : "plan",
+        phase: raw.plan_phase === "clarify" || raw.plan_phase === "pause" ? raw.plan_phase : "plan",
         prompt: raw.plan_prompt, options: raw.plan_options, paths: raw.plan_paths, command: raw.plan_command, questions: raw.plan_questions,
       } : undefined,
       delivery: raw.delivery ? {

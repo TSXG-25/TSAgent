@@ -780,9 +780,17 @@ def test_aelia_decides_before_spending_quota(tmp_path, project, monkeypatch, cas
                 assert len(calls) == 8
             else:
                 assert "codex_event" not in kinds
-                assert done["status"] == "FAILED_TERMINAL"
-                assert events[-1]["payload"]["failure_code"] == (
-                    "AELIA_NEEDS_DECISION" if case == "hold" else "WORK_ITEM_SCOPE_CHANGED")
+                if case == "hold":
+                    assert done["status"] == "COMPLETED"
+                    assert events[-1]["payload"]["stage"] == "awaiting_reply"
+                    brief = await service._build_morning_brief(tenant_id=TENANT, user_id=USER)
+                    assert not brief["completed_recent"]
+                    assert brief["waiting_items"][0]["status"] == "WAITING_USER"
+                    notices = await service._collect_key_notifications(tenant_id=TENANT, user_id=USER)
+                    assert [n["kind"] for n in notices] == ["needs_approval"]
+                else:
+                    assert done["status"] == "FAILED_TERMINAL"
+                    assert events[-1]["payload"]["failure_code"] == "WORK_ITEM_SCOPE_CHANGED"
             store.update_work_item(TENANT, USER, key, goal="different", next_step="")
             assert not store.get_work_item(TENANT, USER, key).aelia_managed
         finally:

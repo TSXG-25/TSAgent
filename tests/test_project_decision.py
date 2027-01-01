@@ -155,9 +155,15 @@ def test_replay_resume_blinding_and_missing_key(tmp_path, monkeypatch):
     assert len(json.loads((tmp_path/"blind.json").read_text()))==1
 
 
-def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path):
+@pytest.mark.parametrize("action", ["prototype", "clarify", "investigate", "supplement", "unresolved", "budget", "early_budget"])
+def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path, action):
     from agent.work_item_chat import WorkItemChat
     from tests.test_project_planning import research_reply
+    supplement = action in ("supplement", "unresolved")
+    searches = []
+    async def collect(self, ctx, task_id, topic, **kwargs):
+        searches.append(kwargs)
+    monkeypatch.setattr(WorkItemChat, "research", collect)
     async def local(*args,stage,**kwargs):
         if stage=="skills":
             return '{"skills":[],"public_skill":"","facts":[]}', {}
@@ -170,9 +176,21 @@ def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path):
     calls=[]
     async def cloud(*args,stage,model,**kwargs):
         calls.append((stage,model))
+        if action == "early_budget" or (action == "budget" and stage == "coordination"):
+            raise flash_budget.BudgetPause("本月剩余额度不足以预留项目调用费用")
+        if stage == "triage":
+            return json.dumps(dict(action="research_and_plan", project_diagnosis="shop", reason="查资料",
+                research_plan=dict(public_topic="shop", goals=["shop"], search_angles=["price"],
+                                   acceptance_criteria=["price"], out_of_scope=["3D"]))), {}
         if stage=="design":
-            return '{"applications":{},"steps":[{"task":"shop","check":"price"}],"trial":"open"}',{}
-        return json.dumps(dict(action="prototype",reason="try",next_check="play",
+            proposal = dict(applications={}, steps=[dict(task="shop", check="price")],trial="open")
+            if supplement and len(searches) == 1:
+                return json.dumps(dict(action="plan", proposal=proposal)), {}
+            if supplement:
+                assert "price" in args[1]["上一版方案（按用户补充修改）"]
+            return json.dumps(proposal), {}
+        choice = ("prototype" if len(searches) == 2 and action == "supplement" else "investigate") if supplement else action
+        return json.dumps(dict(action=choice,reason="音频方案有分歧",next_check="请选择音频来源",
                                evidence_refs=["proposal"],acceptance_ids=["goal"])), {"model":model}
     monkeypatch.setattr(project_planning,"research",research)
     monkeypatch.setattr(project_planning,"_ask",local)
@@ -187,11 +205,68 @@ def test_cloud_roles_flow_and_persist_decision(monkeypatch, tmp_path):
                           get_current_persona=lambda *args:None,get_work_item=lambda *args:item,
                           work_item_base_commit=lambda tenant, item: item.baseline_commit)
     chat=WorkItemChat(store,"t","u","run","",dict(planner="kimi-k3",coordinator="qwen3.8-max"))
+    if supplement:
+        chat.plan_request = dict(chat.plan_request, research=True, skills=False, examples=False)
     ctx=SimpleNamespace(cancellation_view=None,session_id="s")
-    assert "prototype" in asyncio.run(chat.plan(ctx,"item","shop",True))
+    text = asyncio.run(chat.plan(ctx,"item","shop",True))
+    if action in ("budget", "early_budget"):
+        assert events[-1]["payload"]["phase"] == "pause"
+        assert "额度不足" in text
+        assert ("price" in text) == (action == "budget")
+        return
+    if supplement:
+        assert len(searches) == 2 and searches[1]["fresh"]
+        assert searches[1]["research_plan"].out_of_scope == ["3D"]
+        assert searches[1]["research_plan"].goals == ["请选择音频来源"]
+        assert events[-1]["payload"]["phase"] == ("plan" if action == "supplement" else "pause")
+        assert len({e["event_id"] for e in events}) == len(events)
+        assert len(events[-1]["payload"]["calls"]) == 9
+        return
+    assert "price" in text and "请选择音频来源" in text
+    assert events[-1]["payload"]["phase"] == {"prototype":"plan","clarify":"clarify","investigate":"pause"}[action]
     assert calls==[("design","kimi-k3"),("coordination","qwen3.8-max")]
     assert [e["event_type"] for e in events]==["project.review", "project.decision", "project.planned"]
-    assert events[1]["payload"]["decision"]["assignee"]=="programmer"
+    assert events[1]["payload"]["decision"]["action"] == action
+
+
+@pytest.mark.parametrize("topic, check, expected", [
+    ("  Web Audio  ", "核对浏览器支持", ["Web Audio"]),
+    ("", "核对浏览器支持", []),
+    ("Web Audio", "   ", []),
+])
+async def test_investigate_without_active_plan(monkeypatch, tmp_path, topic, check, expected):
+    from agent.work_item_chat import WorkItemChat
+
+    events, searches = [], []
+    item = SimpleNamespace(goal="私有需求", repository_root="", next_step="", task_id="item", adopted_verification_run_id="")
+    store = SimpleNamespace(
+        path=tmp_path / "runtime.db", begin_work_item_plan=lambda *args: item,
+        work_item_base_commit=lambda *args: "", get_current_persona=lambda *args: None,
+        get_work_item=lambda *args: item, append_event=lambda *args, **kw: events.append(kw),
+        latest_work_item_research=lambda *args: {"payload": {"topic": topic}} if topic else None,
+    )
+    async def direct(*args, **kwargs):
+        return SimpleNamespace(action="plan_directly", project_diagnosis="已有资料"), {}
+
+    async def draft(*args, on_plan, **kwargs):
+        on_plan("已保留草稿", dict(allowed_paths=["."], verification_command="", questions=[],
+                              decision=dict(action="investigate" if not searches else "prototype",
+                                            reason="缺资料", next_check=check)))
+        return "已保留草稿", []
+
+    async def collect(self, ctx, task_id, public_topic, **kwargs):
+        assert kwargs["fresh"] and kwargs["research_plan"].public_topic == public_topic
+        searches.append(public_topic)
+
+    monkeypatch.setattr(project_planning, "triage_and_brief", direct)
+    monkeypatch.setattr(project_planning, "make_plan", draft)
+    monkeypatch.setattr(WorkItemChat, "research", collect)
+    monkeypatch.setattr("agent.memory.long_term.FACTS_DB_PATH", tmp_path / "facts.db")
+    chat = WorkItemChat(store, "t", "u", "run", "", dict(research=True, reuse_research=True, clarified=True))
+    ctx = SimpleNamespace(cancellation_view=None, session_id="s")
+    assert await chat.plan(ctx, "item", public_topic="") == "已保留草稿"
+    assert searches == expected
+    assert events[-1]["payload"]["phase"] == ("plan" if expected else "pause")
 
 
 def test_replay_invalid_paid_answer_is_not_rebilled(tmp_path, monkeypatch):

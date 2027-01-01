@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from agent import project_cloud, local_qwen
 from agent.project_decision import DecisionInput, Finding, decide
-from agent.flash_budget import Allocation
+from agent.flash_budget import Allocation, BudgetPause
 from agent.model_policy import DEEPSEEK_MODEL, PROJECT_MODELS
 from agent.runtime_store import SqliteRuntimeStore
 from agent.runtime_store.contracts import WorkItemRecord
@@ -483,6 +483,7 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
         '- JS 网页如需功能核验，用离线 Node 自动化测试实际导入并执行核心模块，断言业务状态流转和关键交互；纯样式/页面美化任务若无需 Node 逻辑测试可留空 verification_command 并改靠 visual_criteria 验收。\n'
         '- Node 22 优先用 node --test 指定具体测试文件，禁止写带尾部斜杠的 node --test test/。禁止仅查文件存在或匹配源码字符串。\n'
         '- 有 project.godot 或选用 Godot 4 时，优先用原生场景、Shader、光照和粒子。用 godot --headless --path . --script res://测试脚本.gd 验证（填真实脚本名，缺脚本则计划编写），不用 Node 测试 Godot 场景。视觉截屏另由图形窗口执行。\n'
+        '- 步骤必须与已确认要求、推荐默认项一致。对可逆细节自行统一并写明假设，主观效果留给小样验证。\n'
         '- 方案完成后仅挑影响方向、核心体验或范围取舍的关键问题（0–5 个），需求已明确返回 []，不问实现琐事，不重复用户已回答过的问题。每题 2–4 个清晰短选项，第一项为推荐项，default 填相同文字。\n'
         '- 逐一解释每个所选技能的具体应用。仅风格相似的图只参考色彩和材质。不得编造链接、创建、修改或安装技能。\n'
         '- allowed_paths 只抄录用户明确限定的可写相对路径；没说“只能改哪里”时一律只填 ["."]（整个项目）。"." 必须单独使用。\n'
@@ -705,8 +706,6 @@ async def make_plan(
     if allow_flash and on_research:
         on_research(dict(evidence, notes=notes, selected=list(selected), calls=list(calls),
                          draft=plan.model_dump(mode="json")))
-    if allow_flash:
-        review, _ = await review_design(material, plan.model_dump(mode="json"), allocation=allocation, calls=calls)
     lines = [brief["目标"]]
     if plan.recommended_tools:
         lines.extend(["", "### 建议安装的工具（可选，不装也可直接开工）"])
@@ -746,25 +745,33 @@ async def make_plan(
                 lines.append("原文 SHA256 " + ref["digest"])
             lines.append(plan.references[i])
     decision = None
-    if review:
-        context = planning_context(material, plan, review)
-        if on_review:
-            on_review(dict(context=context.model_dump(), planner=planner, coordinator=coordinator, calls=list(calls)))
-        record = await decide(context, coordinator, allocation=allocation, calls=calls)
-        decision = record["decision"]
-        if on_decision:
-            on_decision(dict(record, planner=planner, coordinator=coordinator, calls=calls))
-        if not compact:
+    if allow_flash:
+        try:
+            review, _ = await review_design(material, plan.model_dump(mode="json"), allocation=allocation, calls=calls)
+            context = planning_context(material, plan, review)
+            if on_review:
+                on_review(dict(context=context.model_dump(), planner=planner, coordinator=coordinator, calls=list(calls)))
+            record = await decide(context, coordinator, allocation=allocation, calls=calls)
+            decision = record["decision"]
+            if decision["action"] == "pause":
+                decision = dict(decision, reason=review.reason)
+            if on_decision:
+                on_decision(dict(record, planner=planner, coordinator=coordinator, calls=calls))
+        except BudgetPause as exc:
+            decision = dict(action="pause", reason=str(exc), next_check="请检查预算或改用本地规划，再更新方案。")
+        if review and not compact and decision["action"] == "prototype":
             lines.extend(["Flash 独立复审", review.reason, *(f.detail for f in review.findings),
                           "下一步 · " + decision["action"], decision["reason"], decision["next_check"]])
     elif not compact:
         lines.append("未开启云端独立复审")
+    if decision and decision["action"] != "prototype":
+        reason = decision["reason"]
+        heading = {"clarify": "需要你确认", "investigate": "仍需核实", "pause": "已暂停派工"}[decision["action"]]
+        lines[:0] = [f"### {heading}", reason, decision["next_check"], "", "### 已保留的方案草稿"]
     rendered = redact_sensitive_text("\n".join(lines))
     if on_plan:
         on_plan(rendered, dict(plan.model_dump(mode="json"), **evidence, goal=brief["目标"],
-                               calls=calls, review=review.model_dump() if review else None))
-    if decision and decision["action"] != "prototype":
-        raise ValueError("暂缓派工：" + decision["reason"] + " · " + decision["next_check"])
+                               calls=calls, review=review.model_dump() if review else None, decision=decision))
     return rendered, calls
 
 

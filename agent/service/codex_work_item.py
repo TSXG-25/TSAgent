@@ -717,7 +717,7 @@ async def validate_recovery(item, base, prior, progress, model, *, reverify=Fals
 
 async def _managed_assignment(
     view: DurableRuntimeStoreView, cancellation: CancellationView, attempt: CodexWorkItemAttempt, edit: Path, progress: dict,
-) -> CodexWorkItemAttempt:
+) -> CodexWorkItemAttempt | str:
     from agent.project_planning import Assignment, decide_assignment, prior_research_for_item
 
     def current_scope():
@@ -742,7 +742,7 @@ async def _managed_assignment(
         _record(view, attempt, progress, "planned", plan=approved_plan, proposal=approved_decision)
     elif not approved_plan:
         plan_id = view.store.work_item_plan(view.tenant_id, attempt.managed_user, attempt.task_id)
-        if plan_id:
+        if plan_id and view.store.work_item_plan_proposal(view.tenant_id, plan_id).get("phase", "plan") == "plan":
             snapshot = view.store.read_run_snapshot(view.tenant_id, plan_id)
             if (snapshot.head.run_status == "COMPLETED" and snapshot.output and snapshot.output.text
                     and (item.confirmed_plan_run_id == plan_id or snapshot.output.text in item.goal)):
@@ -755,7 +755,7 @@ async def _managed_assignment(
                 _record(view, attempt, progress, "planned", plan=approved_plan, proposal={"plan_run_id": plan_id})
                 if not approved_decision and not attempt.feedback and item.goal.rstrip().endswith(approved_plan):
                     events = view.store.read_events(view.tenant_id, plan_id, session_id=snapshot.head.session_id)
-                    approved_decision = next((json.loads(e.payload_json)["decision"] for e in events
+                    approved_decision = next((json.loads(e.payload_json)["decision"] for e in reversed(events)
                                               if e.event_type == "project.decision"), None)
     if approved_decision is not None:
         # Only consume a plan that was successfully completed and explicitly adopted into scope.
@@ -779,7 +779,7 @@ async def _managed_assignment(
         run_revision=view.head().current_revision, expected_store_generation=view.store_generation,
     )
     if decision.action == "hold":
-        raise WorkItemExecutionError("AELIA_NEEDS_DECISION", reason)
+        return reason
     if not plan or plan in attempt.goal:
         return attempt
     return replace(attempt, goal=f"{attempt.goal.rstrip()}\n霄的派工说明（仅限上述目标）：{brief}")
@@ -829,7 +829,11 @@ async def _execute_attempt(
             if attempt.source_commit:
                 await _git(edit, "restore", "--source", attempt.source_commit, "--staged", "--worktree", "--", ".")
             if attempt.managed_user:
-                attempt = await _managed_assignment(view, cancellation, attempt, edit, progress)
+                assignment = await _managed_assignment(view, cancellation, attempt, edit, progress)
+                if isinstance(assignment, str):
+                    _record(view, attempt, progress, "awaiting_reply", commit=attempt.source_commit, detail=assignment)
+                    return None, assignment, {}, ""
+                attempt = assignment
             committed = False
             try:
                 answer = await _codex(view, cancellation, attempt, edit, scratch, progress, await_interaction)
@@ -1038,7 +1042,7 @@ async def execute_work_item(view: DurableRuntimeStoreView, attempt: CodexWorkIte
             code = error.code if isinstance(error, (WorkItemExecutionError, ModelOutputError)) else "EXECUTION_ENVIRONMENT_UNAVAILABLE"
             detail = redact_sensitive_text(str(error))[:4000]
             state = view.store.work_item_progress(view.tenant_id, attempt.task_id).get(view.run_id, {"stage":"blocked","calls":0})
-            if code in ("DRAFT_SAVE_FAILED", "WORK_ITEM_SCOPE_VIOLATION", "AELIA_NEEDS_DECISION"):
+            if code in ("DRAFT_SAVE_FAILED", "WORK_ITEM_SCOPE_VIOLATION"):
                 state["stage"] = "blocked"
             if state["stage"] == "candidate":
                 detail += "\n候选提交已保留。可只重新核验，无需再次派工。"

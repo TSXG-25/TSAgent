@@ -772,7 +772,11 @@ test.each([false, true])("continuing with a plan uses the latest candidate and d
   expect(detail.item.allowedPaths).toEqual([]);
   expect(detail.item.adoptedVerificationRunId).toBe(verifications[0]!.runId);
   expect(detail.runs).toHaveLength(1);
-  await waitFor(() => expect(button(t("wi.confirmWork")).matches(":disabled")).toBe(false));
+  await waitFor(() => {
+    const startButton = button(t("wi.confirmWork"));
+    expect(startButton.closest("fieldset")!.disabled).toBe(false);
+    expect(startButton.hasAttribute("disabled")).toBe(false);
+  });
   fireEvent.click(button(t("wi.confirmWork")));
   expect((await screen.findByLabelText<HTMLTextAreaElement>(t("wi.followUp"))).value).toBe("");
   expect(screen.getByLabelText<HTMLInputElement>(t("wi.continuePlan")).checked).toBe(false);
@@ -1081,8 +1085,30 @@ test("clarify phase hides scope settings and submits clarified plan request with
   fireEvent.click(button(t("wi.clarifySubmit")));
   await waitFor(() => expect(startRun).toHaveBeenCalledWith(expect.objectContaining({
     metadata: expect.objectContaining({
-      project_plan: expect.objectContaining({ task_id: item.taskId, clarified: true, research: true }),
+      project_plan: expect.objectContaining({ task_id: item.taskId, clarified: true, research: true,
+        previous_plan_run_id: "plan-clarify-1", reuse_research: true }),
     }),
+  })));
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+test("a paused draft can only be updated, never dispatched", async () => {
+  const { service, mount } = await setup();
+  const item = await service.createWorkItem({ originalText: "优化游戏", workspaceId: "repo-a" });
+  const base = await service.getWorkItem(item);
+  vi.spyOn(service, "getWorkItem").mockResolvedValue({ ...base,
+    plan: { runId: "pending-review", sessionId: item.sessionId, status: "completed", phase: "pause",
+      text: "已保留草案，需确认存档风险", prompt: "优化游戏", paths: [], command: "", questions: [] },
+  });
+  const confirm = vi.spyOn(service, "confirmWorkItem");
+  const start = vi.spyOn(service, "startRun");
+  mount(workItemLink(item.taskId));
+  await screen.findByText(t("wi.planPaused"));
+  expect(screen.queryByText(t("wi.confirmWork"))).toBeNull();
+  fireEvent.click(button(t("wi.updatePlan")));
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({
+    metadata: expect.objectContaining({ project_plan: expect.objectContaining({
+      previous_plan_run_id: "pending-review", reuse_research: true }) }),
   })));
   expect(confirm).not.toHaveBeenCalled();
 });

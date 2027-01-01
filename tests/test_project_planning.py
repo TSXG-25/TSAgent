@@ -314,9 +314,9 @@ def test_skill_body_stays_local_and_hold_is_not_a_plan(monkeypatch):
             return '{"applications":{"ui":"突出价格"},"steps":[{"task":"布局","check":"价格可见"}],"trial":"开店"}', {}
         return '{"findings":[{"detail":"覆盖存档","criterion":"","risk":"data_loss","evidence":"proposal"}],"reason":"有存档风险"}', {}
     monkeypatch.setattr(planning, "_ask", ask)
-    with pytest.raises(ValueError, match="核对授权"):
-        asyncio.run(make_plan(SimpleNamespace(repository_root="",goal="价格",next_step=""),
-                              public_topic="shop",allow_flash=True))
+    text, _ = asyncio.run(make_plan(SimpleNamespace(repository_root="",goal="价格",next_step=""),
+                                    public_topic="shop",allow_flash=True))
+    assert "已暂停派工" in text and "有存档风险" in text and "核对授权" in text
     assert stages == ["skills","flash_research","skill_notes","flash_design","flash_review"]
 
 
@@ -793,6 +793,69 @@ async def test_triage_clarify_skips_research_and_confirm_rejects_clarify_phase(m
         assert "ask_user" in seen_enums[0] and "ask_user" not in seen_enums[1]
         assert detail2.plan_phase == "plan"
         assert "不做什么" in detail2.plan_text and "视觉与界面验收" in detail2.plan_text
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("action", ["clarify", "pause"])
+async def test_review_preserves_draft_without_dispatch(action, monkeypatch, tmp_path):
+    from agent import project_cloud, project_planning
+    from agent.service.contracts import ConfirmWorkItemRequest
+    from agent.service.errors import AgentServiceError
+
+    question = "请确认音频来源" + "。" * 210 + "是否允许使用本地文件？"
+
+    async def ask(system, data, *, stage, **kwargs):
+        if stage == "triage":
+            return json.dumps(dict(action="plan_directly", project_diagnosis="本地游戏", reason="无需搜索")), {}
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        if stage == "plan":
+            return json.dumps(dict(applications={}, allowed_paths=["."],
+                                   steps=[dict(task="制作赛道", check="能进入比赛")])), {}
+        assert stage == "flash_review"
+        return json.dumps(dict(reason="存在音频来源分歧", findings=[dict(
+            detail="音频来源", criterion="goal", evidence="proposal",
+            risk="data_loss" if action == "pause" else "none",
+        )])), {}
+
+    async def coordinate(*args, **kwargs):
+        assert kwargs["stage"] == "coordination" and action == "clarify"
+        return json.dumps(dict(action=action, reason="需要用户取舍", next_check=question,
+                               evidence_refs=["proposal"], acceptance_ids=["goal"])), {}
+
+    monkeypatch.setattr(project_planning, "_ask", ask)
+    monkeypatch.setattr(project_cloud, "ask", coordinate)
+    setup_provider(monkeypatch, [])
+    service, store = service_at(tmp_path)
+    try:
+        item = store.create_work_item("t", "u", "review", "做一款赛车游戏")
+        run = await service.start_run(StartRunRequest(
+            "t", "u", item.session_id, "review", item.original_text, origin_planet="sun",
+            metadata={"project_plan": dict(task_id=item.task_id, research=False, skills=False, examples=False,
+                                          planner="local", flash_design_review=True, public_topic="赛车游戏")},
+        ))
+        async for _ in service.stream_events(EventStreamRequest(
+                tenant_id="t", user_id="u", session_id=item.session_id, request_id="ev", run_id=run.run_id)):
+            pass
+        lookup = WorkItemLookupRequest("t", "u", "check", item.task_id)
+        detail = await service.get_work_item(lookup)
+        assert detail.plan_status == "COMPLETED" and detail.plan_phase == action
+        assert "制作赛道" in detail.plan_text and not detail.plan_paths
+        assert not detail.runs
+        next_step = await service.work_item_next_action(lookup)
+        assert next_step.waiting_decision
+        from agent.work_item_chat import WorkItemChat
+        chat = WorkItemChat(store, "t", "u", "status", "现在进展怎么样")
+        status = await chat.handle(None, "status", item.task_id, chat.candidates())
+        assert next_step.next_action in status
+        if action == "clarify":
+            assert question in detail.plan_text and question in next_step.next_action
+        with pytest.raises(AgentServiceError, match="先回答方向问题|派工已暂停"):
+            await service.confirm_work_item(ConfirmWorkItemRequest(
+                "t", "u", "confirm", item.task_id, "workspace", detail.plan_text,
+                (".",), "", False, plan_run_id=run.run_id,
+            ))
     finally:
         await service.close()
 

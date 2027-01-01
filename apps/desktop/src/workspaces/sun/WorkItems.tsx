@@ -366,12 +366,15 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify, revi
   revisePlan: (newGoal: string) => void;
 }) {
   const { item, plan } = detail;
-  const isClarify = plan!.phase === "clarify";
+  const paused = plan!.phase === "pause";
+  const isClarify = paused || plan!.phase === "clarify";
   const [editedPlan, setEditedPlan] = useState(plan!.text);
   const [editingPlan, setEditingPlan] = useState(false);
   const { allowedPaths, verificationCommand, fields } = useScope(plan!.paths ?? [], plan!.command || item.verificationCommand);
   const [managed, setManaged] = useState(true);
   const questions = plan!.questions ?? [];
+  const needsAnswer = plan!.phase === "clarify" && !questions.length;
+  const directionLabel = t(needsAnswer ? "wi.answerRequired" : "wi.direction");
   function collectAnswers(element: HTMLFormElement) {
     const form = new FormData(element);
     const answers = questions.map((q, i) => {
@@ -404,7 +407,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify, revi
   }}>
     <fieldset disabled={busy}>
       <div className="wi-plan-head">
-        <h3>{t(isClarify ? "wi.clarifyTitle" : "wi.reviewPlan")}</h3>
+        <h3>{t(paused ? "wi.planPaused" : isClarify ? "wi.clarifyTitle" : "wi.reviewPlan")}</h3>
         {!isClarify && <button type="button" className="btn compact" onClick={() => setEditingPlan(v => !v)}>
           {t(editingPlan ? "wi.previewMarkdown" : "wi.editMarkdown")}
         </button>}
@@ -428,7 +431,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify, revi
           <input name={"note-" + i} placeholder={t("wi.answerNote")} aria-label={q.question + " " + t("wi.answerNote")} />
         </fieldset>)}
       </section>}
-      <input className="wi-direction" name="direction" placeholder={t("wi.direction")} aria-label={t("wi.direction")} />
+      <input className="wi-direction" name="direction" required={needsAnswer} placeholder={directionLabel} aria-label={directionLabel} />
       {!isClarify && <>
         <div><CodexSelection ctx={ctx} /></div>
         <details className="wi-scope" open={!allowedPaths.length || undefined}>
@@ -446,7 +449,7 @@ function Confirmation({ ctx, detail, busy, submit, edit, research, clarify, revi
           {t("wi.updatePlan")}
         </button>}
         <button className="btn primary" disabled={!isClarify && (!allowedPaths.length || !editedPlan.trim())}>
-          {t(isClarify ? "wi.clarifySubmit" : "wi.confirmWork")}
+          {t(paused ? "wi.updatePlan" : isClarify ? "wi.clarifySubmit" : "wi.confirmWork")}
         </button>
       </div>
     </fieldset>
@@ -684,7 +687,9 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
       const work = await service.reviseWorkItemGoal({
         taskId, newGoal, workspaceId: item!.workspaceId, revisionNote: item!.nextStep,
       });
-      const link = await startPreparation(service, work, newGoal, planOptions(plan!), { clarified: true });
+      const link = await startPreparation(service, work, newGoal, planOptions(plan!), {
+        clarified: true, previous_plan_run_id: plan!.runId, reuse_research: true,
+      });
       if (mounted.current) navigate(link);
     });
   }

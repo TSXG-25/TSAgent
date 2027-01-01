@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
 
-from agent.flash_budget import allocation_for_store, record_work_item_cost
+from agent.flash_budget import BudgetPause, allocation_for_store, record_work_item_cost
 from agent.runtime_store import SqliteRuntimeStore
 from agent.security import redact_sensitive_text
 
@@ -175,6 +175,7 @@ class WorkItemChat:
         )
         from agent.project_research import (
             ModelOutputError,
+            ResearchPlan,
             capture_visual_baseline_diagnosis,
             format_public_tech_summary,
             inspect_project_profile,
@@ -203,13 +204,16 @@ class WorkItemChat:
         roles: dict[str, Any] = {k: spec[k] for k in ("planner", "coordinator") if k in spec}
         if previous_plan_text:
             roles["previous_plan"] = previous_plan_text
+        rework_count = 0
+        round_suffix = ""
         if allow_flash:
-            roles["on_review"] = lambda record: persist("review", record)
-            roles["on_decision"] = lambda record: persist("decision", record)
+            roles["on_review"] = lambda record: persist("review", record, suffix=round_suffix)
+            roles["on_decision"] = lambda record: persist("decision", record, suffix=round_suffix)
         scope: dict[str, Any] = {}
         if self.plan_request is not None:
             def on_plan(text: str, result: dict) -> None:
                 scope.update(
+                    decision=result.get("decision"),
                     allowed_paths=result["allowed_paths"],
                     verification_command=result["verification_command"],
                     questions=result["questions"],
@@ -324,9 +328,9 @@ class WorkItemChat:
                     if spec.get("reuse_research") or (active_research_plan is not None and not preparation_note):
                         prior_research = prior_research_for_item(self.store, self.tenant, task_id)
 
-                    rework_count = 0
                     while True:
-                        persist("designing", {"preparation_note": preparation_note}, suffix=f":r{rework_count}" if rework_count else "")
+                        round_suffix = f":r{rework_count}" if rework_count else ""
+                        persist("designing", {"preparation_note": preparation_note}, suffix=round_suffix)
                         try:
                             plan, calls = await await_interruptibly(
                                 make_plan(
@@ -345,28 +349,45 @@ class WorkItemChat:
                                 view=ctx.cancellation_view,
                             )
                             all_calls.extend(calls)
-                            break
+                            review = scope.get("decision") or {}
+                            if (review.get("action") != "investigate" or rework_count >= MAX_RESEARCH_REWORKS
+                                    or preparation_note or not (kinds or active_research_plan)):
+                                break
+                            # Preserve the approved public topic and exclusions for the one follow-up.
+                            topic = (active_research_plan.public_topic.strip() if active_research_plan
+                                     else public_topic.strip() or (prior_research.get("topic") or "").strip())
+                            check = redact_sensitive_text(review["next_check"]).strip()
+                            if not topic or not check:
+                                break
+                            active_research_plan = ResearchPlan(
+                                public_topic=topic,
+                                goals=[check], search_angles=[check], acceptance_criteria=[check],
+                                out_of_scope=active_research_plan.out_of_scope if active_research_plan else [],
+                            )
+                            roles["previous_plan"] = plan
+                            rework_reason = redact_sensitive_text(review["reason"])
                         except ResearchReworkRequested as rework:
                             all_calls.extend(rework.calls)
-                            rework_count += 1
                             active_research_plan = rework.revised_plan
-                            persist("research_rework", {
-                                "attempt": rework_count,
-                                "reason": rework.reason,
-                                "revised_topic": active_research_plan.public_topic,
-                                "out_of_scope": list(active_research_plan.out_of_scope),
-                            }, suffix=f":{rework_count}")
-                            try:
-                                await self.research(
-                                    ctx, task_id, active_research_plan.public_topic,
-                                    collaborative=True, query_kinds=effective_kinds, allow_flash=False,
-                                    fresh=True, research_plan=active_research_plan,
-                                    project_summary=tech_summary, rework_attempt=rework_count,
-                                )
-                                prior_research = prior_research_for_item(self.store, self.tenant, task_id)
-                            except (ModelOutputError, httpx.HTTPError) as exc:
-                                reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
-                                preparation_note = f"调研补查未完成。{reason} 请按已有信息与项目现状直接制订方案。"
+                            rework_reason = rework.reason
+                        rework_count += 1
+                        persist("research_rework", {
+                            "attempt": rework_count,
+                            "reason": rework_reason,
+                            "revised_topic": active_research_plan.public_topic,
+                            "out_of_scope": list(active_research_plan.out_of_scope),
+                        }, suffix=f":{rework_count}")
+                        try:
+                            await self.research(
+                                ctx, task_id, active_research_plan.public_topic,
+                                collaborative=True, query_kinds=effective_kinds, allow_flash=False,
+                                fresh=True, research_plan=active_research_plan,
+                                project_summary=tech_summary, rework_attempt=rework_count,
+                            )
+                            prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                        except (ModelOutputError, httpx.HTTPError) as exc:
+                            reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+                            preparation_note = f"调研补查未完成。{reason} 请按已有信息与项目现状直接制订方案。"
                 else:
                     prior_research = prior_research_for_item(self.store, self.tenant, task_id)
                     plan, calls = await await_interruptibly(
@@ -380,8 +401,19 @@ class WorkItemChat:
                         view=ctx.cancellation_view,
                     )
                     all_calls.extend(calls)
+        except BudgetPause as exc:
+            scope.clear()
+            scope.update(phase="pause", reason=str(exc), allowed_paths=[], verification_command="", questions=[])
+            plan = f"### 规划已暂停\n{exc}。请检查预算或改用本地规划，再更新方案。"
+            if draft := roles.get("previous_plan"):
+                plan += "\n\n" + draft
         except httpx.HTTPError as exc:
             raise ValueError(f"规划服务未完成请求（{network_error(exc)}）。请检查模型连接后重试，或改选本地千问并关闭云端独立复审。") from exc
+        coordination = scope.pop("decision", None)
+        if coordination and coordination["action"] != "prototype":
+            scope.update(phase="clarify" if coordination["action"] == "clarify" else "pause",
+                         reason=redact_sensitive_text(coordination["reason"] + " · " + coordination["next_check"]),
+                         allowed_paths=[], verification_command="")
         cost = sum(call.get("upper_micro_cny", 0) for call in all_calls)
         if cost:
             record_work_item_cost(task_id, model_micro_cny=cost, note="项目规划", allocation=allocation)
@@ -445,14 +477,23 @@ class WorkItemChat:
             item = self.store.request_work_item_scope(*scope, target)
         runs = self.store.list_work_item_runs(self.tenant, target)
         lines = [f"「{title}」{_link(item.task_id)}"]
-        if not item.scope_requested:
-            lines.append("已记下，尚未开始。点「开始」后可确认范围。")
-        elif not item.allowed_paths:
-            lines.append("等待你确认仓库和允许修改的路径，核验命令可选。")
+        if not item.allowed_paths:
+            plan_id = self.store.work_item_plan(*scope, target)
+            proposal = self.store.work_item_plan_proposal(self.tenant, plan_id) if plan_id else {}
+            if proposal.get("phase") in {"clarify", "pause"}:
+                lines.append("等待你更新方案。" + proposal["reason"])
+            elif not item.scope_requested:
+                lines.append("已记下，尚未开始。点「开始」后可确认范围。")
+            else:
+                lines.append("等待你确认仓库和允许修改的路径，核验命令可选。")
         else:
             lines.append("范围已确认。")
         if runs:
-            lines.append(f"最近更新的尝试：{runs[0].run_status}。")
+            progress = self.store.work_item_progress(self.tenant, target).get(runs[0].run_id, {})
+            if progress.get("stage") == "awaiting_reply":
+                lines.append("等待你的回复。" + progress["detail"])
+            else:
+                lines.append(f"最近更新的尝试：{runs[0].run_status}。")
         base = self.store.work_item_base_commit(self.tenant, item)
         if base:
             source = "已采用版本" if item.adopted_verification_run_id else "初始基线"

@@ -84,6 +84,8 @@ export function WorkLocation({ path }: { path: string }) {
 const VISUAL_SLOTS = [
   { role: "before_initial", file: "before-initial.png", col: "before", row: "initial" },
   { role: "after_initial", file: "after-initial.png", col: "after", row: "initial" },
+  { role: "before_middle", file: "before-middle.png", col: "before", row: "middle" },
+  { role: "after_middle", file: "after-middle.png", col: "after", row: "middle" },
   { role: "before_active", file: "before-active.png", col: "before", row: "active" },
   { role: "after_active", file: "after-active.png", col: "after", row: "active" },
 ] as const;
@@ -95,6 +97,8 @@ function VisualComparison({ ctx, reviewRun }: { ctx: RunCtx; reviewRun: WorkItem
   const [expanded, setExpanded] = useState("");
   useEffect(() => {
     let alive = true;
+    setImages({});
+    setSummary("");
     const req = { runId: reviewRun.runId, sessionId: reviewRun.sessionId };
     void service.getRun(req).then(snap => {
       if (alive && snap.output?.text) setSummary(snap.output.text);
@@ -120,8 +124,10 @@ function VisualComparison({ ctx, reviewRun }: { ctx: RunCtx; reviewRun: WorkItem
 
   const hasAnyImage = VISUAL_SLOTS.some(s => images[s.file]);
   if (!hasAnyImage && !summary && !reviewRun.progress?.detail) return null;
-  const badgeKey = reviewRun.status === "failed" ? "wi.visualFix"
-    : summary.includes("未审查") ? "wi.visualSkipped" : "wi.visualPass";
+  const decision = reviewRun.progress?.visualDecision;
+  const badgeKey = decision === "uncovered" ? "wi.visualUncovered"
+    : decision === "fix" ? "wi.visualFix"
+    : decision === "pass" && reviewRun.status === "completed" ? "wi.visualPass" : "wi.visualSkipped";
   return <section className="wi-visual-compare" aria-label={t("wi.visualCompare")}>
     <header className="wi-visual-head">
       <strong>{t("wi.visualCompare")}</strong>
@@ -129,7 +135,7 @@ function VisualComparison({ ctx, reviewRun }: { ctx: RunCtx; reviewRun: WorkItem
     </header>
     {hasAnyImage && <div className="wi-visual-grid">
       {VISUAL_SLOTS.map(slot => images[slot.file] ? <figure key={slot.file} className="wi-visual-cell">
-        <figcaption>{t(slot.col === "before" ? "wi.visualBefore" : "wi.visualAfter")} · {t(slot.row === "initial" ? "wi.visualInitial" : "wi.visualActive")}</figcaption>
+        <figcaption>{t(slot.col === "before" ? "wi.visualBefore" : "wi.visualAfter")} · {t(slot.row === "initial" ? "wi.visualInitial" : slot.row === "middle" ? "wi.visualMiddle" : "wi.visualActive")}</figcaption>
         <img src={images[slot.file]} alt={`${slot.col}-${slot.row}`}
           className={expanded === slot.file ? "is-expanded" : undefined}
           onClick={() => setExpanded(cur => cur === slot.file ? "" : slot.file)} />

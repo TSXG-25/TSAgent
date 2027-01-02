@@ -120,7 +120,7 @@ if __name__ == "__main__":
 
 
 def test_e1_e2_e3_baseline_fails_then_isolated_worktree_fixes_same_check(tmp_path: Path, monkeypatch):
-    """E1 + E2 + E3: Baseline check fails on old version; worktree fix passes same check while original stays untouched."""
+    """E1 + E2 + E3: The original stays untouched until the verified candidate is applied."""
     repo = tmp_path / "travel-repo"
     base_commit = _init_checklist_repo(repo)
     orig_content = (repo / "checklist.py").read_text(encoding="utf-8")
@@ -138,6 +138,15 @@ def test_e1_e2_e3_baseline_fails_then_isolated_worktree_fixes_same_check(tmp_pat
         return "已修复 checklist.py 勾选后未保存的问题。"
 
     monkeypatch.setattr(cwi, "_codex", fake_codex)
+    apply = cwi.apply_candidate
+
+    async def check_before_apply(root, commit):
+        assert _git(repo, "rev-parse", "HEAD") == base_commit
+        assert (repo / "checklist.py").read_text(encoding="utf-8") == orig_content
+        assert _git(repo, "status", "--porcelain") == ""
+        await apply(root, commit)
+
+    monkeypatch.setattr(cwi, "apply_candidate", check_before_apply)
 
     async def scenario():
         service, store = service_at(tmp_path / "svc")
@@ -165,8 +174,8 @@ def test_e1_e2_e3_baseline_fails_then_isolated_worktree_fixes_same_check(tmp_pat
             assert len(detail.verifications) == 1
             receipt = detail.verifications[0]
             assert receipt.exit_code == 0 and receipt.command == baseline.command
-            # E3: Original repo file was NEVER modified!
-            assert (repo / "checklist.py").read_text(encoding="utf-8") == orig_content
+            assert _git(repo, "rev-parse", "HEAD") == receipt.candidate_commit
+            assert (repo / "checklist.py").read_text(encoding="utf-8") == FIXED_CHECKLIST
             assert _git(repo, "status", "--porcelain") == ""
         finally:
             await service.close()

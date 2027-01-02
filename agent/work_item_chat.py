@@ -183,11 +183,15 @@ class WorkItemChat:
         )
 
         spec = self.plan_request or {}
+        prev_id = str(spec.get("previous_plan_run_id") or "").strip()
         previous_plan_text = ""
-        if prev_id := str(spec.get("previous_plan_run_id") or "").strip():
+        if prev_id:
             previous_plan_text = self.store.read_work_item_plan_text(self.tenant, self.user, task_id, prev_id)
-
+            # Pre-split plans stored a separate reusable draft.
+            proposal = self.store.work_item_plan_proposal(self.tenant, prev_id)
+            previous_plan_text = proposal.get("revision_text", previous_plan_text)
         item = self.store.begin_work_item_plan(self.tenant, self.user, task_id, self.run_id)
+        instruction = self.text
         base = self.store.work_item_base_commit(self.tenant, item)
 
         def persist(kind: str, record: dict, *, suffix: str = "") -> None:
@@ -210,7 +214,12 @@ class WorkItemChat:
             roles["on_review"] = lambda record: persist("review", record, suffix=round_suffix)
             roles["on_decision"] = lambda record: persist("decision", record, suffix=round_suffix)
         scope: dict[str, Any] = {}
+        case_urls: list[str] = []
         if self.plan_request is not None:
+            if spec.get("examples"):
+                roles.update(reference_dir=Path(self.store.path).resolve().parent / "plan-references" / self.run_id,
+                             case_urls=case_urls)
+
             def on_plan(text: str, result: dict) -> None:
                 scope.update(
                     decision=result.get("decision"),
@@ -218,8 +227,13 @@ class WorkItemChat:
                     verification_command=result["verification_command"],
                     questions=result["questions"],
                     non_goals=result.get("non_goals", []),
+                    assets=result.get("assets", []),
+                    local_asset_manifest=result.get("local_asset_manifest", ""),
+                    reference_images=result.get("reference_images", []),
                     visual_criteria=result.get("visual_criteria", []),
-                    visual_check_actions=result.get("visual_check_actions", []),
+                    visual_viewport=result.get("visual_viewport", "desktop"),
+                    visual_check_actions=[{k: v for k, v in step.items() if k != "expect" or v}
+                                          for step in result.get("visual_check_actions", [])],
                 )
 
             roles.update(use_skills=spec.get("skills", True), use_examples=spec.get("examples", True), on_plan=on_plan)
@@ -277,7 +291,7 @@ class WorkItemChat:
                             revise_plan=bool(spec.get("revise_plan")),
                             previous_plan=previous_plan_text,
                             prior_research=existing_research or None,
-                            instruction=self.text if self.text != goal_text else "",
+                            instruction=instruction if instruction != goal_text else "",
                             allocation=allocation, calls=all_calls,
                         ),
                         view=ctx.cancellation_view,
@@ -326,7 +340,7 @@ class WorkItemChat:
                             preparation_note = f"准备资料未完成。{reason} 请在方案中安排补查或原型验证，不得声称已核实。"
 
                     if spec.get("reuse_research") or (active_research_plan is not None and not preparation_note):
-                        prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                        prior_research = prior_research_for_item(self.store, self.tenant, task_id, case_urls=case_urls)
 
                     while True:
                         round_suffix = f":r{rework_count}" if rework_count else ""
@@ -384,17 +398,17 @@ class WorkItemChat:
                                 fresh=True, research_plan=active_research_plan,
                                 project_summary=tech_summary, rework_attempt=rework_count,
                             )
-                            prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                            prior_research = prior_research_for_item(self.store, self.tenant, task_id, case_urls=case_urls)
                         except (ModelOutputError, httpx.HTTPError) as exc:
                             reason = network_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
                             preparation_note = f"调研补查未完成。{reason} 请按已有信息与项目现状直接制订方案。"
                 else:
-                    prior_research = prior_research_for_item(self.store, self.tenant, task_id)
+                    prior_research = prior_research_for_item(self.store, self.tenant, task_id, case_urls=case_urls)
                     plan, calls = await await_interruptibly(
                         make_plan(
                             item, public_topic=public_topic.strip(), allow_flash=allow_flash,
                             prior_research=prior_research, allocation=allocation,
-                            instruction=self.text if self.plan_request is None else preparation_note,
+                            instruction=instruction if self.plan_request is None else preparation_note,
                             identity_context=render_identity_constraint(identity_ctx),
                             **roles,
                         ),

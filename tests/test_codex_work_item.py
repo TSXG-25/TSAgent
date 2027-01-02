@@ -665,6 +665,37 @@ def test_verification_gets_no_host_secrets_or_outbound_network(tmp_path, project
     asyncio.run(scenario())
 
 
+async def test_godot_verification_imports_once_on_clean_checkout(project, tmp_path):
+    from agent.service.codex_work_item import _verify, verify_baseline_check
+
+    godot = tmp_path / "bin" / "godot"
+    godot.write_text("""#!/bin/sh
+case "$*" in
+  *--import*) echo import >> calls; mkdir .godot || exit 7 ;;
+  *) test -d .godot || exit 8; echo tested ;;
+esac
+""")
+    godot.chmod(0o755)
+    command = "godot --headless --path . --script res://tests/check.gd"
+    assert (await _verify(project, command, None))[0] == 8
+    (project / "project.godot").write_text("config_version=5")
+    git(project, "add", "project.godot")
+    git(project, "commit", "-qm", "Godot project")
+    baseline = await verify_baseline_check(project, "HEAD", command)
+    assert baseline.exit_code == 0 and "tested" in baseline.output
+    assert not (project / ".godot").exists()
+    assert (await _verify(project, "echo ok", None)) == (0, "ok\n")
+    stages = []
+    assert (await _verify(project, command, None, lambda stage, cmd: stages.append(stage)))[0] == 0
+    assert stages == ["godot_import", "verifying"]
+    assert (project / "calls").read_text() == "import\n"
+    (project / ".godot").rmdir()
+    assert (await _verify(project, "godot --headless --import && " + command, None))[0] == 0
+    assert (project / "calls").read_text() == "import\n" * 2
+    code, output = await _verify(project, command, None)
+    assert code == 7 and "导入 Godot 资源" in output and "tested" not in output
+
+
 @pytest.mark.parametrize(("goal", "limit", "code"), [
     ("wait for cancellation", "CODEX_TIMEOUT_SECONDS", "CODEX_TIMEOUT"),
     ("produce v2", "VERIFICATION_TIMEOUT_SECONDS", "VERIFICATION_TIMEOUT"),
@@ -677,7 +708,7 @@ def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatc
     command = "python tests/verify.py"
     if code == "VERIFICATION_TIMEOUT":
         marker = tmp_path / "verifier.pids"
-        command = f'sleep 30 & echo "$$ $!" > {shlex.quote(str(marker))}; wait'
+        command = f'echo "password=hiddenvalue" >&2; echo "missing resource" >&2; sleep 30 & echo "$$ $!" > {shlex.quote(str(marker))}; wait'
 
     async def scenario():
         service, store = service_at(tmp_path)
@@ -694,6 +725,10 @@ def test_stalled_attempts_fail_and_release_the_run(tmp_path, project, monkeypatc
             assert final["status"] == "FAILED_TERMINAL", final
             assert final["failure_summary"]["code"] == code, final["failure_summary"]
             assert store.list_work_item_verifications(TENANT, item["task_id"]) == []
+            if code == "VERIFICATION_TIMEOUT":
+                detail = final["output"]["text"]
+                assert "执行核验" in detail and "missing resource" in detail.split("最后输出：")[1]
+                assert "hiddenvalue" not in detail and "[REDACTED]" in detail
             for pid in marker.read_text().split():
                 with pytest.raises(ProcessLookupError):
                     os.kill(int(pid), 0)
@@ -888,6 +923,11 @@ def test_verify_interrupted_candidate_without_second_dispatch(tmp_path, project,
                 patch.setattr(executor, "_verify", timeout)
                 first = await start(dispatcher, item, "one")
                 assert (await stopped_run(dispatcher, first))["status"] == "FAILED_TERMINAL"
+            preview = await rpc(dispatcher, "preview_work_item_version", task_id=item["task_id"], run_id=first["run_id"])
+            assert preview["ok"], preview
+            assert (Path(preview["result"]["path"]) / "app.txt").read_text().strip() == "v2"
+            assert (project / "app.txt").read_text().strip() == "v1"
+            assert not store.list_work_item_verifications(TENANT, item["task_id"])
             (tmp_path / "bin" / "codex").write_text("#!/bin/sh\nexit 99\n")
             retry = await rpc(dispatcher, "start_work_item", task_id=item["task_id"], approved_model="codex",
                               resume_run_id=first["run_id"])
@@ -929,9 +969,10 @@ def test_failed_save_keeps_worktree(tmp_path, project, monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("cloud_plan", [False, True])
-@pytest.mark.parametrize("entry", ["index.html", "project.godot"])
-def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, entry, cloud_plan):
+@pytest.mark.parametrize("cloud_plan,entry,recheck", [
+    (cloud, entry, False) for cloud in (False, True) for entry in ("index.html", "project.godot")
+] + [(False, "project.godot", True), (False, "index.html", "manual")])
+def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypatch, entry, cloud_plan, recheck):
     from PIL import Image
     from tests.test_project_planning import research_reply
     from agent import visual_review
@@ -961,12 +1002,16 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
 
     async def fake_review(
         base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit,
-        visual_criteria=(), visual_check_actions=None, vision_model="", cache_dir=None, allocation=None,
+        visual_criteria=(), visual_check_actions=None, visual_viewport="desktop", vision_model="", cache_dir=None, allocation=None,
     ):
         assert "视觉参考板" in goal
         cand_text = (candidate_root / entry).read_text().strip()
         base_text = (base_root / entry).read_text().strip()
         frames.append((cand_text, base_text))
+        if recheck != "manual":
+            assert (project / entry).read_text() == "original"
+        if cand_text == "v4" and cloud_plan:
+            return visual_review.VisualReviewResult(status="pass", summary="修复已确认", candidate_commit=candidate_commit)
         output_dir.mkdir(parents=True, exist_ok=True)
         for name, color in (
             ("before-initial.png", "navy"),
@@ -1048,6 +1093,41 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
                 assert reply["ok"], reply
                 return reply["result"]
 
+            if recheck == "manual":
+                monkeypatch.setenv("TSAGENT_DISABLE_AUTO_VISUAL_REVIEW", "1")
+                first = await launch("first")
+                assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
+                trial = await launch("manual", trial_run_id=first["run_id"])
+                assert (await stopped_run(dispatcher, trial))["status"] == "FAILED_TERMINAL"
+                async with asyncio.timeout(10):
+                    while service._runs:
+                        await asyncio.sleep(.05)
+                assert sum(s["calls"] for s in store.work_item_progress(TENANT, key).values()) == 1
+                return
+            if recheck:
+                from agent.service import codex_work_item as executor
+
+                async def timeout(*args):
+                    raise executor.WorkItemExecutionError("VERIFICATION_TIMEOUT", "timeout")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(executor, "_verify", timeout)
+                    first = await launch("timeout")
+                    assert (await stopped_run(dispatcher, first))["status"] == "FAILED_TERMINAL"
+                monkeypatch.setattr(executor, "_codex", lambda *a: pytest.fail("unexpected dispatch"))
+                retry = await launch("verify", resume_run_id=first["run_id"],
+                                     verification_command="python -B tests/verify.py")
+                assert (await stopped_run(dispatcher, retry))["status"] == "COMPLETED"
+                async with asyncio.timeout(10):
+                    while service._runs:
+                        await asyncio.sleep(.05)
+                states = store.work_item_progress(TENANT, key)
+                assert states[retry["run_id"]]["commit"] == states[first["run_id"]]["commit"]
+                assert len(states) == 3 and frames == [("v2", "original")]
+                assert sum(st["calls"] for st in states.values()) == 1
+                assert any(st.get("decision") == "fix" for st in states.values())
+                return
+
             first = await launch("first")
             assert (await stopped_run(dispatcher, first))["status"] == "COMPLETED"
             async with asyncio.timeout(10):
@@ -1068,7 +1148,12 @@ def test_managed_visual_repair_retests_exactly_once(tmp_path, project, monkeypat
             assert frames == [("v2", "original"), ("v4", "v2")], errs
             verifications = store.list_work_item_verifications(TENANT, key)
             assert len(verifications) == 2
-            assert store.get_work_item(TENANT, USER, key).adopted_verification_run_id == verifications[0].run_id
+            adopted = store.get_work_item(TENANT, USER, key).adopted_verification_run_id
+            if cloud_plan:
+                assert adopted == verifications[0].run_id and (project / entry).read_text().strip() == "v4"
+            else:
+                assert not adopted and (project / entry).read_text() == "original"
+            assert git(project, "show", verifications[1].candidate_commit + ":" + entry).strip() == "v2"
             arts = await rpc(dispatcher, "list_artifacts", session_id=trial_handle["session_id"], run_id=trial_handle["run_id"])
             assert arts["ok"]
             ids = {a["artifact_id"] for a in arts["result"]}
@@ -2155,7 +2240,7 @@ def test_sqlite_migrates_confirmed_plan_run_id_on_legacy_db(tmp_path):
         reopened.close()
 
 
-@pytest.mark.parametrize("mode", ["unmodified", "edited", "clarified"])
+@pytest.mark.parametrize("mode", ["unmodified", "edited", "clarified", "uncovered", "unavailable"])
 def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, project, monkeypatch, mode):
     from PIL import Image
     from agent import visual_review
@@ -2186,6 +2271,7 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
         base_root, candidate_root, output_dir, *, goal, base_commit, candidate_commit,
         visual_criteria=(), visual_check_actions=None, **kwargs,
     ):
+        assert (project / "index.html").read_text() == "<html>original</html>"
         seen.append({
             "goal": goal,
             "visual_criteria": list(visual_criteria),
@@ -2195,7 +2281,7 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
         for name in ("before-initial.png", "before-active.png", "after-initial.png", "after-active.png"):
             Image.new("RGB", (40, 30), "gray").save(output_dir / name)
         return visual_review.VisualReviewResult(
-            status="pass", summary="ok",
+            status={"unavailable": "skipped", "uncovered": "uncovered"}.get(mode, "pass"), summary="ok",
             screenshots={"before_initial": "before-initial.png", "before_active": "before-active.png",
                          "after_initial": "after-initial.png", "after_active": "after-active.png"},
             base_commit=base_commit, candidate_commit=candidate_commit, model="local_vision",
@@ -2233,6 +2319,13 @@ def test_visual_review_drops_stale_criteria_when_user_edited_plan(tmp_path, proj
                 while service._runs:
                     await asyncio.sleep(0.05)
             assert len(seen) == 1
+            if mode in ("uncovered", "unavailable"):
+                assert (project / "index.html").read_text() == "<html>original</html>"
+                states = store.work_item_progress(TENANT, item["task_id"])
+                assert len(states) == 2 and any(x.get("decision") == "uncovered" for x in states.values())
+                assert not store.get_work_item(TENANT, USER, item["task_id"]).adopted_verification_run_id
+            else:
+                assert (project / "index.html").read_text().strip() == "v2"
             if mode == "edited":
                 assert "不要顶部状态栏" in seen[0]["goal"]
                 assert seen[0]["visual_criteria"] == []
@@ -2294,3 +2387,176 @@ def test_revert_work_item_version_guards_dirty_and_continues_from_reverted_base(
             store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["confirmed", "changed", "tampered", "lesson"])
+async def test_first_turn_plan_references(tmp_path, project, monkeypatch, case):
+    import json
+    from PIL import Image
+    from tests.test_ha_r1_harness import setup_provider
+
+    setup_provider(monkeypatch, [])
+    if case == "lesson":
+        from tests.test_project_assets import make_library
+        make_library(tmp_path / "library")
+        monkeypatch.setenv("TSAGENT_ASSET_LIBRARY", str(tmp_path / "library"))
+        monkeypatch.setattr("agent.memory.long_term.recall_failure_lessons", lambda *args, **kwargs: [
+            dict(error_signature="fixture-marker", fix_summary="keep dependencies")])
+    folder = project / "references" / "codex"
+    folder.mkdir(parents=True)
+    for name, color in [("a", "red"), ("b", "blue")]:
+        Image.new("RGB", (40, 40), color).save(folder / f"{name}.png")
+    Image.new("RGB", (40, 40), "yellow").save(folder.parent / "private.png")
+    git(project, "add", "references")
+    git(project, "commit", "-qm", "references")
+
+    async def vision(raw, *args, **kwargs):
+        with Image.open(io.BytesIO(raw)) as im:
+            red, _, blue = im.getpixel((0, 0))
+        return dict(relevance="同类界面" if blue else "仅风格", scene="取书预约", decision="借鉴",
+                    observation="蓝色布局" if blue else "朱印" if red else "手绘",
+                    reason="重点明确", check="操作突出"), {}
+
+    async def ask(system, data, *, stage, schema):
+        if stage == "triage":
+            return json.dumps(dict(action="research_and_plan", project_diagnosis="已有样例",
+                                   questions=[], research_plan=dict(public_topic="预约", goals=["层次"],
+                                   search_angles=["信息架构"], acceptance_criteria=["易读"]), reason="方向明确")), {}
+        if stage == "assignment":
+            return '{"action":"dispatch","reason":"已确认"}', {}
+        assert "art_direction" in system
+        proposal = dict(applications={}, steps=[dict(task="更新文本", check="检查值")],
+                        art_direction="以字重突出主操作", allowed_paths=["app.txt", "tests"])
+        if case == "lesson":
+            proposal["asset_ids"] = list(data["本地可分发素材"])
+        return json.dumps(dict(action="plan", proposal=proposal)), {}
+
+    async def offline(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr("agent.work_item_chat.WorkItemChat.research", offline)
+    monkeypatch.setattr("agent.project_research.local_vision", vision)
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    stub = tmp_path / "bin/codex"
+    stub.write_text(stub.read_text().replace("# before changes", f"""
+images = [Path(i["path"]) for i in turn["input"] if i["type"] == "localImage"]
+assert len(images) == {2 if case in ("confirmed", "lesson") else 0}
+if {case == "lesson"}:
+    assert "fixture-marker" in prompt
+    assert Path("assets/sun/tile.png").exists()
+    Path("assets/main.css").write_text("body{{background:url(sun/tile.png)}}")
+if images:
+    assert "附图 1（同类界面）蓝色布局" in prompt and "附图 2（仅风格）朱印" in prompt
+    for img, name in zip(images, ["b", "a"]):
+        assert img.read_bytes() == Path("references/codex", name + ".png").read_bytes()
+        assert img.parent.parent == Path.cwd().parent
+assert 'private.png' not in prompt
+"""))
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="produce v2", workspace_id="project"))["result"]
+        tid = item["task_id"]
+        spec = dict(task_id=tid, research=False, skills=False, examples=True, planner="local")
+        plan = await rpc(dispatcher, "start_run", request_text="produce v2", session_id=item["session_id"],
+                         origin_planet="sun", metadata={"project_plan": spec})
+        final = await stopped_run(dispatcher, plan["result"])
+        assert final["status"] == "COMPLETED", final
+        detail = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        plan_id = detail["plan_run_id"]
+        assert "以字重突出主操作" in detail["plan_text"]
+        refs = store.work_item_plan_proposal(TENANT, plan_id)["reference_images"]
+        assert [r["source"] for r in refs] == ["references/codex/b.png", "references/codex/a.png"]
+        if case == "tampered":
+            for ref in refs:
+                (Path(store.path).parent / "plan-references" / plan_id / (ref["sha256"] + ".png")).write_bytes(b"other")
+        confirmed = await rpc(dispatcher, "confirm_work_item", task_id=tid, workspace_id="project",
+                              goal=detail["plan_text"], clarifications="改成黑白" if case == "changed" else "",
+                              allowed_paths=["app.txt", "tests", "assets"] if case == "lesson" else ["app.txt", "tests"],
+                              verification_command="python tests/verify.py" if case == "lesson" else "",
+                              plan_run_id=plan_id, aelia_managed=True)
+        assert confirmed["ok"], confirmed
+        started = await rpc(dispatcher, "start_work_item", task_id=tid, approved_model="aelia")
+        result = await stopped_run(dispatcher, started["result"])
+        assert result["status"] == "COMPLETED", result["output"]["text"]
+    finally:
+        await dispatcher.close()
+        store.close()
+
+
+@pytest.mark.parametrize("case", ["clarified", "godot"])
+async def test_required_trial_cannot_adopt_or_rework_without_evidence(tmp_path, project, monkeypatch, case):
+    import json
+    from agent import visual_review as vr
+
+    entry = "project.godot" if case == "godot" else "index.html"
+    (project / entry).write_text("original")
+    git(project, "add", entry)
+    git(project, "commit", "-qm", "original")
+    stub = tmp_path / "bin/codex"
+    marker = "    Path('app.txt').write_text(value"
+    stub.write_text(stub.read_text().replace(marker, f"    Path('{entry}').write_text(value)\n" + marker))
+    seen = []
+
+    async def ask(system, data, *, stage, **kwargs):
+        if stage == "skills":
+            return '{"skills":[],"public_skill":"","facts":[]}', {}
+        if stage == "plan":
+            return json.dumps(dict(applications={}, steps=[dict(task="produce v2", check="verify")],
+                                   visual_criteria=["顶部状态栏"], visual_check_actions=[
+                                       dict(kind="reload", expect="Start")])), {}
+        return '{"action":"dispatch","reason":"ok","brief":"produce v2"}', {}
+
+    async def capture(root, *args, actions, **kwargs):
+        seen.append(actions[0]["kind"])
+        return vr.CaptureTelemetry(error="Godot 驱动不支持浏览器刷新，未覆盖本步")
+
+    async def skipped(base, candidate, out, **kwargs):
+        seen.append((kwargs["goal"], kwargs["visual_criteria"], kwargs["visual_check_actions"]))
+        return vr.VisualReviewResult(status="skipped", summary="不可用", base_commit=kwargs["base_commit"],
+                                     candidate_commit=kwargs["candidate_commit"])
+
+    monkeypatch.setattr("agent.project_planning._ask", ask)
+    if case == "godot":
+        monkeypatch.setattr(vr, "capture_godot_states", capture)
+    else:
+        monkeypatch.setattr(vr, "review_visual_candidate", skipped)
+    service, store = service_at(tmp_path)
+    dispatcher = SidecarDispatcher(service, diagnostics=io.StringIO())
+    try:
+        store.upsert_workspace(TENANT, "project", path=str(project))
+        item = (await rpc(dispatcher, "create_work_item", original_text="美化游戏"))["result"]
+        tid = item["task_id"]
+        plan = await rpc(dispatcher, "start_run", session_id=item["session_id"], origin_planet="sun",
+                         request_text="规划", metadata={"project_plan": {"task_id": tid}})
+        assert (await stopped_run(dispatcher, plan["result"]))["status"] == "COMPLETED"
+        detail = (await rpc(dispatcher, "get_work_item", task_id=tid))["result"]
+        reply = "保留顶部状态栏，必须完成视觉检查" if case == "clarified" else ""
+        confirmed = await rpc(dispatcher, "confirm_work_item", task_id=tid, workspace_id="project",
+                              goal=detail["plan_text"], allowed_paths=["."], verification_command="python tests/verify.py",
+                              aelia_managed=True, plan_run_id=detail["plan_run_id"], clarifications=reply)
+        assert confirmed["ok"], confirmed
+        run = (await rpc(dispatcher, "start_work_item", task_id=tid, approved_model="aelia"))["result"]
+        result = await stopped_run(dispatcher, run)
+        assert result["status"] == "COMPLETED", result
+        async with asyncio.timeout(20):
+            while service._runs:
+                await asyncio.sleep(0.05)
+        if case == "godot":
+            assert seen == ["reload"]
+        else:
+            assert len(seen) == 1 and reply in seen[0][0] and seen[0][1:] == ([], [])
+        states = store.work_item_progress(TENANT, tid)
+        assert len(states) == 2 and any(s.get("decision") == "uncovered" for s in states.values()), states
+        assert sum(s["calls"] for s in states.values()) == 1
+        assert (project / entry).read_text() == "original" and (project / "app.txt").read_text() == "v1\n"
+        assert not store.get_work_item(TENANT, USER, tid).adopted_verification_run_id
+        manual = await rpc(dispatcher, "adopt_work_item_version", task_id=tid, verification_run_id=run["run_id"],
+                           apply_to_workspace=True)
+        assert manual["ok"], manual
+        assert manual["result"]["adopted_verification_run_id"] == run["run_id"]
+        assert (project / entry).read_text().strip() == "v2"
+    finally:
+        await dispatcher.close()
+        store.close()

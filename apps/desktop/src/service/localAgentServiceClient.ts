@@ -889,6 +889,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
       plan: raw.plan_run_id ? {
         runId: raw.plan_run_id, sessionId: raw.plan_session_id,
         status: mapStatus(raw.plan_status), text: raw.plan_text,
+        localAssetManifest: raw.local_asset_manifest,
         phase: raw.plan_phase === "clarify" || raw.plan_phase === "pause" ? raw.plan_phase : "plan",
         prompt: raw.plan_prompt, options: raw.plan_options, paths: raw.plan_paths, command: raw.plan_command, questions: raw.plan_questions,
       } : undefined,
@@ -910,6 +911,7 @@ export class LocalAgentServiceClient implements DesktopAgentServiceClient {
           progress: p ? {
             model: String(p.model ?? ""), effort: String(p.reasoning_effort ?? ""),
             canRework: !!p.followup && typeof p.followup === "object" && "action" in p.followup && p.followup.action === "rework",
+            visualDecision: String(p.decision ?? ""),
             trial: String(p.trial_run_id ?? ""), report: p.evidence ? JSON.stringify({decision:p.decision,experience:p.experience,evidence:p.evidence,previous:p.prior_reviews,reviews:p.reviews,mentor:p.mentor},null,2) : "",
             stage: String(p.stage), calls: Number(p.calls), plan: String(p.plan ?? ""), parent: String(p.resume_run_id ?? ""),
             commit: String(p.commit ?? ""), files: Object.keys(p.files ?? {}), error: String(p.error ?? ""),

@@ -9,6 +9,7 @@ export function stageLabel(stage: string, command?: string): string {
     case "coding": return t("wi.implementing");
     case "draft": return t("wi.draftSaved");
     case "candidate": return t(command === "" ? "wi.trialWaiting" : "wi.candidateReady");
+    case "godot_import": return t("wi.importGodot");
     case "verifying": return t("wi.verifyNow");
     case "trial": return t("wi.playing");
     case "review": return t("wi.trialOutcome");

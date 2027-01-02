@@ -1625,6 +1625,7 @@ export interface WireWorkItemDetail {
   plan_session_id: string;
   plan_status: string;
   plan_text: string;
+  local_asset_manifest: string;
   plan_prompt: string;
   plan_options: Record<string, boolean | string>;
   plan_paths: string[];

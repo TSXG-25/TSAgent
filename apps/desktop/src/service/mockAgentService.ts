@@ -613,10 +613,12 @@ export class MockAgentServiceClient implements DesktopAgentServiceClient {
   }
 
   async previewWorkItemVersion({ taskId, runId }: WorkItemLookup & { runId: string }) {
-    const { item, verifications } = this.workItem(taskId);
-    const receipt = verifications.find(v => v.runId === runId);
-    if (!receipt) throw clientError("INVALID_REQUEST", "No candidate");
-    return { path: item.repositoryRoot + "-preview-" + receipt.candidateCommit.slice(0, 8), commit: receipt.candidateCommit };
+    const { item, verifications, runs } = this.workItem(taskId);
+    const progress = runs.find(r => r.runId === runId)?.progress;
+    const commit = progress?.stage === "candidate" && progress.error === "VERIFICATION_TIMEOUT"
+      ? progress.commit : verifications.find(v => v.runId === runId)?.candidateCommit;
+    if (!commit) throw clientError("INVALID_REQUEST", "No candidate");
+    return { path: item.repositoryRoot + "-preview-" + commit.slice(0, 8), commit };
   }
 
   async adoptWorkItemVersion({ taskId, verificationRunId }: WorkItemLookup & { verificationRunId: string; applyToWorkspace?: boolean }) {

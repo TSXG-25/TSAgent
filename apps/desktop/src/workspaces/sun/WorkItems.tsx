@@ -573,8 +573,8 @@ function ContinueWork({ ctx, data, busy, running, perform, followUp }: {
   </form>;
 }
 
-function VersionActions({ ctx, item, runId, disabled, perform }: {
-  ctx: RunCtx; item: WorkItemSummary; runId: string; disabled: boolean; perform: Action;
+function VersionActions({ ctx, item, runId, disabled, perform, previewOnly = false }: {
+  ctx: RunCtx; item: WorkItemSummary; runId: string; disabled: boolean; perform: Action; previewOnly?: boolean;
 }) {
   const [preview, setPreview] = useState("");
   const [copied, setCopied] = useState("");
@@ -589,7 +589,7 @@ function VersionActions({ ctx, item, runId, disabled, perform }: {
     if (!(await ctx.service.revealPath(path)).revealed) throw new Error(t("wi.openFailed"));
   }
   return <>
-    {adopted ? <>
+    {previewOnly ? null : adopted ? <>
       {mini ? <button type="button" title={clone} className="btn secondary" onClick={() => copy(clone)}>
         {t(copied === clone ? "wi.copied" : "wi.clone")}</button>
         : <button type="button" className="btn secondary" onClick={() => void perform(() => reveal(item.repositoryRoot))}>{t("wi.finder")}</button>}
@@ -598,11 +598,11 @@ function VersionActions({ ctx, item, runId, disabled, perform }: {
     </> : <button type="button" className="btn primary" disabled={disabled}
       onClick={() => void perform(() => ctx.service.adoptWorkItemVersion({ taskId: item.taskId,
         verificationRunId: runId, applyToWorkspace: true }))}>{t("wi.adopt")}</button>}
-    {!adopted && <button type="button" className="btn secondary" disabled={disabled} onClick={() => void perform(async () => {
+    {(!adopted || previewOnly) && <button type="button" className="btn secondary" disabled={disabled} onClick={() => void perform(async () => {
       const { path } = await ctx.service.previewWorkItemVersion({ taskId: item.taskId, runId });
       setPreview(path);
       if (!mini) await reveal(path);
-    })}>{t("wi.preview")}</button>}
+    })}>{t(previewOnly ? "wi.previewUnchecked" : "wi.preview")}</button>}
     {!adopted && mini && preview && <button type="button" className="btn compact" onClick={() => copy(preview)}>
       <ShortPath path={preview} /> {t(copied === preview ? "wi.copied" : "wi.copyPath")}</button>}
   </>;
@@ -718,6 +718,12 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   const progress = attempt?.progress;
   const trial = attempt && !attempt.progress?.trial ? data?.runs.find(r => r.progress?.trial === attempt.runId) : undefined;
   const recovered = attempt && data?.runs.find(r => r.progress?.parent === attempt.runId);
+  const timedOutCandidate = !receipt && progress?.stage === "candidate" && progress.error === "VERIFICATION_TIMEOUT";
+  const retryCheckId = timedOutCandidate && !recovered
+    ? attempt?.runId
+    : target && target.exitCode !== 0 && target === data?.verifications[0] &&
+      target.baseCommit === (adopted?.candidateCommit || item?.baselineCommit) && target.command === item?.verificationCommand
+      ? target.runId : undefined;
   const active = data?.runs.find(r => ["active", "pending", "cancelling", "blocked"].includes(r.status));
   const planning = plan && ["active", "pending", "cancelling", "blocked"].includes(plan.status);
   const awaitingPlan = !!pendingPlan && !plan && endedPlan !== pendingPlan;
@@ -727,7 +733,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
   const reportStage = useCallback((stage: string) => {
     if (activeId) setLive({ id: activeId, stage });
   }, [activeId]);
-  const stage = live?.id === activeId && ["baseline_check", "verifying"].includes(live?.stage ?? "")
+  const stage = live?.id === activeId && ["baseline_check", "godot_import", "verifying"].includes(live?.stage ?? "")
     ? live?.stage : active?.progress?.stage;
   const statusText = error && active?.status !== "blocked" ? t("wi.connectionLost") : active ? workStatus(active.status, stage, item?.verificationCommand)
     : planning && plan.status !== "active" ? workStatus(plan.status)
@@ -812,6 +818,10 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
             onClick={() => void perform(() => followUp(research.prompt!, { ...defaults, plan: true }, true))}>{t("wi.fromResearch")}</button>
         </div>}
       </section>}
+      {planned && !draft && plan.localAssetManifest && <details className="wi-work-card" open={!!showReview}>
+        <summary>{t("wi.localAssetManifest")}</summary>
+        <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{plan.localAssetManifest}</div>
+      </details>}
       {showBrief && <>
         {plan && !draft && plan.status !== "completed" && <p role="status">{t(plan.status === "cancelled" ? "wi.paused" : "wi.planProblem")}</p>}
         <WorkBrief key={draft?.retry?.runId ?? plan?.runId ?? taskId} detail={data} workspaces={workspaces} ctx={ctx}
@@ -845,11 +855,11 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
               {t(progress.trial ? "wi.trialContinue" : progress.stage === "candidate" ? "wi.recheck" : "wi.recover")}
             </button>}
         </>}
-        {target && target.exitCode !== 0 && target === data.verifications[0] &&
-          target.baseCommit === (adopted?.candidateCommit || item.baselineCommit) &&
-          target.command === item.verificationCommand && !dispatch && item.verificationCommand &&
+        {timedOutCandidate && !recovered && <VersionActions ctx={ctx} item={item} runId={attempt.runId}
+          disabled={busy || isRunning} perform={perform} previewOnly />}
+        {retryCheckId && !dispatch && item.verificationCommand &&
           <EditVerification command={item.verificationCommand} busy={busy || isRunning}
-            submit={verificationCommand => launch({ resumeRunId: target.runId, verificationCommand })} />}
+            submit={verificationCommand => launch({ resumeRunId: retryCheckId, verificationCommand })} />}
         {receipt && <>
           {receipt.exitCode !== 0 && progress?.canRework && !dispatch && confirmed &&
             <button className="btn secondary" disabled={busy || isRunning} type="button" onClick={() => launch({ feedbackRunId: receipt.runId })}>{t("wi.rework")}</button>}
@@ -858,7 +868,7 @@ export function WorkItemPage({ ctx, taskId, linkedRun, workspaces, onChange, onR
             {!trial && canReview &&
               <button type="button" className="btn secondary" disabled={busy || isRunning}
                 onClick={() => launch({ trialRunId: attempt.runId })}>{t("wi.visualReview")}</button>}
-            {trial?.status === "failed" && trial.progress?.detail && !isRunning &&
+            {trial?.status === "failed" && trial.progress?.detail && trial.progress.visualDecision === "fix" && !isRunning &&
               <button type="button" className="btn secondary" disabled={busy}
                 onClick={() => launch({ feedbackRunId: attempt.runId, visualFeedback: trial.progress!.detail })}>{t("wi.visualRework")}</button>}
             <button className="btn secondary" type="button" disabled={busy || isRunning} onClick={() => setDraft({ improve: attempt })}>{t("wi.replan")}</button>

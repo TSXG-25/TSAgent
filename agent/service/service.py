@@ -1099,6 +1099,7 @@ class AgentService:
                 "research", "skills", "examples", "planner", "flash_design_review",
                 "public_topic", "coordinator", "allow_ogrouter",
             ) if k in spec},
+            local_asset_manifest=proposal.get("local_asset_manifest", ""),
             plan_paths=tuple(proposal.get("allowed_paths", ())),
             plan_command=proposal.get("verification_command", ""),
             plan_phase=str(proposal.get("phase") or "plan"),
@@ -1171,9 +1172,13 @@ class AgentService:
         self._ensure_open()
         try:
             item = self._store.get_work_item(request.tenant_id, request.user_id, request.task_id)
-            receipt = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.run_id)
-            path = await preview_candidate(Path(item.repository_root), receipt.candidate_commit)
-            return {"path": str(path), "commit": receipt.candidate_commit}
+            state = self._store.work_item_progress(request.tenant_id, item.task_id).get(request.run_id, {})
+            if state.get("stage") == "candidate" and state.get("error") == "VERIFICATION_TIMEOUT":
+                commit = state["commit"]
+            else:
+                commit = self._store.get_work_item_verification(request.tenant_id, item.task_id, request.run_id).candidate_commit
+            path = await preview_candidate(Path(item.repository_root), commit)
+            return {"path": str(path), "commit": commit}
         except DurableStoreError as error:
             raise self._store_error(error, request_id=request.request_id) from error
         except (WorkItemExecutionError, OSError) as error:
@@ -1964,6 +1969,7 @@ class AgentService:
                         managed_user=request.user_id if managed else "", source_commit=source_commit,
                         resume_run_id=request.resume_run_id, saved_plan=saved_plan, verify_only=verify_only,
                         trial_run_id=trial_run_id, review_run_id=review_run_id, vision_model=vision_model,
+                        automatic_trial=bool(trial_run_id and auto_followup),
                         dispatch_reason=dispatch_reason,
                         identity_context=render_identity_constraint(identity_ctx),
                         user_id=request.user_id,
@@ -1981,6 +1987,9 @@ class AgentService:
                             item.confirmed_plan_run_id == plan_id or planned.output.text == item.goal
                         ):
                             prompt = _request_record(planned)["request_text"]
+                            if (item.confirmed_plan_run_id == plan_id and planned.output.text.strip() == item.goal.strip()
+                                    and not (source_commit or thread_id or visual_attachments)):
+                                attempt = replace(attempt, reference_plan_id=plan_id)
                     recorded = StartRunRequest(
                         tenant_id=request.tenant_id, user_id=request.user_id, session_id=item.session_id,
                         request_id=request.request_id, request_text=item.goal, task_id=execution_task_id,
@@ -2046,7 +2055,6 @@ class AgentService:
         self, request: WorkItemLookupRequest, session_id: str, run_id: str, attempt: CodexWorkItemAttempt,
     ) -> None:
         import asyncio
-        import os
 
         from agent.execution_errors import stable_error_message
         from agent.runtime_store.view import DurableRuntimeStoreView
@@ -2071,7 +2079,6 @@ class AgentService:
             await self._await_worker_lease(view, asyncio.create_task(execute_work_item(view, attempt, self._await_user_approval)))
             if (
                 attempt.managed_user
-                and not attempt.verify_only
                 and not self._closed
                 and not self._is_work_item_stopped(request.tenant_id, attempt.task_id)
                 and view.head().run_status not in {"CANCELLED", "CANCELLING"}
@@ -2080,34 +2087,18 @@ class AgentService:
                 if state.get("stage") == "awaiting_reply":
                     return
                 if attempt.trial_run_id and not attempt.resume_run_id:
-                    if state.get("decision") == "fix" and not state.get("prior_review_id"):
+                    if (attempt.automatic_trial and state.get("decision") == "fix"
+                            and not state.get("prior_review_id") and not state.get("verify_only")):
                         await self.start_work_item(StartWorkItemRequest(
                             request.tenant_id, request.user_id, f"visual-fix-{run_id}", attempt.task_id,
                             "aelia", feedback_run_id=attempt.trial_run_id, visual_feedback=state["detail"][:4000],
                         ), review_run_id=run_id, auto_followup=True)
-                elif attempt.review_run_id and view.head().run_status == "COMPLETED":
+                elif not attempt.trial_run_id and state.get("auto_review") and view.head().run_status == "COMPLETED":
                     await self.start_work_item(StartWorkItemRequest(
-                        request.tenant_id, request.user_id, f"visual-retest-{run_id}", attempt.task_id,
+                        request.tenant_id, request.user_id, f"visual-auto-{run_id}", attempt.task_id,
                         "aelia", trial_run_id=run_id,
                     ), auto_followup=True)
-                elif (
-                    not attempt.trial_run_id
-                    and view.head().run_status == "COMPLETED"
-                    and os.environ.get("TSAGENT_DISABLE_AUTO_VISUAL_REVIEW") != "1"
-                ):
-                    from agent.visual_review import VISUAL_ENTRIES
-                    from .codex_work_item import _git
-
-                    entries = [name for name in VISUAL_ENTRIES if "." in attempt.allowed_paths or name in attempt.allowed_paths]
-                    # The user's checkout may still be dirty or on a different version.
-                    if state.get("stage") == "candidate" and entries and await _git(
-                        Path(attempt.repository_root), "ls-tree", "--name-only", state["commit"], "--", *entries,
-                    ):
-                        await self.start_work_item(StartWorkItemRequest(
-                            request.tenant_id, request.user_id, f"visual-auto-{run_id}", attempt.task_id,
-                            "aelia", trial_run_id=run_id,
-                        ), auto_followup=True)
-                elif view.head().run_status == "FAILED_TERMINAL":
+                elif not (attempt.verify_only or attempt.trial_run_id or attempt.review_run_id) and view.head().run_status == "FAILED_TERMINAL":
                     if state.get("followup", {}).get("action") == "rework":
                         await self.start_work_item(StartWorkItemRequest(
                             request.tenant_id, request.user_id, f"verification-fix-{run_id}", attempt.task_id,

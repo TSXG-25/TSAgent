@@ -404,7 +404,7 @@ test.each([
   expect(screen.queryByText(t("wi.editCheck"))).toBeNull();
 });
 
-test("a saved candidate resumes verification without buying a coding attempt", async () => {
+test.each([false, true])("a timed-out candidate resumes verification without dispatch (edit=%s)", async edit => {
   const { service, mount } = await setup();
   const item = await service.createWorkItem({originalText:"Resume check"});
   const taskId = item.taskId;
@@ -418,8 +418,19 @@ test("a saved candidate resumes verification without buying a coding attempt", a
   vi.spyOn(service,"getWorkItem").mockResolvedValue(history);
   const launch = vi.spyOn(service,"startWorkItem").mockResolvedValue(original);
   mount(workItemLink(taskId));
-  fireEvent.click(await screen.findByRole("button",{name:t("wi.recheck")}));
-  await waitFor(() => expect(launch).toHaveBeenCalledWith(expect.objectContaining({taskId, resumeRunId:original.runId})));
+  const editLabel = await screen.findByText(t("wi.editCheck"));
+  expect(button(t("wi.previewUnchecked"))).toBeTruthy();
+  expect(screen.queryByRole("button", {name:t("wi.adopt")})).toBeNull();
+  if (edit) {
+    fireEvent.click(editLabel);
+    fireEvent.change(screen.getByLabelText(t("wi.command")), {target:{value:"pytest -q"}});
+    fireEvent.click(within(editLabel.parentElement!).getByRole("button", {name:t("wi.recheck")}));
+  } else {
+    fireEvent.click(screen.getAllByRole("button", {name:t("wi.recheck")})[0]!);
+  }
+  await waitFor(() => expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    taskId, resumeRunId:original.runId, ...(edit ? {verificationCommand:"pytest -q"} : {}),
+  })));
   expect(screen.queryByText(t("wi.quota"))).toBeNull();
 });
 
@@ -758,7 +769,7 @@ test.each([false, true])("continuing with a plan uses the latest candidate and d
   fireEvent.change(input, { target: { value: "Add a title" } });
   if (research) fireEvent.click(screen.getByLabelText(t("wi.continueResearch")));
   fireEvent.click(screen.getByLabelText(t("wi.continuePlan")));
-  fireEvent.keyDown(input, { key: "Enter" });
+  await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
   await screen.findByText(t("wi.reviewPlan"));
   expect(send).not.toHaveBeenCalled();
   expect(revise).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -1121,6 +1132,7 @@ test("Confirmation supports direct Markdown editing and keeps start vs update pl
     ...base,
     plan: {
       runId: "plan-edit-1",
+      localAssetManifest: "private-tile.png",
       sessionId: item.sessionId,
       status: "completed" as const,
       phase: "plan" as const,
@@ -1141,6 +1153,7 @@ test("Confirmation supports direct Markdown editing and keeps start vs update pl
 
   fireEvent.click(await screen.findByRole("button", { name: t("wi.editMarkdown") }));
   const editor = screen.getByLabelText(t("wi.planMarkdownLabel")) as HTMLTextAreaElement;
+  expect(screen.getByText("private-tile.png")).toBeTruthy();
   expect(editor.value).toBe("1. 重做布局\n2. 删除冗余文案");
   fireEvent.change(editor, { target: { value: "1. 只重做首页布局" } });
   fireEvent.change(screen.getByLabelText(t("wi.direction")), { target: { value: "顺便改按钮颜色" } });
@@ -1158,6 +1171,8 @@ test("Confirmation supports direct Markdown editing and keeps start vs update pl
     newGoal: expect.stringContaining("1. 只重做首页布局"),
   }));
   expect(confirm).not.toHaveBeenCalled();
+
+  expect(JSON.stringify([revise.mock.calls, startRun.mock.calls])).not.toContain("private-tile.png");
 
   // Remount on the confirmation card: editing Markdown and clicking "Start with current plan"
   // confirms the edited Markdown directly without forcing a replan.
@@ -1222,7 +1237,7 @@ test.each([".", "project.godot"])("delivery card exposes manual visual review an
     status: "failed" as const,
     updatedAt: "2026-12-31T01:00:00Z",
     progress: {
-      stage: "review", calls: 0, files: [], plan: "", parent: "", commit: detail.verifications[0]!.candidateCommit,
+      stage: "review", visualDecision: "fix", calls: 0, files: [], plan: "", parent: "", commit: detail.verifications[0]!.candidateCommit,
       error: "", detail: "首屏按钮文字重叠，请下移 16px", retryAt: "", trial: codingRun.runId,
     },
   };
@@ -1235,29 +1250,33 @@ test.each([".", "project.godot"])("delivery card exposes manual visual review an
     if (req.runId === trialRun.runId) {
       return {
         tenantId: "t", sessionId: trialRun.sessionId, runId: trialRun.runId, status: "failed",
-        createdAt: "now", updatedAt: "now", currentRevision: 1,
-        output: { text: "### 视觉审图发现需修复的明显缺陷\n\n首屏按钮文字重叠", evidenceIds: [], artifactIds: [] },
+        requestId: "visual-review", requestText: "视觉审图", revision: 1,
+        createdAt: "now", updatedAt: trialRun.updatedAt,
+        completedWorkflows: [], pendingWorkflows: [], workflows: [], conversation: [],
+        output: { runId: trialRun.runId, revision: 1, createdAt: trialRun.updatedAt,
+          text: "### 视觉审图发现需修复的明显缺陷\n\n首屏按钮文字重叠", evidenceIds: [], artifactIds: [] },
       };
     }
     return realGetRun(req);
   });
   vi.spyOn(service, "listArtifacts").mockImplementation(async req => {
     if (req.runId === trialRun.runId) {
-      return ["before_initial", "after_initial", "before_active", "after_active"].map(role => ({
-        artifactId: `visual-${role}-${trialRun.runId}`, artifactType: "visual_review_screenshot",
+      return ["before_initial", "after_initial", "before_middle", "after_middle", "before_active", "after_active"].map(role => ({
+        artifactId: `visual-${role}-${trialRun.runId}`, runId: trialRun.runId,
+        type: "text" as const, displayName: role.replace("_", "-") + ".png",
         reference: `artifact://t/${trialRun.runId}/visual-${role}-${trialRun.runId}`,
-        digest: "sha", producerRunId: trialRun.runId, stageId: "visual_review", verified: true, createdAt: "now",
+        digest: "sha", size: 8, exists: true, verified: true, createdRevision: 1, createdAt: trialRun.updatedAt,
       }));
     }
     return [];
   });
-  vi.spyOn(service, "readArtifactPreview").mockResolvedValue({
-    result: "ok", mime: "image/png", dataB64: "iVBORw0KGgo=", sizeBytes: 8,
-  });
+  vi.spyOn(service, "readArtifactPreview").mockImplementation(async ({ artifactId }) => ({
+    artifactId, result: "ok", mime: "image/png", dataB64: "iVBORw0KGgo=", size: 8, stale: false,
+  }));
 
   mount(workItemLink(item.taskId));
   await screen.findByText(t("wi.visualCompare"));
-  await waitFor(() => expect(document.querySelectorAll(".wi-visual-cell img")).toHaveLength(4));
+  await waitFor(() => expect(document.querySelectorAll(".wi-visual-cell img")).toHaveLength(6));
   expect(screen.getByText(/首屏按钮文字重叠/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: t("wi.visualRework") }));

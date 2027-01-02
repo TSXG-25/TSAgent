@@ -1223,6 +1223,7 @@ class WorkItemDetail:
     plan_session_id: str = ""
     plan_status: str = ""
     plan_text: str = ""
+    local_asset_manifest: str = ""
     plan_prompt: str = ""
     plan_options: dict[str, bool | str] = field(default_factory=dict)
     plan_paths: tuple[str, ...] = ()
@@ -1238,6 +1239,7 @@ class WorkItemDetail:
             "plan_session_id": self.plan_session_id,
             "plan_status": self.plan_status,
             "plan_text": self.plan_text,
+            "local_asset_manifest": self.local_asset_manifest,
             "plan_prompt": self.plan_prompt,
             "plan_options": dict(self.plan_options),
             "plan_paths": list(self.plan_paths),

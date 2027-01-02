@@ -1324,6 +1324,7 @@ export interface WorkItemAttempt {
   baseCommit?: string;
   progress?: {
     model?: string; effort?: string;
+    visualDecision?: string;
     canRework?: boolean; trial?: string; report?: string; stage: string; calls: number; plan: string; parent: string;
     commit: string; files: string[]; error: string; detail: string; retryAt: string;
   };
@@ -1350,6 +1351,7 @@ export interface WorkItemDelivery {
 export interface WorkItemDetail {
   plan?: {
     runId: string; sessionId: string; status: RunStatus; text: string;
+    localAssetManifest?: string;
     phase?: "clarify" | "pause" | "plan";
     prompt?: string; options?: Record<string, boolean | string>; paths?: string[]; command?: string;
     questions?: { question: string; options: string[]; default: string }[];

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import secrets
 from functools import partial
 from pathlib import Path
 from time import monotonic
@@ -20,7 +22,7 @@ from agent.runtime_store import SqliteRuntimeStore
 from agent.runtime_store.contracts import WorkItemRecord
 from agent.project_research import (
     PUBLIC_SKILLS, ModelOutputError, ResearchBrief, ResearchPlan, board_text, correct_model_output,
-    inspect_project_profile, load_research_dossier, local_images,
+    inspect_project_profile, load_research_dossier, local_images, public_example_images,
     read_repo_file, research, review_images, search_repo_text,
 )
 from agent.security import redact_sensitive_text
@@ -52,8 +54,9 @@ class PlanQuestion(BaseModel):
 
 
 class VisualCheckAction(BaseModel):
-    kind: Literal["click", "key", "wait"]
-    target: str = ""
+    kind: Literal["click", "key", "wait", "reload"]
+    target: str = Field(default="", description="click 必填要点击的精确按钮文本，key 必填键名。wait/reload 留空")
+    expect: str = Field(default="", max_length=100, description="完成此步后应可见的唯一短文本或 Godot 节点名，不是动作描述")
     wait_ms: int = Field(default=600, ge=0, le=5000)
 
     @model_validator(mode="after")
@@ -100,8 +103,11 @@ class Proposal(BaseModel):
     applications: dict[str, str]
     steps: list[Step] = Field(min_length=1, max_length=6)
     non_goals: list[str] = Field(default_factory=list, max_length=6)
+    asset_ids: list[str] = Field(default_factory=list, max_length=6)
+    art_direction: str = ""
     visual_criteria: list[str] = Field(default_factory=list, max_length=6)
-    visual_check_actions: list[VisualCheckAction] = Field(default_factory=list, max_length=4)
+    visual_check_actions: list[VisualCheckAction] = Field(default_factory=list, max_length=8)
+    visual_viewport: Literal["desktop", "mobile"] = "desktop"
     recommended_tools: list[RecommendedTool] = Field(default_factory=list, max_length=3)
     trial: str = ""
     references: dict[int, str] = Field(default_factory=dict)
@@ -141,7 +147,9 @@ def proposal_schema(skills: list[str], count: int) -> dict:
     schema = Proposal.model_json_schema()
     fields = schema["properties"]
     schema["required"].extend(["allowed_paths", "verification_command", "questions", "non_goals",
-                               "visual_criteria", "visual_check_actions"])
+                               "art_direction", "visual_criteria", "visual_check_actions"])
+    schema["required"].append("visual_viewport")
+    schema["$defs"]["VisualCheckAction"]["required"].extend(["target", "expect"])
     fields["applications"] = {
         "type": "object", "additionalProperties": False, "required": skills,
         "properties": {name: {"type": "string", "minLength": 1} for name in skills},
@@ -476,13 +484,16 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
         '- 如果资料中包含「上一版方案（按用户补充修改）」，请在其基础上严格落实用户的增删改要求，保留用户未要求改动的部分，不要凭空重写整份方案。\n'
         '- 文档自述不等于实测；资料不足、未验证的模块须安排最小原型验证，不能声称已验证。\n'
         '- 对照 installed_tools，已有工具直接用。仅推荐缺少且能显著提高质量的工具，写入 recommended_tools（最多 3 项）。name 用无版本的命令名，install_hint 只写一条 macOS 安装命令，fallback 说明不装时能做什么、哪些格式或效果无法交付，禁止臆测格式兼容性。安装仅供用户选择，不列为开工步骤或前提。\n'
-        '- Web/游戏的 visual_criteria 描述可观察的排版、清晰度、交互与风格（尊重清晰像素风）。有交互目标就把进入验收画面的动作写入 visual_check_actions，click 的 target 是按钮文本或节点名，key 用按键名，等待只填毫秒数，如 {"kind":"wait","wait_ms":800}。后端/CLI 两项留空。\n'
+        '- 涉及画面时用 art_direction 简述关键画面的焦点、具体制作手段和取舍。依据用户审美、现有工具、资产和设备性能选能做好的风格。对照参考板说明借鉴和舍弃什么，未看到图不要臆测。把效果落到 visual_criteria 中可在实际使用状态观察的对比，例如窄屏下主操作仍突出、运动时主体轮廓仍清晰。无视觉目标时 art_direction 填空串。\n'
+        '- 优先复用项目现有素材。preview_fit 是本地看图后对当前目标的判断，优先选主体匹配的素材，仅风格匹配不代表主体可用，缺少此项表示未评估。只有确实需要且能在授权路径内使用时，从本地可分发素材中选准确 id 写入 asset_ids，否则填 []。说明用途、比例朝向、材质贴图与实际渲染检查。参考图和预览图不得作为资源。关键素材缺失须说明影响与原创替代。\n'
+        '- 默认在一次开发中先做好关键画面并自查，再扩展到其他状态。仅当方向互斥且选错成本高时才建议单独小样，说明额外派工次数。\n'
+        '- Web/游戏的 visual_criteria 描述可观察的排版、清晰度、交互与风格（尊重清晰像素风）。visual_viewport 移动端选 mobile (375×667)，其他用 desktop。visual_check_actions 填最短完整操作链，不要添加多余等待步骤。先填写动作对象 target，再填结果 expect，两者不能颠倒。例如 {"kind":"click","target":"创建","expect":"创建完成"}。click.target 必须是按钮精确原文或节点名，key 用按键名，wait_ms 是该步后等待时间。每步 expect 只填该步后新出现的唯一可见短原文或 Godot 可见节点名，禁止写解释、目标描述或 CSS。必须到最终业务结果，不停在弹窗、加载或菜单。需要二次确认就实际点击确认；要求刷新后保持则在成功后追加 kind=reload，expect 填刷新后仍应留存的结果原文。静态画面用 wait。后端/CLI 两项留空。\n'
         '- trial 用 1–2 句简述交付后的最短试用步骤，无试用步骤可留空。\n'
         '- Work 在用户选定的 Git 仓库独立副本中执行，提交和验证由宿主负责。\n'
         '- verification_command 提议在仓库根目录可离线执行的一条非交互功能核验命令，以退出码判断逻辑是否通过。禁止安装、联网、修改仓库、操作 Git 或调用云端。\n'
         '- JS 网页如需功能核验，用离线 Node 自动化测试实际导入并执行核心模块，断言业务状态流转和关键交互；纯样式/页面美化任务若无需 Node 逻辑测试可留空 verification_command 并改靠 visual_criteria 验收。\n'
         '- Node 22 优先用 node --test 指定具体测试文件，禁止写带尾部斜杠的 node --test test/。禁止仅查文件存在或匹配源码字符串。\n'
-        '- 有 project.godot 或选用 Godot 4 时，优先用原生场景、Shader、光照和粒子。用 godot --headless --path . --script res://测试脚本.gd 验证（填真实脚本名，缺脚本则计划编写），不用 Node 测试 Godot 场景。视觉截屏另由图形窗口执行。\n'
+        '- 有 project.godot 或选用 Godot 4 时，优先用原生场景、Shader、光照和粒子。用 godot --headless --path . --script res://测试脚本.gd 验证（填真实脚本名，缺脚本则计划编写）。宿主会先导入资源。测试失败须输出原因并 quit(1)，通过后 quit(0)，不要只用 assert 让进程挂起。不用 Node 测试 Godot 场景。视觉截屏另由图形窗口执行。\n'
         '- 步骤必须与已确认要求、推荐默认项一致。对可逆细节自行统一并写明假设，主观效果留给小样验证。\n'
         '- 方案完成后仅挑影响方向、核心体验或范围取舍的关键问题（0–5 个），需求已明确返回 []，不问实现琐事，不重复用户已回答过的问题。每题 2–4 个清晰短选项，第一项为推荐项，default 填相同文字。\n'
         '- 逐一解释每个所选技能的具体应用。仅风格相似的图只参考色彩和材质。不得编造链接、创建、修改或安装技能。\n'
@@ -492,7 +503,15 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
     )
     schema = design_outcome_schema(list(selected), len(refs)) if can_reject_research else proposal_schema(list(selected), len(refs))
 
+    assets = material.get("本地可分发素材", {})
+    if assets:
+        props = schema["properties"]["proposal"]["anyOf"][0] if can_reject_research else schema
+        props["required"].append("asset_ids")
+        props["properties"]["asset_ids"]["items"]["enum"] = list(assets)
+
     def _validate_proposal(plan: Proposal) -> Proposal:
+        if not set(plan.asset_ids) <= assets.keys():
+            raise ModelOutputError("只能按 ID 选择清单中的已授权素材")
         if set(plan.applications) != set(selected) or any(not s.strip() for s in plan.applications.values()):
             raise ModelOutputError("Plan must explain each selected skill")
         if len(plan.references) != len(refs) or any(
@@ -520,7 +539,7 @@ async def design(material: dict, *, planner: str, public_material: bool = False,
     )
 
 
-def prior_research_for_item(store: SqliteRuntimeStore, tenant: str, task_id: str) -> dict[str, Any]:
+def prior_research_for_item(store: SqliteRuntimeStore, tenant: str, task_id: str, *, case_urls: list[str] | None = None) -> dict[str, Any]:
     """Summarize the latest public research without quotes, private paths or worker traces."""
     row = store.latest_work_item_research(tenant, task_id)
     payload = row["payload"] if row else {}
@@ -539,6 +558,8 @@ def prior_research_for_item(store: SqliteRuntimeStore, tenant: str, task_id: str
     facts.extend(payload.get("accepted_facts", {}).values())
     facts.extend(payload.get("facts", []))
     unique = {(f["url"], f["fact"]): f for f in facts}
+    if case_urls is not None:
+        case_urls[:] = [f["url"] for f in unique.values() if not f["url"].endswith("/SKILL.md")]
     material = dossier or payload
     return {
         "topic": material["topic"],
@@ -574,6 +595,7 @@ async def make_plan(
     use_skills: bool = True, use_examples: bool = True, compact: bool = False,
     profile: dict[str, Any] | None = None, research_plan: ResearchPlan | None = None,
     can_reject_research: bool = False, previous_plan: str = "",
+    reference_dir: Path | None = None, case_urls: list[str] | None = None,
 ) -> tuple[str, list[dict]]:
     if planner is None:
         planner = DEEPSEEK_MODEL if allow_flash else "local"
@@ -634,6 +656,32 @@ async def make_plan(
     if public_topic and (use_skills or use_examples):
         refs, notes, board, vision_calls = await research(
             public_topic, public_skill=route.public_skill, brief=brief_plan, skills=use_skills, examples=use_examples)
+    attachments: list[dict[str, str]] = []
+    if use_examples and reference_dir is not None:
+        images = list(local_images(item.repository_root, for_codex=True))
+        urls = (case_urls or []) + [r["url"] for r in refs if r["type"] == "案例摘要"]
+        images.extend(await public_example_images(urls))
+        thumbnails: dict[str, bytes] = {}
+        extra_notes, candidates, extra_calls = await review_images(
+            images, brief["目标"] + "\n" + instruction, thumbnails=thumbnails)
+        notes.extend(extra_notes)
+        board = candidates + board
+        vision_calls.extend(extra_calls)
+        chosen = [r for r in candidates if r["digest"] in thumbnails]
+        chosen.sort(key=lambda r: r["relevance"] != "同类界面")
+        # Prefer a complementary style reference over a second layout of the same kind.
+        if chosen and chosen[0]["relevance"] == "同类界面":
+            chosen[1:] = sorted(chosen[1:], key=lambda r: r["relevance"] != "仅风格")
+        for ref in chosen:
+            raw = thumbnails[ref["digest"]]
+            digest = hashlib.sha256(raw).hexdigest()
+            if any(r["sha256"] == digest for r in attachments):
+                continue
+            reference_dir.mkdir(parents=True, exist_ok=True)
+            (reference_dir / f"{digest}.png").write_bytes(raw)
+            attachments.append(dict(ref, sha256=digest))
+            if len(attachments) == 2:
+                break
     if use_examples:
         local_notes, local_board, local_calls = await review_images(
             local_images(item.repository_root), brief["目标"] + "\n" + instruction)
@@ -667,7 +715,7 @@ async def make_plan(
         evidence["prior_research"] = prior_research
     if on_research:
         on_research(dict(evidence, notes=notes, selected=list(selected), calls=list(calls)))
-    references = [r for r in board if r["decision"] == "借鉴" or not r["source"].startswith("https://")]
+    references = [r for r in board if r["decision"] == "借鉴"]
     material: dict[str, Any] = {"技能": selected, "在线资料": refs, "视觉参考板": references}
     if allow_flash:
         # No source files, private skill bodies, paths, screenshots or notes.
@@ -691,6 +739,23 @@ async def make_plan(
             for r in references
         ]
         material = _redact_material(material)
+    from agent.project_assets import TOTAL_LIMIT, catalog_for_plan, describe_assets, public_capability
+
+    catalog_assets: dict[str, dict] = {}
+    asset_notes: list[str] = []
+    if on_plan:
+        catalog_assets, asset_notes = await catalog_for_plan(goal + "\n" + instruction, calls)
+        reference_digests = {r.get("digest") for r in board} | {r["sha256"] for r in attachments}
+        for asset_id, asset in list(catalog_assets.items()):
+            if reference_digests.intersection(asset["files"].values()):
+                asset_notes.append(f"{asset_id} 与分析参考重合，未纳入")
+                del catalog_assets[asset_id]
+        if catalog_assets:
+            # Even a local draft can later be edited and sent to a remote planner or reviewer.
+            nonce = secrets.token_hex(4)
+            catalog_assets = {f"{nonce}-{i}": asset for i, asset in enumerate(catalog_assets.values(), 1)}
+            material["本地可分发素材"] = {alias: public_capability(asset)
+                                     for alias, asset in catalog_assets.items()}
     outcome, _ = await design(
         material, planner=planner, allocation=allocation, can_reject_research=can_reject_research, calls=calls,
     )
@@ -726,9 +791,33 @@ async def make_plan(
     if plan.non_goals:
         lines.extend(["", "不做什么"])
         lines.extend(f"- {ng}" for ng in plan.non_goals)
+    if plan.art_direction.strip():
+        lines.extend(["", "### 美术指导", plan.art_direction.strip()])
+    chosen = [catalog_assets[k] for k in dict.fromkeys(plan.asset_ids)]
+    total = sum(r["size"] for r in chosen)
+    if total > TOTAL_LIMIT:
+        asset_notes.append(f"所选素材共 +{total} B 超限，本轮不导入。请选择轻量版或另行确认。")
+        chosen = []
+    local_lines: list[str] = []
+    if chosen:
+        local_lines.extend(["", describe_assets(chosen), "仅在原样确认且路径获授权时引入，需核对实际加载与渲染。"])
+        local_lines.extend(f"- {r['id']} · {r['preview_fit']} · {r['preview_scene']}"
+                           for r in chosen if "preview_fit" in r)
+    if asset_notes:
+        local_lines.extend(["", *asset_notes])
+    if attachments:
+        lines.extend(["", "### 首轮 Codex 参考图", "原样确认后随首轮派工发送，仅供分析。改动方向或补充要求后请更新方案重新选图。"])
+        for i, ref in enumerate(attachments, 1):
+            lines.append(f"{i}. {ref['scene']}（{ref['relevance']}） · `{ref['source']}`")
+    elif use_examples and reference_dir is not None:
+        lines.extend(["", "未选到可发送的独立参考图，首轮按文字方案执行。"])
     if plan.visual_criteria:
         lines.extend(["", "视觉与界面验收"])
         lines.extend(f"- {vc}" for vc in plan.visual_criteria)
+    if plan.visual_check_actions or plan.visual_viewport == "mobile":
+        lines.extend(["", f"### 关键状态实测（{'375×667' if plan.visual_viewport == 'mobile' else '1280×800'}）"])
+        for i, step in enumerate(plan.visual_check_actions, 1):
+            lines.append(f"{i}. {step.kind} {step.target} · 等待 {step.wait_ms} ms → {step.expect or '无明确结果标记'}")
     if plan.trial.strip():
         lines.extend(["", "实际试用", plan.trial.strip()])
     if not compact:
@@ -770,7 +859,8 @@ async def make_plan(
         lines[:0] = [f"### {heading}", reason, decision["next_check"], "", "### 已保留的方案草稿"]
     rendered = redact_sensitive_text("\n".join(lines))
     if on_plan:
-        on_plan(rendered, dict(plan.model_dump(mode="json"), **evidence, goal=brief["目标"],
+        evidence["local_asset_manifest"] = redact_sensitive_text("\n".join(local_lines).strip())
+        on_plan(rendered, dict(plan.model_dump(mode="json"), **evidence, goal=brief["目标"], reference_images=attachments, assets=chosen,
                                calls=calls, review=review.model_dump() if review else None, decision=decision))
     return rendered, calls
 

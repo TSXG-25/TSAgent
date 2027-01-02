@@ -1746,3 +1746,72 @@ async def test_invalid_reference_does_not_abort_next_image(monkeypatch):
     notes, board, _ = await research.review_images([("first", image()), ("second", image() + b"2")], "布局")
     assert len(prompts) == 3 and "上次失败" in prompts[1] and "上次失败" not in prompts[2]
     assert "未完成读图" in notes[0] and board[0]["source"] == "second"
+
+
+async def test_public_reference_uses_only_standalone_approved_images(monkeypatch, tmp_path):
+    calls = []
+
+    async def read(client, url, limit):
+        calls.append(url)
+        if url.endswith(".md"):
+            return b'![other](https://other.invalid/art.jpg) ![bad](../other.png) ![cover](./assets/cover.png)'
+        return image()
+
+    async def vision(raw, mime, prompt, **kwargs):
+        return choice(), {}
+
+    async def ask(system, data, *, stage, schema):
+        assert data["视觉参考板"][0]["observation"] == "深蓝"
+        return json.dumps(dict(applications={}, steps=[dict(task="调布局", check="价格清楚")])), {}
+
+    monkeypatch.setattr(research, "_read", read)
+    monkeypatch.setattr(research, "local_vision", vision)
+    monkeypatch.setattr(planning, "_ask", ask)
+    evidence = {}
+    root = tmp_path / "attachments"
+    await planning.make_plan(work(tmp_path), public_topic="", allow_flash=False, use_skills=False,
+                             reference_dir=root, case_urls=["https://localhost/a/b", "https://github.com/demo/art"],
+                             on_plan=lambda text, result: evidence.update(result))
+    assert calls == ["https://raw.githubusercontent.com/demo/art/HEAD/README.md",
+                     "https://raw.githubusercontent.com/demo/art/HEAD/assets/cover.png"]
+    ref, = evidence["reference_images"]
+    assert ref["source"] == calls[-1]
+    assert (root / (ref["sha256"] + ".png")).read_bytes() == image()
+
+
+async def test_rejected_reference_not_forwarded(monkeypatch):
+    async def vision(raw, mime, prompt, **kwargs):
+        assert "最终方向" in prompt
+        return dict(choice(), relevance="无关"), {}
+
+    monkeypatch.setattr(research, "local_vision", vision)
+    thumbnails = {}
+    _, board, _ = await research.review_images([("references/codex/a.png", image())], "版式" * 2500 + "最终方向", thumbnails=thumbnails)
+    assert not thumbnails and board[0]["decision"] == "舍弃"
+
+
+async def test_window_and_local_only_images_stay_off_first_turn(monkeypatch, tmp_path):
+    folder = tmp_path / "references"
+    folder.mkdir()
+    (folder / "local.png").write_bytes(image())
+
+    async def browser(*args, **kwargs):
+        return [], [], [dict(choice(), source="https://example.org/window", digest="window")], []
+
+    async def vision(*args, **kwargs):
+        return choice(), {}
+
+    async def ask(system, data, *, stage, schema):
+        assert len(data["视觉参考板"]) == 2
+        return json.dumps(dict(applications={}, steps=[dict(task="布局", check="对齐")])), {}
+
+    monkeypatch.setattr(planning, "research", browser)
+    monkeypatch.setattr(research, "local_vision", vision)
+    monkeypatch.setattr(planning, "_ask", ask)
+    evidence = {}
+    root = tmp_path / "attachments"
+    text, _ = await planning.make_plan(work(tmp_path), public_topic="页面", allow_flash=False, use_skills=False,
+                                       compact=True, reference_dir=root,
+                                       on_plan=lambda text, result: evidence.update(result))
+    assert not root.exists() and not evidence["reference_images"]
+    assert "未选到可发送" in text

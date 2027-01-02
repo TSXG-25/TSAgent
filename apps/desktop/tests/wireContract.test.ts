@@ -48,7 +48,7 @@ test("Omni scopes work item requests to their owner and selects a verification b
     repository_root: "/repo", workspace_id: "project", allowed_paths: ["src"], verification_command: "make test" };
   const questions = [{ question: "Layout?", options: ["One", "Two"], default: "One" }];
   transport.responses.get_work_item = {
-    plan_run_id: "plan", plan_status: "COMPLETED", plan_text: "goal", plan_questions: questions,
+    plan_run_id: "plan", plan_status: "COMPLETED", plan_text: "goal", local_asset_manifest: "local only", plan_questions: questions,
     item, runs: [{ run_id: "v3", session_id: "attempt", status: "FAILED_TERMINAL", updated_at: "c" }],
     verifications: [{ run_id: "v2", base_commit: "base", candidate_commit: "passed-sha", command: "make test", exit_code: 0, checked_at: "b" }],
   };
@@ -57,6 +57,8 @@ test("Omni scopes work item requests to their owner and selects a verification b
   const scope = { taskId: "item", requestId: "request" };
   const detail = await service.getWorkItem(scope);
   assert.deepEqual(detail.plan?.questions, questions);
+  assert.equal(detail.plan?.localAssetManifest, "local only");
+  assert.equal(detail.plan?.text, "goal");
   transport.responses.confirm_work_item = item;
   await service.confirmWorkItem({ ...scope, workspaceId: "project", goal: "goal", planRunId: "plan",
     allowedPaths: ["src"], verificationCommand: "make test", clarifications: "- Layout? Two" });

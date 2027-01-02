@@ -47,7 +47,7 @@ def test_review_visual_candidate_separates_blocking_and_advisory(tmp_path, monke
 
     capture_roots: list[Path] = []
 
-    def fake_capture(root: Path, init_p: Path, act_p: Path, *, actions=()):
+    def fake_capture(root: Path, init_p: Path, act_p: Path, *, actions=(), viewport="desktop"):
         capture_roots.append(root)
         _write_png(init_p, (30, 50, 90))
         _write_png(act_p, (90, 50, 30))
@@ -85,6 +85,7 @@ def test_review_visual_candidate_separates_blocking_and_advisory(tmp_path, monke
             "defects": [{
                 "severity": "blocking", "dimension": "craft", "screen": "active",
                 "issue": "状态栏与按钮重叠", "fix_hint": "将按钮下移 16px",
+                "criterion": "优化首页", "region": "顶栏", "impact": "按钮不可读",
             }],
         }, {}
 
@@ -108,7 +109,7 @@ def test_review_visual_candidate_degrades_gracefully_when_vision_unavailable(tmp
     (base_dir / "index.html").write_text("<html>base</html>")
     (cand_dir / "index.html").write_text("<html>cand</html>")
 
-    def clean_capture(root: Path, init_p: Path, act_p: Path, *, actions=()):
+    def clean_capture(root: Path, init_p: Path, act_p: Path, *, actions=(), viewport="desktop"):
         _write_png(init_p, (40, 40, 80))
         _write_png(act_p, (80, 40, 40))
         return vr.CaptureTelemetry()
@@ -128,7 +129,7 @@ def test_review_visual_candidate_degrades_gracefully_when_vision_unavailable(tmp
     assert set(res.screenshots) == {"before_initial", "before_active", "after_initial", "after_active"}
 
     # With deterministic browser runtime error, vision failure still reports blocking fix
-    def error_capture(root: Path, init_p: Path, act_p: Path, *, actions=()):
+    def error_capture(root: Path, init_p: Path, act_p: Path, *, actions=(), viewport="desktop"):
         _write_png(init_p, (40, 40, 80))
         _write_png(act_p, (80, 40, 40))
         return vr.CaptureTelemetry(page_errors=["ReferenceError: foo is not defined"])
@@ -278,7 +279,7 @@ def test_planning_and_visual_review_share_baseline_cache_across_worktrees(tmp_pa
         _write_png(out, (20, 40, 80))
         return True
 
-    def fake_state_cap(root: Path, init_p: Path, act_p: Path, *, actions=()):
+    def fake_state_cap(root: Path, init_p: Path, act_p: Path, *, actions=(), viewport="desktop"):
         state_calls.append(root)
         _write_png(init_p, (40, 60, 100))
         _write_png(act_p, (100, 60, 40))
@@ -548,6 +549,29 @@ async def test_real_godot_configured_scene_must_load(tmp_path, missing):
     assert ("run/main_scene" if missing else "Parse Error") in result.rework_feedback
 
 
+@pytest.mark.parametrize("setting", ["OS.low_processor_usage_mode = true", "get_window().mode = Window.MODE_MINIMIZED"])
+async def test_godot_capture_does_not_depend_on_window_redraw(tmp_path, setting):
+    from agent.project_research import tool_binary
+    if not tool_binary("godot"):
+        pytest.skip("requires local Godot 4 and a graphical session")
+    project = tmp_path / "candidate"
+    _godot_project(project)
+    script = project / "main.gd"
+    script.write_text(script.read_text().replace("func _ready():", f"func _ready():\n    {setting}"))
+    initial, active = tmp_path / "initial.png", tmp_path / "active.png"
+    result = await vr.capture_godot_states(
+        project, initial, active, actions=[{"kind": "click", "target": "Start"}],
+    )
+    assert not result.error and not result.page_errors and not result.failed_actions, result
+    assert not result.blank_initial and not result.blank_active and result.interaction_changed_screen
+    # The scene changes from blue to green. A stale frame or cursor change is insufficient.
+    with Image.open(initial) as before, Image.open(active) as after:
+        _, green, blue = before.convert("RGB").getpixel((600, 400))
+        assert blue > green
+        _, green, blue = after.convert("RGB").getpixel((600, 400))
+        assert green > blue
+
+
 async def test_real_godot_renders_and_blocks_failed_actions(tmp_path, monkeypatch):
     from agent.project_research import tool_binary
     if not tool_binary("godot"):
@@ -563,9 +587,14 @@ async def test_real_godot_renders_and_blocks_failed_actions(tmp_path, monkeypatc
     async def check(target):
         return await vr.review_visual_candidate(
             tmp_path / "empty", project, tmp_path / target, goal="检查按钮", base_commit="a", candidate_commit="b",
-            visual_check_actions=[{"kind": "click", "target": target}],
+            visual_check_actions=[{"kind": "click", "target": target, "expect": "Flight active"}],
         )
 
+    unsupported = await vr.review_visual_candidate(
+        tmp_path / "empty", project, tmp_path / "reload", goal="检查刷新", base_commit="a", candidate_commit="b",
+        visual_check_actions=[{"kind": "reload", "expect": "Start"}])
+    assert unsupported.status == "uncovered" and not unsupported.rework_feedback
+    assert not unsupported.telemetry["failed_actions"]
     ok = await check("Start")
     assert ok.status == "pass" and ok.telemetry["interaction_changed_screen"], ok
     for name in ok.screenshots.values():
@@ -580,7 +609,7 @@ async def test_real_godot_renders_and_blocks_failed_actions(tmp_path, monkeypatc
     assert broken.status == "fix" and "SCRIPT ERROR:" in broken.rework_feedback, broken
     (project / "project.godot").write_text("config_version=5\n[application]\n")
     skipped = await check("NoScene")
-    assert skipped.status == "skipped" and "main_scene" in skipped.summary
+    assert skipped.status == "uncovered" and "main_scene" in skipped.summary
 
 
 @pytest.mark.parametrize("model", ["", "kimi-k3"])
@@ -603,3 +632,92 @@ async def test_vision_format_retry_reuses_same_sheet(tmp_path, monkeypatch, mode
         path, path, goal="检查布局", telemetry=vr.CaptureTelemetry(), vision_model=model,
     )
     assert verdict.verdict == "pass" and len(sheets) == 2 and sheets[0] == sheets[1]
+
+
+@pytest.mark.parametrize("mode", ["menu", "lost", "stuck", "confirm", "reload"])
+async def test_final_state_proof_beats_intermediate_frames(tmp_path, monkeypatch, mode):
+    if not Path(vr._CHROME_EXECUTABLE).is_file():
+        pytest.skip("Local Google Chrome not installed")
+
+    async def vision(*args, **kwargs):
+        assert mode in ("confirm", "reload"), "incomplete evidence went to the reviewer"
+        return {"verdict": "pass", "summary": "目标已显示"}, {}
+
+    monkeypatch.setattr(vr, "local_vision", vision)
+    site = tmp_path / "site"
+    site.mkdir()
+    js = {
+        "menu": "document.body.style.background='silver'",
+        "lost": "done()",
+        "reload": "localStorage.ok='yes'; done()",
+        "confirm": "button.innerText='Confirm'; button.onclick=done",
+        "stuck": "button.innerText='Confirm'; button.onclick=()=>{}",
+    }[mode]
+    (site / "index.html").write_text(f"""<h1>Project</h1><button id="button">Go</button>
+<script>
+function done() {{button.outerHTML='<h2>Ready</h2>'}}
+button.onclick=()=>{{{js}}}
+if (localStorage.ok) done()
+</script>""")
+    first = "Confirm" if mode in ("stuck", "confirm") else "Ready"
+    actions = [dict(kind="click", target="Go", expect=first, wait_ms=0)]
+    if mode in ("lost", "reload"):
+        actions.append(dict(kind="reload", expect="Ready", wait_ms=0))
+    if first == "Confirm":
+        actions.append(dict(kind="click", target="Confirm", expect="Ready", wait_ms=0))
+    out = tmp_path / "out"
+    result = await vr.review_visual_candidate(tmp_path / "base", site, out, goal="Complete",
+                                               base_commit="a", candidate_commit="b", visual_check_actions=actions, visual_viewport="mobile")
+    if "Operation not permitted" in result.summary:
+        pytest.skip(result.summary)
+    assert result.status == ("pass" if mode in ("confirm", "reload") else "uncovered"), result
+    assert not result.rework_images
+    assert result.telemetry["observations"][-1]["reached"] == (result.status == "pass")
+    assert ("after_middle" in result.screenshots) == (len(actions) == 2)
+    with Image.open(out / "after-active.png") as frame:
+        assert frame.size == (375, 667)
+
+
+async def test_taste_without_confirmed_criterion_cannot_spend_quota(tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("site")
+
+    async def capture(root, initial, active, actions, viewport):
+        _write_png(initial, (50, 60, 90))
+        _write_png(active, (40, 60, 70))
+        return vr.CaptureTelemetry()
+
+    async def taste(*args, **kwargs):
+        return vr.VisualReviewVerdict(verdict="fix", summary="偏好渐变", defects=[
+            vr.VisualDefect(severity="blocking", dimension="originality", screen="active",
+                            region="背景", impact="不够炫", criterion="大量渐变", issue="低分", fix_hint="增加渐变")
+        ]), "fixture"
+
+    monkeypatch.setattr(vr, "_capture_states", capture)
+    monkeypatch.setattr(vr, "evaluate_visual_screenshots", taste)
+    result = await vr.review_visual_candidate(tmp_path / "empty", tmp_path, tmp_path / "out",
+                                              goal="清晰", base_commit="a", candidate_commit="b")
+    assert result.status == "pass" and result.defects[0].severity == "advisory"
+    assert not result.rework_images and not result.rework_feedback
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+async def test_mobile_viewport_is_not_an_action(tmp_path, monkeypatch, interactive):
+    if not Path(vr._CHROME_EXECUTABLE).is_file():
+        pytest.skip("Local Google Chrome not installed")
+
+    async def vision(*args, **kwargs):
+        assert not interactive
+        return {"verdict": "pass", "summary": "标题可见"}, {}
+
+    monkeypatch.setattr(vr, "local_vision", vision)
+    (tmp_path / "index.html").write_text("""<h1>Workshop</h1>
+<button onclick="this.textContent='Done'">Open</button>""")
+    out = tmp_path / "out"
+    result = await vr.review_visual_candidate(
+        tmp_path / "empty", tmp_path, out, goal="移动页", base_commit="a", candidate_commit="b",
+        visual_viewport="mobile", visual_criteria=["标题可见"],
+        visual_check_actions=[dict(kind="click", target="Open")] if interactive else [])
+    assert result.status == ("uncovered" if interactive else "pass"), result
+    with Image.open(out / "after-active.png") as frame:
+        assert frame.size == (375, 667)
+    assert result.telemetry["interaction_changed_screen"] == interactive
